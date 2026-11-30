@@ -12,9 +12,13 @@
  * claim row, so a lead bouncing back into the same status (or a booking being
  * re-confirmed) doesn't create a duplicate task. Never throws — a failed rule
  * must not break the status change that triggered it.
+ *
+ * Rules marked doneWhenReplied (on by default for new-enquiry rules) tick
+ * their task off once the venue replies to that enquiry: see
+ * completeRepliedRuleTasks, called from server/venueReply.ts.
  */
-import { and, eq, gte, inArray, lte } from "drizzle-orm";
-import { getDb } from "./db";
+import { and, eq, gte, inArray, isNotNull, isNull, lte, ne, or } from "drizzle-orm";
+import { addLeadActivity, getDb } from "./db";
 import { registerJob } from "./jobs";
 import {
   automatedTaskRuns, bookings, leads, tasks, venueSettings,
@@ -116,7 +120,7 @@ async function createRuleTask(ownerId: number, rule: TaskRule, subject: Subject,
     title: builtin ? `Follow up with ${subject.clientName}` : `${rule.name} — ${subject.clientName}`,
     description: builtin
       ? `Function pack was sent — check in with ${subject.clientName} to confirm they've received it and answer any questions.`
-      : `Created automatically by your "${rule.name}" task rule.`,
+      : `Created automatically by your "${rule.name}" task rule.${rule.doneWhenReplied && subject.leadId ? " It ticks itself off once you reply to them." : ""}`,
     dueDate: dueMs,
     linkedLeadId: subject.leadId ?? undefined,
     linkedBookingId: subject.bookingId ?? undefined,
@@ -231,6 +235,111 @@ export async function sweepDaysBeforeEvent(onlyOwnerId?: number): Promise<number
   return created;
 }
 
+/**
+ * The venue replied to this enquiry: tick off its open tasks from rules marked
+ * doneWhenReplied (e.g. "Reply to enquiry — Kiri Testwell"), each with one
+ * line on the enquiry's timeline. Only tasks a rule made for this lead are
+ * touched (found through automated_task_runs), never the follow-up task or
+ * tasks people added. Returns the titles ticked off. Never throws.
+ */
+export async function completeRepliedRuleTasks(
+  ownerId: number,
+  leadId: number,
+  opts: { why?: string } = {},
+): Promise<string[]> {
+  try {
+    const venue = await loadVenue(ownerId);
+    if (!venue) return [];
+    const keys = venue.rules.filter(r => r.doneWhenReplied).map(r => r.key);
+    if (keys.length === 0) return [];
+    const { db } = venue;
+    const { FOLLOW_UP_SOURCE } = await import("./followUpTask");
+    const open = await db.select({ id: tasks.id }).from(tasks)
+      .innerJoin(automatedTaskRuns, and(
+        eq(automatedTaskRuns.taskId, tasks.id),
+        eq(automatedTaskRuns.ownerId, ownerId),
+        inArray(automatedTaskRuns.ruleKey, keys),
+        eq(automatedTaskRuns.subjectKey, `lead:${leadId}`),
+      ))
+      .where(and(
+        eq(tasks.ownerId, ownerId), eq(tasks.linkedLeadId, leadId), eq(tasks.completed, false),
+        or(isNull(tasks.source), ne(tasks.source, FOLLOW_UP_SOURCE)),
+      ));
+    if (open.length === 0) return [];
+    const now = Date.now();
+    // Only rows still open: a second reply (or a race) ticks nothing twice.
+    const done = await db.update(tasks)
+      .set({ completed: true, completedAt: now, updatedAt: now })
+      .where(and(inArray(tasks.id, open.map(t => t.id)), eq(tasks.ownerId, ownerId), eq(tasks.completed, false)))
+      .returning({ title: tasks.title });
+    const why = opts.why ?? "you replied";
+    for (const t of done) {
+      await addLeadActivity({ leadId, ownerId, type: "note", content: `Ticked off “${t.title}”: ${why}` });
+    }
+    return done.map(t => t.title);
+  } catch (err: any) {
+    console.error(`[automatedTasks] ticking off replied tasks failed for owner ${ownerId}:`, err?.message ?? err);
+    return [];
+  }
+}
+
+// Marks a venue as done in automated_task_runs, so the one-off backfill below
+// runs once per venue however often the job wakes.
+const REPLIED_BACKFILL_KEY = "system:replied-rule-tasks-backfill";
+
+/**
+ * One-off, for tasks made before rules could tick themselves off: for each
+ * venue, tick off the open tasks of its doneWhenReplied rules whose enquiry
+ * has already been answered (a first reply stamped, a reply recorded, moved
+ * off New) or is closed, with one timeline line each. Runs once per venue
+ * (claims REPLIED_BACKFILL_KEY after a clean pass); a re-run ticks nothing
+ * new either way. Returns how many tasks were ticked.
+ */
+export async function backfillRepliedRuleTasks(onlyOwnerId?: number): Promise<number> {
+  let ticked = 0;
+  try {
+    const db = await getDb();
+    if (!db) return 0;
+    const venues = await db.select({ ownerId: venueSettings.ownerId, rules: venueSettings.automatedTaskRules })
+      .from(venueSettings)
+      .where(onlyOwnerId != null ? eq(venueSettings.ownerId, onlyOwnerId) : undefined);
+    for (const v of venues) {
+      const [done] = await db.select({ id: automatedTaskRuns.id }).from(automatedTaskRuns)
+        .where(and(eq(automatedTaskRuns.ownerId, v.ownerId), eq(automatedTaskRuns.ruleKey, REPLIED_BACKFILL_KEY))).limit(1);
+      if (done) continue;
+      const keys = parseTaskRules(v.rules).filter(r => r.doneWhenReplied).map(r => r.key);
+      if (keys.length > 0) {
+        // Leads with an open task from one of those rules, already answered or closed.
+        const rows = await db.selectDistinct({ leadId: leads.id }).from(tasks)
+          .innerJoin(automatedTaskRuns, and(
+            eq(automatedTaskRuns.taskId, tasks.id), eq(automatedTaskRuns.ownerId, v.ownerId),
+            inArray(automatedTaskRuns.ruleKey, keys),
+          ))
+          .innerJoin(leads, and(eq(leads.id, tasks.linkedLeadId), eq(leads.ownerId, v.ownerId)))
+          .where(and(
+            eq(tasks.ownerId, v.ownerId), eq(tasks.completed, false),
+            // Moved off New covers closed and confirmed enquiries too.
+            or(
+              isNotNull(leads.firstResponseAt), isNotNull(leads.respondedAt), isNotNull(leads.lastReplyAt),
+              ne(leads.status, "new"),
+            ),
+          ));
+        for (const r of rows) {
+          ticked += (await completeRepliedRuleTasks(v.ownerId, r.leadId, { why: "you'd already replied" })).length;
+        }
+      }
+      await db.insert(automatedTaskRuns).values({ ownerId: v.ownerId, ruleKey: REPLIED_BACKFILL_KEY, subjectKey: "once" }).onConflictDoNothing();
+    }
+    if (ticked) console.log(`[automatedTasks] replied backfill: ticked off ${ticked} task(s)`);
+  } catch (err: any) {
+    console.error("[automatedTasks] replied backfill failed:", err?.message ?? err);
+  }
+  return ticked;
+}
+
 export function registerAutomatedTaskJobs() {
   registerJob("automated-tasks:days-before-event", 60 * 60 * 1000, async () => { await sweepDaysBeforeEvent(); });
+  // A one-off per venue (see backfillRepliedRuleTasks); checked daily so a
+  // run that failed tries again.
+  registerJob("automated-tasks:replied-backfill", 24 * 60 * 60 * 1000, async () => { await backfillRepliedRuleTasks(); }, 60_000);
 }
