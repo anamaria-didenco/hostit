@@ -378,7 +378,8 @@ d("needs-attention: the Tasks card (DB, frozen clock)", () => {
     expect(by("Call Kiri about the canapé menu")).toMatchObject({
       leadId: id.kiri, bookingId: null, linkedName: "Kiri Testwell", assignedTo: "Hemi Testassign", priority: "high",
     });
-    expect(by("Fix the cool-room door seal")).toMatchObject({ bookingId: id.booking, linkedName: "Lena Testevent", assignedTo: null, priority: "normal" });
+    expect(by("Fix the cool-room door seal")).toMatchObject({ bookingId: id.booking, linkedName: "Lena Testevent", assignedTo: null, priority: "normal", dueDay: "2026-11-30" });
+    expect(by("Order flowers").dueDay).toBe("2026-11-21");
     expect(by("Ring the linen supplier")).toMatchObject({ leadId: null, bookingId: null, linkedName: null });
   });
 

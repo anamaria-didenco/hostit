@@ -44,6 +44,8 @@ import TasksPage from "@/pages/Tasks";
 import ReportsPage from "@/pages/Reports";
 import PaymentsBoard from "@/pages/PaymentsBoard";
 import NeedsYouToday from "@/components/NeedsYouToday";
+// Kept off the OverviewParts import line further down, which other branches edit.
+import { OverviewTasks } from "@/components/OverviewParts";
 import EnquiryListC from "@/components/EnquiryListC";
 import EnquiryFilterBar from "@/components/EnquiryFilterBar";
 import EnquiryDrawerExtras from "@/components/EnquiryDrawerExtras";
@@ -3669,12 +3671,16 @@ export default function Dashboard() {
   // refetched on every focus, and the card shares it (one fetch).
   const needsTodayShown = !!user && !isStaff && (tab === 'overview' || (tab === 'calendar' && showCalendarNeeds));
   const { data: needsAttention, isError: needsAttentionError, refetch: refetchNeedsAttention } = trpc.dashboard.needsAttention.useQuery(undefined, { enabled: needsTodayShown, staleTime: 15_000, refetchOnWindowFocus: true });
+  // On the Overview an enquiry's follow-up shows once: as its "Follow up
+  // with …" task in the Tasks card, not again here. The Calendar's panel
+  // lists the tasks itself, so it keeps both.
+  const followUpsAsTasks = tab === 'overview';
   const needsEnquiries = React.useMemo(
     () => (needsTodayShown && allLeads && needsAttention ? needsTodayEnquiries(enquiryRows, listCtx, {
       overdueIds: new Set(needsAttention.enquiries.replyOverdueIds),
       pendingIds: new Set(needsAttention.enquiries.replyPendingIds),
-    }) : undefined),
-    [needsTodayShown, allLeads, needsAttention, enquiryRows, listCtx],
+    }, followUpsAsTasks ? new Set(needsAttention.tasks.followUpTaskLeadIds) : undefined) : undefined),
+    [needsTodayShown, allLeads, needsAttention, enquiryRows, listCtx, followUpsAsTasks],
   );
   // Either query failed: the card says so where the enquiry rows would be.
   const needsEnquiriesError = !needsEnquiries && (!!leadsError || needsAttentionError);
@@ -4300,6 +4306,15 @@ export default function Dashboard() {
               { key: 'notifications', label: 'Where should new enquiries be sent?', sub: 'Venue → notification email', go: () => { setTab('settings'); setSettingsSubTab('venue'); setVenueSettingsSection('details'); } },
             ];
             const setupTodo = setupStatus ? setupSteps.filter(st => !(setupStatus as any)[st.key]) : [];
+            // The Tasks card (one instance: placed below for the screen size).
+            const overviewTasksCard = isStaff ? null : (
+              <OverviewTasks
+                onOpenLead={(id) => { void openAlertLink(`/dashboard?tab=enquiries&leadId=${id}`); }}
+                onOpenBooking={openBookingById}
+                onAllTasks={() => setTab('tasks')}
+                onOverdueTasks={() => tileAction('overdue_tasks')}
+              />
+            );
             return (
             <div className="px-4 md:px-8 pt-5 md:pt-7 pb-10 flex flex-col gap-5">
               {/* Greeting header */}
@@ -4347,6 +4362,7 @@ export default function Dashboard() {
               {/* Summary strip — action counts first; each opens exactly the
                   records it counted. The vanity numbers wait in a collapsed row. */}
               <OverviewSummaryStrip tiles={actionStats.map(toTile)} onTile={tileAction} />
+              {!isDesktop && overviewTasksCard}
               {perfStats.length > 0 && (
                 <details className="group -mt-2">
                   <summary className="cursor-pointer select-none list-none inline-flex items-center gap-1.5 min-h-[40px] font-sans text-[11px] font-extrabold uppercase tracking-[0.16em] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
@@ -4361,10 +4377,17 @@ export default function Dashboard() {
 
               <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-6 items-start">
                 <div className="flex flex-col gap-7 min-w-0">
-                  {/* Needs you today — clashes, overdue tasks and replies,
-                      deposits, missing run sheets, start times to check. */}
+                  {/* Tasks first, straight under the summary strip and above
+                      any calendar: every overdue task and today's, each with
+                      Mark done. It can't be hidden. (On a phone it sits above
+                      the Performance row, so it starts on the first screen.) */}
+                  {isDesktop && overviewTasksCard}
+                  {/* Needs you today — clashes, replies and follow-ups,
+                      deposits, missing run sheets, start times to check. Its
+                      overdue tasks are in the Tasks card above. */}
                   {!isStaff && (
                     <OverviewNeedsToday
+                      showTasks={false}
                       onOpenBooking={openBookingById}
                       onOpenLead={(id) => { void openAlertLink(`/dashboard?tab=enquiries&leadId=${id}`); }}
                       onOpenLink={(link) => { void openAlertLink(link); }}

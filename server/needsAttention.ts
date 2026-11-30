@@ -162,6 +162,7 @@ export async function getNeedsAttention(ownerId: number, now: Date = new Date())
   const taskItem = (t: typeof open[number], overdue: boolean): TaskItem => ({
     id: t.id, title: t.title, dueDate: t.dueDate!,
     daysOverdue: overdue ? taskDaysOverdue(t.dueDate!, tz, nowMs) : 0,
+    dueDay: zonedYmd(new Date(t.dueDate!), tz),
     dueTime: taskDueClock(t.dueDate!, tz),
     priority: normaliseTaskPriority(t.priority),
     assignedTo: t.assignedTo?.trim() || null,
@@ -308,6 +309,8 @@ type TaskItem = {
   id: number; title: string; dueDate: number;
   /** Whole days late in the venue's zone (1 = due yesterday); 0 for a task due today. */
   daysOverdue: number;
+  /** The venue day it is due ("2026-11-30"). */
+  dueDay: string;
   /** "08:00" when it is due at a time of its own, null at the usual noon. */
   dueTime: string | null;
   priority: TaskPriority; assignedTo: string | null; source: string | null;
