@@ -375,6 +375,14 @@ export const leads = pgTable("leads", {
   lastInboundAt: timestamp("lastInboundAt"),
   // The last email staff sent this client from the app (not automated ones).
   lastStaffEmailAt: timestamp("lastStaffEmailAt"),
+  // The last time someone at the venue replied, by any route: an email from
+  // VenueFlow, a proposal, or "Mark as replied" after a phone call or an email
+  // from their own inbox (server/venueReply.ts). A client email newer than
+  // this and the venue's latest email is still waiting on a reply
+  // (clientWaitingSince in shared/needsReply.ts). Separate from
+  // lastStaffEmailAt, which starts the "client hasn't replied" emails and
+  // must not be set by a phone call.
+  lastReplyAt: timestamp("lastReplyAt"),
   // "Stop automatic follow-ups for this lead" from the lead drawer.
   followUpsPaused: boolean("followUpsPaused").default(false).notNull(),
   // Bumped whenever something happens on the lead (an activity is logged, its

@@ -29,14 +29,34 @@ describe("enquirySignal", () => {
     expect(old.sortKey).toBeGreaterThan(fresh.sortKey); // longest wait first
   });
 
-  it("client replied and it's unanswered → reply group with 'Replied Xago'", () => {
+  it("client wrote back and it's unanswered → reply group with 'Client wrote Xago'", () => {
     const s = enquirySignal(
       { status: "contacted", respondedAt: ago(3 * DAY) },
       { nowMs: NOW, clientRepliedAtMs: NOW - 40 * 60_000 },
     );
     expect(s.group).toBe("reply");
-    expect(s.text).toBe("Replied 40m ago");
-    expect(s.tone).toBe("blue");
+    expect(s.kind).toBe("client_replied");
+    expect(s.text).toBe("Client wrote 40m ago");
+    expect(s.tone).toBe("blue"); // under a day
+    const old = enquirySignal(
+      { status: "contacted", respondedAt: ago(3 * DAY) },
+      { nowMs: NOW, clientRepliedAtMs: NOW - 26 * HOUR },
+    );
+    expect(old.text).toBe("Client wrote 1d 2h ago");
+    expect(old.tone).toBe("red"); // a day or more
+    // "Replied" means the venue answered; the list never says it of the client.
+    expect(s.text).not.toMatch(/Replied/);
+    expect(old.text).not.toMatch(/Replied/);
+  });
+
+  it("Mark as replied after the client's email takes it out of the reply group", () => {
+    const lead = { status: "contacted", respondedAt: ago(3 * DAY), lastActivityAt: ago(HOUR) };
+    const wrote = NOW - 13 * HOUR;
+    const marked = enquirySignal({ ...lead, lastReplyAt: new Date(wrote + 60_000) }, { nowMs: NOW, clientRepliedAtMs: wrote });
+    expect(marked.group).not.toBe("reply");
+    // Marked before the client's latest email: still waiting on you.
+    const before = enquirySignal({ ...lead, lastReplyAt: new Date(wrote - 60_000) }, { nowMs: NOW, clientRepliedAtMs: wrote });
+    expect(before.kind).toBe("client_replied");
   });
 
   it("overdue follow-up → followup group, red when days overdue", () => {
