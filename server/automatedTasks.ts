@@ -17,12 +17,13 @@
  * their task off once the venue replies to that enquiry: see
  * completeRepliedRuleTasks, called from server/venueReply.ts.
  */
-import { and, eq, gte, inArray, isNotNull, isNull, lte, ne, or } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, isNull, like, lte, ne, or, sql } from "drizzle-orm";
 import { addLeadActivity, getDb } from "./db";
 import { registerJob } from "./jobs";
 import {
-  automatedTaskRuns, bookings, leads, tasks, venueSettings,
+  automatedTaskRuns, bookings, leadActivity, leads, tasks, venueNotifications, venueSettings,
 } from "../drizzle/schema";
+import { CLOSED_LEAD_STATUSES } from "../shared/followUp";
 import {
   BOOKED_STATUSES, DAYS_BEFORE_LEAD_WINDOW_DAYS, VENUE_TZ,
   dueAfterTrigger, dueBeforeEvent, noonInTzMs, parseTaskRules, rulesForStatus, ymdInTz,
@@ -240,12 +241,18 @@ export async function sweepDaysBeforeEvent(onlyOwnerId?: number): Promise<number
  * doneWhenReplied (e.g. "Reply to enquiry — Kiri Testwell"), each with one
  * line on the enquiry's timeline. Only tasks a rule made for this lead are
  * touched (found through automated_task_runs), never the follow-up task or
- * tasks people added. Returns the titles ticked off. Never throws.
+ * tasks people added. Returns the titles ticked off.
+ *
+ * `touch: false` writes the timeline line without counting it as activity on
+ * the enquiry (lastActivityAt, updatedAt): the one-off backfill below isn't
+ * something that happened to the enquiry, and bumping it would hide a quiet
+ * enquiry from "Gone quiet" for a week. A live reply bumps them anyway.
+ * Never throws, unless `strict` (the backfill, which must know it failed).
  */
 export async function completeRepliedRuleTasks(
   ownerId: number,
   leadId: number,
-  opts: { why?: string } = {},
+  opts: { why?: string; touch?: boolean; strict?: boolean } = {},
 ): Promise<string[]> {
   try {
     const venue = await loadVenue(ownerId);
@@ -274,10 +281,13 @@ export async function completeRepliedRuleTasks(
       .returning({ title: tasks.title });
     const why = opts.why ?? "you replied";
     for (const t of done) {
-      await addLeadActivity({ leadId, ownerId, type: "note", content: `Ticked off “${t.title}”: ${why}` });
+      const line = { leadId, ownerId, type: "note" as const, content: `Ticked off “${t.title}”: ${why}` };
+      if (opts.touch === false) await db.insert(leadActivity).values(line);
+      else await addLeadActivity(line);
     }
     return done.map(t => t.title);
   } catch (err: any) {
+    if (opts.strict) throw err;
     console.error(`[automatedTasks] ticking off replied tasks failed for owner ${ownerId}:`, err?.message ?? err);
     return [];
   }
@@ -287,13 +297,28 @@ export async function completeRepliedRuleTasks(
 // runs once per venue however often the job wakes.
 const REPLIED_BACKFILL_KEY = "system:replied-rule-tasks-backfill";
 
+/** Why the backfill ticked a task off, in the enquiry's own terms. */
+export function backfillTickReason(status: string | null | undefined): string {
+  const s = String(status ?? "").toLowerCase();
+  if (s === "booked" || s === "confirmed" || s === "finished") return "the enquiry is booked";
+  if (s === "lost" || s === "cancelled") return "the enquiry is closed";
+  return "you'd already replied";
+}
+
 /**
- * One-off, for tasks made before rules could tick themselves off: for each
- * venue, tick off the open tasks of its doneWhenReplied rules whose enquiry
- * has already been answered (a first reply stamped, a reply recorded, moved
- * off New) or is closed, with one timeline line each. Runs once per venue
- * (claims REPLIED_BACKFILL_KEY after a clean pass); a re-run ticks nothing
- * new either way. Returns how many tasks were ticked.
+ * One-off, for what was left behind before a reply cleared things up (the
+ * same work a reply now does, server/venueReply.ts). For each venue, once:
+ *  - ticks off the open tasks of its doneWhenReplied rules whose enquiry has
+ *    already been answered (a first reply stamped, a reply recorded, moved
+ *    off New) or is closed, with one timeline line each that doesn't count
+ *    as activity on the enquiry;
+ *  - removes "X is waiting for a reply" alerts of those enquiries;
+ *  - words old "X replied: …" alerts as "X wrote back: …" (the client wrote);
+ *  - removes the open follow-up task of booked, confirmed, finished, lost or
+ *    cancelled enquiries (A11 does this live on the next status change).
+ * The venue is marked done (REPLIED_BACKFILL_KEY) only after a pass with no
+ * errors, so a failed run tries again; a re-run changes nothing new either
+ * way. Returns how many tasks were ticked.
  */
 export async function backfillRepliedRuleTasks(onlyOwnerId?: number): Promise<number> {
   let ticked = 0;
@@ -303,30 +328,58 @@ export async function backfillRepliedRuleTasks(onlyOwnerId?: number): Promise<nu
     const venues = await db.select({ ownerId: venueSettings.ownerId, rules: venueSettings.automatedTaskRules })
       .from(venueSettings)
       .where(onlyOwnerId != null ? eq(venueSettings.ownerId, onlyOwnerId) : undefined);
+    const { FOLLOW_UP_SOURCE, syncFollowUpTask } = await import("./followUpTask");
+    // Answered (stamped, or moved off New, which covers closed and confirmed).
+    const answered = or(
+      isNotNull(leads.firstResponseAt), isNotNull(leads.respondedAt), isNotNull(leads.lastReplyAt),
+      ne(leads.status, "new"),
+    );
     for (const v of venues) {
       const [done] = await db.select({ id: automatedTaskRuns.id }).from(automatedTaskRuns)
         .where(and(eq(automatedTaskRuns.ownerId, v.ownerId), eq(automatedTaskRuns.ruleKey, REPLIED_BACKFILL_KEY))).limit(1);
       if (done) continue;
-      const keys = parseTaskRules(v.rules).filter(r => r.doneWhenReplied).map(r => r.key);
-      if (keys.length > 0) {
-        // Leads with an open task from one of those rules, already answered or closed.
-        const rows = await db.selectDistinct({ leadId: leads.id }).from(tasks)
-          .innerJoin(automatedTaskRuns, and(
-            eq(automatedTaskRuns.taskId, tasks.id), eq(automatedTaskRuns.ownerId, v.ownerId),
-            inArray(automatedTaskRuns.ruleKey, keys),
-          ))
+      try {
+        const keys = parseTaskRules(v.rules).filter(r => r.doneWhenReplied).map(r => r.key);
+        if (keys.length > 0) {
+          // Leads with an open task from one of those rules, already answered or closed.
+          const rows = await db.selectDistinct({ leadId: leads.id, status: leads.status }).from(tasks)
+            .innerJoin(automatedTaskRuns, and(
+              eq(automatedTaskRuns.taskId, tasks.id), eq(automatedTaskRuns.ownerId, v.ownerId),
+              inArray(automatedTaskRuns.ruleKey, keys),
+            ))
+            .innerJoin(leads, and(eq(leads.id, tasks.linkedLeadId), eq(leads.ownerId, v.ownerId)))
+            .where(and(eq(tasks.ownerId, v.ownerId), eq(tasks.completed, false), answered));
+          for (const r of rows) {
+            ticked += (await completeRepliedRuleTasks(v.ownerId, r.leadId, {
+              why: backfillTickReason(r.status), touch: false, strict: true,
+            })).length;
+          }
+        }
+        // The bell: nobody is waiting for a reply on an answered enquiry.
+        await db.delete(venueNotifications).where(and(
+          eq(venueNotifications.ownerId, v.ownerId), eq(venueNotifications.kind, "reply_overdue"),
+          inArray(venueNotifications.leadId,
+            db.select({ id: leads.id }).from(leads).where(and(eq(leads.ownerId, v.ownerId), answered))),
+        ));
+        // "Replied" means the venue answered; these say the client wrote.
+        await db.update(venueNotifications)
+          .set({ title: sql`left(regexp_replace(${venueNotifications.title}, ' replied: ', ' wrote back: '), 255)` })
+          .where(and(
+            eq(venueNotifications.ownerId, v.ownerId), eq(venueNotifications.kind, "client_replied"),
+            like(venueNotifications.title, "% replied: %"),
+          ));
+        // A booked or closed enquiry has nothing left to follow up.
+        const stale = await db.selectDistinct({ leadId: leads.id }).from(tasks)
           .innerJoin(leads, and(eq(leads.id, tasks.linkedLeadId), eq(leads.ownerId, v.ownerId)))
           .where(and(
-            eq(tasks.ownerId, v.ownerId), eq(tasks.completed, false),
-            // Moved off New covers closed and confirmed enquiries too.
-            or(
-              isNotNull(leads.firstResponseAt), isNotNull(leads.respondedAt), isNotNull(leads.lastReplyAt),
-              ne(leads.status, "new"),
-            ),
+            eq(tasks.ownerId, v.ownerId), eq(tasks.completed, false), eq(tasks.source, FOLLOW_UP_SOURCE),
+            inArray(leads.status, CLOSED_LEAD_STATUSES),
           ));
-        for (const r of rows) {
-          ticked += (await completeRepliedRuleTasks(v.ownerId, r.leadId, { why: "you'd already replied" })).length;
-        }
+        for (const r of stale) await syncFollowUpTask(v.ownerId, r.leadId);
+      } catch (err: any) {
+        // Not marked done: the next daily run tries this venue again.
+        console.error(`[automatedTasks] replied backfill failed for owner ${v.ownerId}:`, err?.message ?? err);
+        continue;
       }
       await db.insert(automatedTaskRuns).values({ ownerId: v.ownerId, ruleKey: REPLIED_BACKFILL_KEY, subjectKey: "once" }).onConflictDoNothing();
     }

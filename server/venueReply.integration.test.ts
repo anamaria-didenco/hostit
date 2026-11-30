@@ -25,6 +25,7 @@ vi.mock("nodemailer", () => ({
 import { appRouter } from "./routers";
 import { getDb } from "./db";
 import { backfillRepliedRuleTasks, fireTaskRules } from "./automatedTasks";
+import * as followUpTaskModule from "./followUpTask";
 import { syncFollowUpTask } from "./followUpTask";
 import { runReplyOverdueCheck } from "./speedToLead";
 import { handleInboundEmail } from "./inbox";
@@ -40,7 +41,8 @@ const hasDb = !!process.env.DATABASE_URL;
 const OWNER = 961_000 + Math.floor(Math.random() * 9_000);
 const OTHER = OWNER + 20_000; // another venue
 const BACKFILL_OWNER = OWNER + 40_000;
-const OWNERS = [OWNER, OTHER, BACKFILL_OWNER];
+const DEPLOY_OWNER = OWNER + 60_000; // the one-off cleanup on a venue as main left it
+const OWNERS = [OWNER, OTHER, BACKFILL_OWNER, DEPLOY_OWNER];
 const TZ = "Pacific/Auckland";
 
 // Tue 1 Dec 2026, 09:15 NZDT.
@@ -374,11 +376,84 @@ describe.skipIf(!hasDb)("one reply rule: every way of replying ends in the same 
     expect(await titleState(waiting.id)).toEqual({ "Reply to enquiry — Still Testwell": false, "Call them — Still Testwell": false });
     expect((await leadTasks(replied.id)).find(t => t.id === manual.id)!.completed).toBe(false);
     expect((await activity(replied.id)).map(a => a.content)).toContain("Ticked off “Reply to enquiry — Done Testwell”: you'd already replied");
+    expect((await activity(closed.id)).map(a => a.content)).toContain("Ticked off “Reply to enquiry — Gone Testwell”: the enquiry is closed");
 
     // A second run does nothing, even with a newly replied enquiry (handled live from now on).
     await d.update(leads).set({ status: "contacted", firstResponseAt: new Date(NOW) }).where(eq(leads.id, waiting.id));
     expect(await backfillRepliedRuleTasks(O)).toBe(0);
     expect((await titleState(waiting.id))["Reply to enquiry — Still Testwell"]).toBe(false);
+  });
+
+  it("10c. the one-off cleanup on a venue as main left it: quiet enquiries stay quiet, alerts and closed follow-ups go, done once and only after a clean pass", async () => {
+    const O = DEPLOY_OWNER;
+    const d = await db();
+    const NOV_18 = new Date(Date.UTC(2026, 10, 17, 23, 0));
+    const stamped = { firstResponseAt: new Date(MON_1015), respondedAt: new Date(MON_1015) };
+    // Contacted on main, quiet since 18 Nov ("Gone quiet"), its rule task still open.
+    const quiet = await newLead({ firstName: "Ripeka" }, O);
+    await d.update(leads).set({ status: "contacted", ...stamped, lastActivityAt: NOV_18, updatedAt: NOV_18 }).where(eq(leads.id, quiet.id));
+    // Booked on main, with its follow-up task still open.
+    const booked = await newLead({ firstName: "Rua" }, O);
+    await d.update(leads).set({ status: "contacted", ...stamped, followUpDate: new Date(MON_1000) }).where(eq(leads.id, booked.id));
+    await syncFollowUpTask(O, booked.id);
+    await d.update(leads).set({ status: "booked" }).where(eq(leads.id, booked.id));
+    // Closed as lost on main (the status change stamped respondedAt).
+    const lost = await newLead({ firstName: "Wiremu" }, O);
+    await d.update(leads).set({ status: "lost", respondedAt: new Date(MON_1015) }).where(eq(leads.id, lost.id));
+    // Moved off New on main, its "waiting for a reply" alert still in the bell.
+    const moved = await newLead({ firstName: "Pita" }, O);
+    await d.update(leads).set({ status: "contacted", ...stamped }).where(eq(leads.id, moved.id));
+    // Still waiting: everything stays.
+    const waiting = await newLead({ firstName: "Hine" }, O);
+    await d.insert(venueNotifications).values([
+      { ownerId: O, kind: "reply_overdue", title: "Pita is waiting for a reply", leadId: moved.id, dedupeKey: `reply_overdue:${moved.id}` },
+      { ownerId: O, kind: "reply_overdue", title: "Hine is waiting for a reply", leadId: waiting.id, dedupeKey: `reply_overdue:${waiting.id}` },
+      { ownerId: O, kind: "client_replied", title: "Tama Testreply replied: Re: Your enquiry", leadId: moved.id },
+      { ownerId: O, kind: "client_replied", title: "Lena Testback wrote back: Friday", leadId: moved.id },
+    ] as any);
+    const openFollowUps = async (id: number) => (await leadTasks(id)).filter(t => t.source === "follow_up" && !t.completed);
+    expect(await openFollowUps(booked.id)).toHaveLength(1);
+    const marker = async () => (await d.select().from(automatedTaskRuns)
+      .where(and(eq(automatedTaskRuns.ownerId, O), eq(automatedTaskRuns.ruleKey, "system:replied-rule-tasks-backfill"))));
+
+    // First pass: a step fails part-way (a lost connection, say), so the venue isn't marked done.
+    const spy = vi.spyOn(followUpTaskModule, "syncFollowUpTask").mockRejectedValueOnce(new Error("connection lost"));
+    try {
+      expect(await backfillRepliedRuleTasks(O)).toBe(4);
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await marker()).toHaveLength(0);
+
+    // The quiet enquiry is still quiet: the timeline line isn't activity on it.
+    const q = await leadRow(quiet.id);
+    expect(q.lastActivityAt?.getTime()).toBe(NOV_18.getTime());
+    expect(q.updatedAt?.getTime()).toBe(NOV_18.getTime());
+    // Each line says why, in the enquiry's own terms.
+    const line = async (id: number) => (await activity(id)).map(a => a.content).find(c => c?.startsWith("Ticked off “Reply to enquiry"));
+    expect(await line(quiet.id)).toBe("Ticked off “Reply to enquiry — Ripeka Testwell”: you'd already replied");
+    expect(await line(booked.id)).toBe("Ticked off “Reply to enquiry — Rua Testwell”: the enquiry is booked");
+    expect(await line(lost.id)).toBe("Ticked off “Reply to enquiry — Wiremu Testwell”: the enquiry is closed");
+    expect(await line(moved.id)).toBe("Ticked off “Reply to enquiry — Pita Testwell”: you'd already replied");
+    expect(await line(waiting.id)).toBeUndefined();
+    // The bell: no "waiting for a reply" on an answered enquiry; the client "wrote back".
+    const bell = await d.select().from(venueNotifications).where(eq(venueNotifications.ownerId, O));
+    expect(bell.filter(a => a.kind === "reply_overdue").map(a => a.leadId)).toEqual([waiting.id]);
+    expect(bell.filter(a => a.kind === "client_replied").map(a => a.title).sort())
+      .toEqual(["Lena Testback wrote back: Friday", "Tama Testreply wrote back: Re: Your enquiry"]);
+
+    // The next run finishes the job (the booked enquiry's follow-up task) and marks the venue done.
+    expect(await backfillRepliedRuleTasks(O)).toBe(0);
+    expect(await openFollowUps(booked.id)).toHaveLength(0);
+    expect(await marker()).toHaveLength(1);
+    expect((await leadRow(booked.id)).followUpDate).toBeTruthy(); // the date itself is left as it was
+
+    // Done once: later runs leave everything alone.
+    await d.insert(venueNotifications).values({ ownerId: O, kind: "reply_overdue", title: "Pita again", leadId: moved.id } as any);
+    expect(await backfillRepliedRuleTasks(O)).toBe(0);
+    expect((await d.select().from(venueNotifications).where(and(eq(venueNotifications.ownerId, O), eq(venueNotifications.kind, "reply_overdue")))).map(a => a.leadId).sort())
+      .toEqual([moved.id, waiting.id].sort());
   });
 
   // ── 11 ─────────────────────────────────────────────────────────────────
