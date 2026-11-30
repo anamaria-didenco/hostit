@@ -2458,10 +2458,13 @@ export default function Dashboard() {
       const made = (data as any)?.tasksCreated ?? 0;
       const base = made > 0 ? `Status updated — ${made} task${made === 1 ? '' : 's'} added to your Tasks.` : "Status updated.";
       const text = replyOutcomeText(base, { ticked: (data as any)?.ticked ?? [] });
-      // A status change doesn't answer the client's email, so ask.
+      // A status change doesn't answer the client's email, so ask. Not when
+      // it moved the enquiry off New: that counts as the reply (the server
+      // recorded it), so nothing would be left to mark.
       const l: any = (allLeads ?? []).find((x: any) => x?.id === variables.id);
       const rs = replyStatus.get(variables.id);
-      if (l && awaitingVenue({ ...l, status: variables.status }, rs?.direction === 'in' ? rs.at : null, { partial: isPartialLead(l) }) === 'client_wrote') {
+      const priorStatus = from ?? l?.status;
+      if (l && priorStatus !== 'new' && awaitingVenue({ ...l, status: variables.status }, rs?.direction === 'in' ? rs.at : null, { partial: isPartialLead(l) }) === 'client_wrote') {
         const first = (l.firstName ?? '').trim() || 'them';
         toast.success(`${/[.!?]$/.test(text) ? text : `${text}.`} Did you reply to ${first}?`, {
           action: { label: 'Mark as replied', onClick: () => askMarkReplied(l) },
@@ -3239,6 +3242,14 @@ export default function Dashboard() {
   // An enquiry whose "Mark as replied" should open as soon as its drawer shows
   // (from "Did you reply to Tama?" after a status change).
   const [markRepliedFor, setMarkRepliedFor] = useState<number | null>(null);
+  // Once that drawer has shown and then closed or moved to another enquiry,
+  // forget it, so the form never opens by itself later on.
+  const markArmedShown = useRef(false);
+  useEffect(() => {
+    if (markRepliedFor == null) { markArmedShown.current = false; return; }
+    if (drawerLeadId === markRepliedFor) markArmedShown.current = true;
+    else if (markArmedShown.current) { markArmedShown.current = false; setMarkRepliedFor(null); }
+  }, [drawerLeadId, markRepliedFor]);
   // Read when the toast's button is pressed, not when the toast was made: the
   // drawer may have been closed (or another opened) since.
   const markRepliedLatest = useRef({ selectedBooking, allLeads });
