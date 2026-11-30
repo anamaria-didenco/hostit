@@ -27,6 +27,7 @@ import { getDb } from "./db";
 import { backfillRepliedRuleTasks, fireTaskRules } from "./automatedTasks";
 import * as followUpTaskModule from "./followUpTask";
 import { syncFollowUpTask } from "./followUpTask";
+import { advanceAfterReply } from "./venueReply";
 import { runReplyOverdueCheck } from "./speedToLead";
 import { handleInboundEmail } from "./inbox";
 import { sinceLastSeen } from "./sinceLastSeen";
@@ -271,6 +272,31 @@ describe.skipIf(!hasDb)("one reply rule: every way of replying ends in the same 
       ownerId: OWNER, leadId: lead.id, direction: "in", messageId: `<in2-${lead.id}@example.test>`, receivedAt: new Date(NOW + MIN),
     } as any);
     expect(await replyStatusOf(lead.id)).toMatchObject({ direction: "in", at: new Date(NOW + MIN) });
+  });
+
+  it("7f. two Mark as replied at once (a double click, two tabs): moved, logged and its rules run once", async () => {
+    const lead = await newLead({ firstName: "Manu" });
+    const [a, b] = await Promise.all([
+      caller().leads.markReplied({ id: lead.id, via: "phone", followUp: true }),
+      caller().leads.markReplied({ id: lead.id, via: "phone", followUp: true }),
+    ]);
+    expect([a.movedToContacted, b.movedToContacted].sort()).toEqual([false, true]);
+    expect((await leadRow(lead.id)).status).toBe("contacted");
+    const acts = await activity(lead.id);
+    expect(acts.filter(x => x.type === "status_change")).toHaveLength(1);
+    expect(acts.filter(x => x.content?.startsWith("Ticked off"))).toHaveLength(1);
+    expect((await leadTasks(lead.id)).filter(t => t.source === "follow_up" && !t.completed)).toHaveLength(1);
+
+    // The same race inside: both read New before either moves it; one wins.
+    const twin = await newLead({ firstName: "Twin" });
+    const both = await Promise.all([
+      advanceAfterReply(OWNER, twin.id, { followUp: true }),
+      advanceAfterReply(OWNER, twin.id, { followUp: true }),
+    ]);
+    expect(both.map(r => r?.movedToContacted).sort()).toEqual([false, true]);
+    expect((await activity(twin.id)).filter(x => x.type === "status_change")).toHaveLength(1);
+    expect((await leadRow(twin.id)).status).toBe("contacted");
+    expect((await leadTasks(twin.id)).filter(t => t.source === "follow_up" && !t.completed)).toHaveLength(1);
   });
 
   it("7e. another venue's enquiry is refused and left alone", async () => {

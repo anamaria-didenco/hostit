@@ -12,7 +12,7 @@
  *                    New → Contacted, and the follow-up date.
  */
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { addLeadActivity, getDb, getLeadById, updateLead, updateLeadStatus } from "./db";
+import { addLeadActivity, getDb, getLeadById, updateLead } from "./db";
 import { leadMessages, leads, venueNotifications, venueSettings } from "../drizzle/schema";
 import { followUpAfterReply } from "../shared/followUp";
 import { clientWaitingSince } from "../shared/needsReply";
@@ -120,16 +120,31 @@ export async function advanceAfterReply(
   const tz = vs?.tz || VENUE_TZ;
 
   const wasNew = lead.status === "new";
+  if (wasNew) {
+    // Only while it is still New, in one UPDATE: when two replies race (a
+    // double click, two tabs), Postgres makes the second wait and re-check,
+    // so exactly one moves it, logs it and runs the Contacted rules.
+    const now = new Date();
+    const moved = await db.update(leads).set({ status: "contacted", updatedAt: now, lastActivityAt: now })
+      .where(and(eq(leads.id, leadId), eq(leads.ownerId, ownerId), eq(leads.status, "new")))
+      .returning({ id: leads.id });
+    if (moved.length === 0) {
+      // The other reply did all of this already; report the enquiry as it is.
+      const nowLead = await getLeadById(leadId, ownerId);
+      return {
+        status: nowLead?.status ?? "contacted", followUpDate: nowLead?.followUpDate ?? null,
+        movedToContacted: false, followUp: "unchanged", tasksCreated: 0,
+      };
+    }
+  }
   const next = followUpAfterReply(lead, nowMs, { followUp: opts.followUp, tz });
   const followUpDate = next === undefined ? (lead.followUpDate ?? null) : next === null ? null : new Date(next);
 
   if (next !== undefined) {
     await updateLead(leadId, ownerId, { followUpDate: followUpDate as any });
   }
-  if (wasNew) {
-    // Re-syncs the follow-up task too (updateLeadStatus).
-    await updateLeadStatus(leadId, ownerId, "contacted");
-  } else if (next !== undefined) {
+  if (wasNew || next !== undefined) {
+    // Contacted keeps a follow-up task; the date it has now decides when.
     const { trySyncFollowUpTask } = await import("./followUpTask");
     await trySyncFollowUpTask(ownerId, leadId);
   }
