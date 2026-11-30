@@ -2498,7 +2498,8 @@ export default function Dashboard() {
       setSelectedLeadIds(new Set());
       setBulkSelectMode(false);
       utils.holds.invalidate();
-      toast.success(`${data.updated} lead${data.updated === 1 ? '' : 's'} updated`);
+      const tickedN = (data as any).ticked ?? 0;
+      toast.success(`${data.updated} lead${data.updated === 1 ? '' : 's'} updated${tickedN ? ` · ${tickedN} task${tickedN === 1 ? '' : 's'} ticked off` : ''}`);
       // Clashing leads are skipped, not failed — say which and why.
       const skipped = (data as any).skipped as { id: number; name: string; clashes: string[] }[] | undefined;
       if (skipped?.length) {

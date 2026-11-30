@@ -2134,14 +2134,16 @@ export const appRouter = router({
         ));
         const { onLeadStatusChanged } = await import('./automatedTasks');
         const { trySyncFollowUpTask } = await import('./followUpTask');
+        let ticked = 0;
         for (const row of changed) {
           // Moving a lead on from "new" counts as replying to it.
-          if (row.status === 'new' && input.status !== 'new') await recordVenueReply(ctx.user.id, row.id, { via: 'status' });
+          if (row.status === 'new' && input.status !== 'new') ticked += (await recordVenueReply(ctx.user.id, row.id, { via: 'status' })).ticked.length;
           // Booked, finished, lost or cancelled: no follow-up task; back to open: one again.
           await trySyncFollowUpTask(ctx.user.id, row.id);
           await onLeadStatusChanged(ctx.user.id, row.id, row.status, input.status);
         }
-        return { updated: changed.length, skipped };
+        // ticked: rule tasks ticked off by the reply, for the toast.
+        return { updated: changed.length, skipped, ticked };
       }),
 
     // Bulk import leads from CSV

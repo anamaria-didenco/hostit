@@ -336,7 +336,9 @@ describe.skipIf(!hasDb)("one reply rule: every way of replying ends in the same 
     const wrote = await newLead({ firstName: "Wrote", status: "contacted", firstResponseAt: new Date(MON_1015), respondedAt: new Date(MON_1015) } as any);
     await clientWroteBack(wrote.id);
     await addAlerts(fresh.id);
-    await caller().leads.bulkUpdateStatus({ ids: [fresh.id, wrote.id], status: "negotiating" });
+    const res = await caller().leads.bulkUpdateStatus({ ids: [fresh.id, wrote.id], status: "negotiating" });
+    // For the toast: "2 leads updated · 1 task ticked off".
+    expect(res.ticked).toBe(1);
     const f = await leadRow(fresh.id);
     expect(f.lastReplyAt?.getTime()).toBe(NOW);
     expect(f.firstResponseAt?.getTime()).toBe(NOW);
