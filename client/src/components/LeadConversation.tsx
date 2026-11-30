@@ -4,7 +4,7 @@ import { CornerUpLeft, Paperclip } from "lucide-react";
 
 /**
  * The email conversation on an enquiry: what we sent from VenueFlow and what
- * the client replied (filed from the venue's inbox by server/inbox.ts).
+ * the client wrote back (filed from the venue's inbox by server/inbox.ts).
  * Inbound mail is attacker-controlled, so only its plain text is ever shown —
  * rendered as text, never as HTML.
  */
@@ -48,7 +48,11 @@ export function buildReply(msg: Pick<ConversationMessage, "subject" | "messageId
   };
 }
 
-/** Latest message per enquiry, refreshed every couple of minutes. */
+/**
+ * Per enquiry with emails: "in" (and when) while the client is waiting on a
+ * reply, else "out" — the server's one rule (inbox.replyStatus), which also
+ * counts "Mark as replied". Refreshed every couple of minutes.
+ */
 export function useReplyStatus(enabled = true) {
   const { data } = trpc.inbox.replyStatus.useQuery(undefined, {
     enabled,
@@ -62,14 +66,18 @@ export function useReplyStatus(enabled = true) {
   }, [data]);
 }
 
-/** Compact chip for list rows: the client's email is the latest word. */
-export function RepliedChip({ at, name }: { at: Date; name?: string }) {
-  const label = `${name ? `${name} replied` : "Client replied"} ${timeAgo(at)} — awaiting your reply`;
+/**
+ * The client emailed and nobody has answered yet: "CLIENT WROTE 2H AGO".
+ * Never "replied", which means the venue answered.
+ */
+export function ClientWroteChip({ at, name }: { at: Date; name?: string | null }) {
+  const ago = timeAgo(at);
+  const label = `${name ? `${name} wrote` : "Client wrote"} ${ago}. Waiting on your reply.`;
   return (
     <span title={label}
-      className="font-bebas text-[11px] tracking-widest px-1.5 py-0.5 rounded bg-sage-tint text-sage-dark whitespace-nowrap flex-shrink-0 inline-flex items-center gap-1">
+      className="font-bebas text-[11px] leading-none tracking-widest px-1.5 py-1 rounded bg-amber-100 text-amber-900 whitespace-nowrap flex-shrink-0 inline-flex items-center gap-1">
       <CornerUpLeft className="w-3 h-3" aria-hidden="true" />
-      REPLIED<span className="sr-only"> — awaiting your reply</span>
+      CLIENT WROTE {ago.toUpperCase()}<span className="sr-only">. Waiting on your reply.</span>
     </span>
   );
 }
@@ -103,11 +111,11 @@ function MessageCard({ msg, clientFirstName, onReply }: {
   return (
     <li className={`flex ${inbound ? "justify-start" : "justify-end"}`}>
       <article
-        aria-label={`${inbound ? `${who} replied` : "You emailed"} ${when}`}
+        aria-label={`${inbound ? `${who} wrote` : "You emailed"} ${when}`}
         className={`w-[92%] sm:w-[85%] border rounded-md px-3 py-2.5 ${inbound ? "bg-white border-stone-300" : "bg-sage-tint border-transparent"}`}>
         <div className="flex items-baseline justify-between gap-2 flex-wrap">
           <span className={`font-bebas tracking-widest text-[11px] ${inbound ? "text-forest" : "text-sage-dark"}`}>
-            {inbound ? `${who.toUpperCase()} REPLIED` : "YOU EMAILED"} · <time dateTime={new Date(msg.receivedAt).toISOString()} title={exact} className="normal-case">{when}</time>
+            {inbound ? `${who.toUpperCase()} WROTE` : "YOU EMAILED"} · <time dateTime={new Date(msg.receivedAt).toISOString()} title={exact} className="normal-case">{when}</time>
           </span>
           {inbound && msg.fromEmail && (
             <span className="font-dm text-[12px] text-stone-600 truncate max-w-full">{msg.fromEmail}</span>
@@ -150,11 +158,13 @@ function MessageCard({ msg, clientFirstName, onReply }: {
   );
 }
 
-export default function LeadConversation({ leadId, clientFirstName, onReply, className = "" }: {
+export default function LeadConversation({ leadId, clientFirstName, onReply, markReplied, className = "" }: {
   leadId: number;
   clientFirstName?: string | null;
   /** Opens the email composer prefilled as a reply. Omit to hide Reply. */
   onReply?: (msg: ConversationMessage, reply: ReturnType<typeof buildReply>) => void;
+  /** Shown next to "Awaiting your reply": the Mark as replied control. */
+  markReplied?: React.ReactNode;
   className?: string;
 }) {
   const { data, isLoading, isError } = trpc.inbox.forLead.useQuery({ leadId }, {
@@ -166,7 +176,11 @@ export default function LeadConversation({ leadId, clientFirstName, onReply, cla
   const [showAll, setShowAll] = useState(false);
   useEffect(() => { setShowAll(false); }, [leadId]);
   const last = messages[messages.length - 1];
-  const awaiting = last?.direction === "in";
+  // The server's rule: a client email answered by phone or from your own
+  // inbox (Mark as replied) isn't waiting any more. Until it loads, the
+  // latest message decides.
+  const status = useReplyStatus(!!leadId).get(leadId);
+  const awaiting = status ? status.direction === "in" : last?.direction === "in";
   const first = (clientFirstName ?? "").trim();
 
   // Latest few by default; older ones behind a button rather than a nested scroll.
@@ -182,8 +196,11 @@ export default function LeadConversation({ leadId, clientFirstName, onReply, cla
           CONVERSATION{messages.length ? ` · ${messages.length}` : ""}
         </h3>
         {awaiting ? (
-          <span className="font-bebas text-[11px] tracking-widest px-2 py-0.5 rounded bg-sage-tint text-sage-dark">
-            AWAITING YOUR REPLY
+          <span className="flex items-center gap-2 flex-wrap">
+            <span className="font-bebas text-[11px] tracking-widest px-2 py-0.5 rounded bg-sage-tint text-sage-dark">
+              AWAITING YOUR REPLY
+            </span>
+            {markReplied}
           </span>
         ) : last ? (
           <span className="font-dm text-[12px] text-stone-600">Waiting on {first || "the client"}</span>

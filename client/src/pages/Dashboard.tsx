@@ -58,12 +58,14 @@ import { NotificationBell } from "@/components/NotificationBell";
 import FollowUpSettings from "@/components/FollowUpSettings";
 import { LeadResponseInfo } from "@/components/LeadResponseInfo";
 import InboxSettingsCard from "@/components/InboxSettingsCard";
-import LeadConversation, { RepliedChip, useReplyStatus, type buildReply } from "@/components/LeadConversation";
+import LeadConversation, { ClientWroteChip, useReplyStatus, type buildReply } from "@/components/LeadConversation";
 import { eventFormatLabel, budgetRangeLabel } from "@shared/formFields";
 import { PARTIAL_LEAD_NOTE } from "@shared/leadConstants";
 import { DEFAULT_PROPOSAL_TEMPLATE, PROPOSAL_SCALAR_TOKENS, PROPOSAL_BLOCK_TOKENS } from "@shared/proposalTemplate";
 import { leadFollowUpState, leadDatePassed, CLOSED_LEAD_STATUSES as CLOSED_FOLLOWUP_STATUSES } from "@shared/followUp";
-import { leadNeedsReply } from "@shared/needsReply";
+import { awaitingVenue } from "@shared/needsReply";
+import MarkReplied, { type MarkRepliedResult } from "@/components/MarkReplied";
+import { replyOutcomeText } from "@shared/replyOutcome";
 import { composeDraftKey, composeDraftSlot, type ComposeDraftKey } from "@shared/composeDraft";
 import { allShownSelected, keepShown, selectableIds } from "@shared/bulkSelection";
 import { signatureProfiles, defaultSignatureId, effectiveFromName, signatureLabel, renderSignatureHtml } from "@shared/emailSignatures";
@@ -1742,6 +1744,26 @@ export default function Dashboard() {
   // the moment you pick one, before the change has actually gone through).
   const drawerLeadServerStatus: string | undefined = drawerLeadId
     ? (allLeads ?? []).find((l: any) => l?.id === drawerLeadId)?.status : undefined;
+  // The open drawer holds its own copy of the enquiry. A reply (sent from the
+  // list or the composer, Mark as replied, a bulk change, another tab) changes
+  // these on the server, so take them from the list when it brings newer data
+  // (bookings do the same with the calendar's data). A list fetched before a
+  // change, or a status change still saving, never undoes what's shown.
+  useEffect(() => {
+    if (!drawerLeadId) return;
+    const fresh: any = (allLeads ?? []).find((l: any) => l?.id === drawerLeadId);
+    if (!fresh) return;
+    const statusSaving = updateStatusMut.isPending && (updateStatusMut.variables as any)?.id === drawerLeadId;
+    const keys = ['followUpDate', 'respondedAt', 'firstResponseAt', 'lastReplyAt', 'updatedAt', ...(statusSaving ? [] : ['status'])];
+    setSelectedBooking((prev: any) => {
+      if (!prev?._isLead || prev.id !== drawerLeadId) return prev;
+      const ms = (v: any) => (v ? new Date(v).getTime() : NaN);
+      if (ms(fresh.updatedAt) <= ms(prev.updatedAt)) return prev;
+      if (keys.every(k => String(fresh[k] ?? '') === String(prev[k] ?? ''))) return prev;
+      return { ...prev, ...Object.fromEntries(keys.map(k => [k, fresh[k] ?? null])) };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allLeads]);
   // Opening an enquiry (list, board or drawer) means its alerts have been
   // seen — clear them so the bell only counts what still needs a look.
   const openedLeadId: number | null = selectedLead?.id ?? drawerLeadId ?? selectedBooking?.leadId ?? null;
@@ -2425,17 +2447,28 @@ export default function Dashboard() {
       utils.dashboard.invalidate();
       utils.leads.eventsByMonth.invalidate();
       utils.followUps.leadStatus.invalidate({ leadId: variables.id });
+      // Moving off New is a reply: rule tasks may tick off, alerts go.
+      utils.tasks.invalidate();
+      utils.notifications.invalidate();
       if (suppressStatusToast.current) {
         suppressStatusToast.current = false;
         return;
       }
       // Automated task rules (Settings → Automated Tasks) report what they made.
       const made = (data as any)?.tasksCreated ?? 0;
-      if (made > 0) {
-        utils.tasks.invalidate();
-        toast.success(`Status updated — ${made} task${made === 1 ? '' : 's'} added to your Tasks.`);
+      const base = made > 0 ? `Status updated — ${made} task${made === 1 ? '' : 's'} added to your Tasks.` : "Status updated.";
+      const text = replyOutcomeText(base, { ticked: (data as any)?.ticked ?? [] });
+      // A status change doesn't answer the client's email, so ask.
+      const l: any = (allLeads ?? []).find((x: any) => x?.id === variables.id);
+      const rs = replyStatus.get(variables.id);
+      if (l && awaitingVenue({ ...l, status: variables.status }, rs?.direction === 'in' ? rs.at : null, { partial: isPartialLead(l) }) === 'client_wrote') {
+        const first = (l.firstName ?? '').trim() || 'them';
+        toast.success(`${/[.!?]$/.test(text) ? text : `${text}.`} Did you reply to ${first}?`, {
+          action: { label: 'Mark as replied', onClick: () => askMarkReplied(l) },
+          duration: 12000,
+        });
       } else {
-        toast.success("Status updated");
+        toast.success(text);
       }
     },
     onError: (err, variables) => {
@@ -2458,6 +2491,10 @@ export default function Dashboard() {
   const bulkUpdateStatusMut = trpc.leads.bulkUpdateStatus.useMutation({
     onSuccess: (data) => {
       refetchLeads();
+      // Moving enquiries off New is a reply: rule tasks tick off, alerts go.
+      utils.tasks.invalidate();
+      utils.notifications.invalidate();
+      utils.dashboard.invalidate();
       setSelectedLeadIds(new Set());
       setBulkSelectMode(false);
       utils.holds.invalidate();
@@ -3183,21 +3220,69 @@ export default function Dashboard() {
     }
   };
 
+  // "No follow-up" on the toast after a reply: take the date (and its task) off.
+  const clearReplyFollowUp = trpc.leads.setFollowUpDate.useMutation({
+    onSuccess: (_res, vars) => {
+      const patch = (prev: any) => prev && prev.id === vars.id ? { ...prev, followUpDate: null } : prev;
+      setSelectedBooking((prev: any) => prev?._isLead ? patch(prev) : prev);
+      setSelectedLead(patch);
+      utils.tasks.invalidate();
+      utils.dashboard.invalidate();
+      utils.leads.getActivity.invalidate({ leadId: vars.id });
+      utils.followUps.leadStatus.invalidate();
+      refetchLeads();
+      toast.success("No follow-up. The date and its task are gone.");
+    },
+    onError: () => toast.error("Couldn't remove the follow-up. Please try again."),
+  });
+  // An enquiry whose "Mark as replied" should open as soon as its drawer shows
+  // (from "Did you reply to Tama?" after a status change).
+  const [markRepliedFor, setMarkRepliedFor] = useState<number | null>(null);
+  const askMarkReplied = (lead: any) => {
+    if (!(selectedBooking?._isLead && selectedBooking.id === lead.id)) openEventDrawer({ ...lead, _isLead: true });
+    setMarkRepliedFor(lead.id);
+  };
+  /**
+   * After a reply (an email to the client from VenueFlow, or Mark as
+   * replied): say what changed, from the server's answer, and show it at once
+   * — the open drawer, the list, the Overview, Tasks and the bell.
+   */
+  const afterReply = (leadId: number, res: Omit<MarkRepliedResult, 'lead'> & { lead: MarkRepliedResult['lead'] | null }, lead: string) => {
+    const fresh = res.lead;
+    if (fresh) {
+      const patch = {
+        status: fresh.status, followUpDate: fresh.followUpDate, firstResponseAt: fresh.firstResponseAt,
+        respondedAt: fresh.respondedAt, lastReplyAt: fresh.lastReplyAt,
+      };
+      setSelectedBooking((prev: any) => prev && prev._isLead && prev.id === leadId ? { ...prev, ...patch } : prev);
+      setSelectedLead((prev: any) => prev && prev.id === leadId ? { ...prev, ...patch } : prev);
+    }
+    toast.success(replyOutcomeText(lead, res), res.followUp === 'set' ? {
+      action: { label: 'No follow-up', onClick: () => clearReplyFollowUp.mutate({ id: leadId, followUpDate: null }) },
+      duration: 12000,
+    } : undefined);
+    utils.tasks.invalidate();
+    utils.notifications.invalidate();
+    utils.dashboard.invalidate();
+    utils.inbox.invalidate();
+    utils.leads.getActivity.invalidate({ leadId });
+    utils.followUps.leadStatus.invalidate();
+    refetchLeads();
+  };
   const sendEmail = trpc.email.send.useMutation({
-    onSuccess: (_, vars) => {
+    onSuccess: (data, vars) => {
       utils.followUps.leadStatus.invalidate();
       setShowEmailModal(false);
       setEmailForm({ subject: "", body: "" });
       setEmailAttachments([]);
-      // If lead was "new", it's now "contacted" — update local state and notify
-      if (selectedLead?.status === 'new') {
-        const followUp = new Date();
-        followUp.setDate(followUp.getDate() + 3);
-        setSelectedLead((prev: any) => prev ? { ...prev, status: 'contacted', followUpDate: followUp, respondedAt: prev.respondedAt ?? new Date(), lastActivityAt: new Date() } : prev);
-        toast.success('Email sent! Lead moved to Contacted — follow-up set for 3 days from now.');
-      } else {
-        toast.success('Email sent successfully!');
+      // A reply to the client: the server says what it moved on (status,
+      // follow-up, ticked tasks). Anything else (a staff briefing): just sent.
+      if (data?.lead) {
+        const first = ((allLeads ?? []).find((l: any) => l?.id === data.lead!.id)?.firstName ?? vars.toName?.split(' ')[0] ?? '').trim();
+        afterReply(data.lead.id, data, first ? `Sent to ${first}.` : 'Email sent.');
+        return;
       }
+      toast.success('Email sent.');
       if (selectedLead) utils.leads.getActivity.invalidate({ leadId: selectedLead.id });
       utils.inbox.invalidate();
       refetchLeads();
@@ -4544,6 +4629,7 @@ export default function Dashboard() {
                         sendEmail.mutate({ to: lead.email, toName: `${lead.firstName ?? ''} ${lead.lastName ?? ''}`.trim() || undefined, subject, body, leadId: lead.id });
                       }}
                       sending={sendEmail.isPending}
+                      onMarkedReplied={isStaff ? undefined : (lead: any, res: MarkRepliedResult) => afterReply(lead.id, res, `Marked ${(lead.firstName ?? '').trim() || 'the enquiry'} as replied.`)}
                       onRowsChange={setEnquiryOrder}
                       layoutRef={enquiryLayoutRef}
                       // Keep a just-moved row in place with "Moved to … · Undo"
@@ -10056,19 +10142,35 @@ export default function Dashboard() {
                 <LeadResponseInfo leadId={selectedBooking.id} readOnly={isTeamMember}
                   onOpenSettings={() => { setSelectedBooking(null); setTab("settings"); setSettingsSubTab("follow-ups"); }} />
               )}
-              {/* Enquiry follow-up: when to chase next, plus whether anyone
-                  has replied yet (separate from the unread badge). */}
-              {selectedBooking._isLead && !CLOSED_FOLLOWUP_STATUSES.includes(selectedBooking.status) && !isStaff && (
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className={`${DRAWER_LABEL} flex-shrink-0`}>Follow-up</span>
-                  <FollowUpDateControl
-                    leadId={selectedBooking.id}
-                    value={selectedBooking.followUpDate}
-                    onChanged={next => setSelectedBooking((prev: any) => prev && prev._isLead && prev.id === selectedBooking.id ? { ...prev, followUpDate: next } : prev)}
-                  />
-                  {leadNeedsReply(selectedBooking) && <NeedsReplyChip />}
-                </div>
-              )}
+              {/* Enquiry follow-up: when to chase next, plus whether the
+                  enquiry is waiting on a reply (separate from the unread
+                  badge) and "Mark as replied" for a reply made elsewhere. */}
+              {selectedBooking._isLead && !CLOSED_FOLLOWUP_STATUSES.includes(selectedBooking.status) && !isStaff && (() => {
+                const rs = replyStatus.get(selectedBooking.id);
+                const wroteAt = rs?.direction === 'in' ? rs.at : null;
+                const awaiting = awaitingVenue(selectedBooking, wroteAt, { partial: isPartialLead(selectedBooking) });
+                // A follow-up date that has arrived (today or before): replying is that follow-up.
+                const fu = selectedBooking.followUpDate ? new Date(selectedBooking.followUpDate) : null;
+                const followUpArrived = !!fu && fu.toLocaleDateString('en-CA') <= new Date().toLocaleDateString('en-CA');
+                return (
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className={`${DRAWER_LABEL} flex-shrink-0`}>Follow-up</span>
+                    <FollowUpDateControl
+                      leadId={selectedBooking.id}
+                      value={selectedBooking.followUpDate}
+                      onChanged={next => setSelectedBooking((prev: any) => prev && prev._isLead && prev.id === selectedBooking.id ? { ...prev, followUpDate: next } : prev)}
+                    />
+                    {awaiting === 'first_reply' && <NeedsReplyChip />}
+                    {awaiting === 'client_wrote' && wroteAt && <ClientWroteChip at={wroteAt} name={selectedBooking.firstName} />}
+                    {(awaiting || followUpArrived) && (
+                      <MarkReplied leadId={selectedBooking.id} firstName={selectedBooking.firstName}
+                        showFollowUp={selectedBooking.status === 'new' || followUpArrived}
+                        autoOpen={markRepliedFor === selectedBooking.id} onAutoOpened={() => setMarkRepliedFor(null)}
+                        onDone={res => afterReply(selectedBooking.id, res, 'Marked as replied.')} />
+                    )}
+                  </div>
+                );
+              })()}
               {/* Date hold (enquiries): hold / held-until / extend / release,
                   plus a "Date clash" warning when the date + space is taken. */}
               {selectedBooking._isLead && !isStaff && (
@@ -10891,6 +10993,11 @@ export default function Dashboard() {
               </SectionOrPlain>
               {selectedBooking._isLead && !isStaff && (
                 <LeadConversation leadId={selectedBooking.id} clientFirstName={selectedBooking.firstName}
+                  markReplied={
+                    <MarkReplied leadId={selectedBooking.id} firstName={selectedBooking.firstName}
+                      showFollowUp={selectedBooking.status === 'new'}
+                      onDone={res => afterReply(selectedBooking.id, res, 'Marked as replied.')} />
+                  }
                   onReply={selectedBooking.email && !isTeamMember ? (_m, reply) => {
                     // Same hand-off as the drawer's EMAIL button: the composer works on selectedLead.
                     setSelectedLead({ id: selectedBooking.id, firstName: selectedBooking.firstName, lastName: selectedBooking.lastName, email: selectedBooking.email } as any);
