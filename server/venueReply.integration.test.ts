@@ -27,6 +27,7 @@ import { getDb } from "./db";
 import { backfillRepliedRuleTasks, fireTaskRules } from "./automatedTasks";
 import * as followUpTaskModule from "./followUpTask";
 import { syncFollowUpTask } from "./followUpTask";
+import { confirmWalkthrough } from "./enquiryForm";
 import { advanceAfterReply } from "./venueReply";
 import { runReplyOverdueCheck } from "./speedToLead";
 import { handleInboundEmail } from "./inbox";
@@ -528,6 +529,24 @@ describe.skipIf(!hasDb)("one reply rule: every way of replying ends in the same 
     await pub.proposals.respond({ token, action: "accepted" });
     expect((await leadRow(lead.id)).status).toBe("booked");
     expect(await openFollowUps()).toHaveLength(0);
+  });
+
+  it("11c. a walkthrough confirmation emailed to the client is a reply: rule task ticked off, alert gone, no 'client hasn't replied' emails", async () => {
+    const lead = await newLead({ firstName: "Walk" });
+    await addAlerts(lead.id);
+    const res = await confirmWalkthrough(OWNER, lead.id, new Date(NOW + 2 * DAY), { emailClient: true });
+    expect(res.emailed).toBe(true);
+    const row = await leadRow(lead.id);
+    expect(row.firstResponseAt?.getTime()).toBe(NOW);
+    expect(row.lastReplyAt?.getTime()).toBe(NOW);
+    expect(row.lastStaffEmailAt).toBeNull();
+    expect((await leadTasks(lead.id)).find(t => t.title === "Reply to enquiry — Walk Testwell")!.completed).toBe(true);
+    expect((await alerts(lead.id)).some(x => x.kind === "reply_overdue")).toBe(false);
+    // Not emailed: nothing changes.
+    const quiet = await newLead({ firstName: "Nomail" });
+    await confirmWalkthrough(OWNER, quiet.id, new Date(NOW + 2 * DAY), { emailClient: false });
+    expect((await leadRow(quiet.id)).lastReplyAt).toBeNull();
+    expect((await leadTasks(quiet.id)).find(t => t.title.startsWith("Reply to enquiry"))!.completed).toBe(false);
   });
 
   // ── 12 ─────────────────────────────────────────────────────────────────

@@ -1,10 +1,11 @@
 /**
  * "The venue replied to this enquiry", in one place, whichever way it
  * happened: an email from VenueFlow (email.send), a proposal emailed
- * (proposals.send), moving it off New (leads.updateStatus, bulkUpdateStatus),
- * or "Mark as replied" after a phone call, a text or an email from the
- * venue's own inbox (leads.markReplied). Every route ends in the same state,
- * so nothing keeps saying "waiting for a reply" after the venue has answered.
+ * (proposals.send), a walkthrough confirmation emailed (confirmWalkthrough),
+ * moving it off New (leads.updateStatus, bulkUpdateStatus), or "Mark as
+ * replied" after a phone call, a text or an email from the venue's own inbox
+ * (leads.markReplied). Every route ends in the same state, so nothing keeps
+ * saying "waiting for a reply" after the venue has answered.
  *
  * recordVenueReply   the reply itself: the reply stamps, the bell, and rule
  *                    tasks that tick themselves off once you reply.
@@ -19,7 +20,7 @@ import { clientWaitingSince } from "../shared/needsReply";
 import { VENUE_TZ } from "../shared/automatedTasks";
 
 /** How the venue replied. */
-export type ReplyVia = "email" | "proposal" | "status" | "phone" | "own_email" | "message" | "in_person";
+export type ReplyVia = "email" | "proposal" | "walkthrough" | "status" | "phone" | "own_email" | "message" | "in_person";
 
 export type RecordedReply = {
   /** Titles of the rule tasks ticked off ("Reply to enquiry — Kiri Testwell"). */

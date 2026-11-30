@@ -285,7 +285,14 @@ export async function confirmWalkthrough(ownerId: number, leadId: number, at: Da
       now: new Date(),
     });
     email = await sendWalkthroughEmail(ownerId, lead, { kind: "confirmed", label, minutes: settings.slotMinutes, location, ics });
-    if (email.emailed) await addLeadActivity({ leadId, ownerId, type: "email", content: `Walkthrough confirmation (with calendar invite) emailed to ${lead.email}.` });
+    if (email.emailed) {
+      await addLeadActivity({ leadId, ownerId, type: "email", content: `Walkthrough confirmation (with calendar invite) emailed to ${lead.email}.` });
+      // A reply like any other (server/venueReply.ts): the reply stamps, the
+      // bell, "Reply to enquiry" ticked off. Not a reply the client needs to
+      // answer, so the "client hasn't replied" emails don't start.
+      const { recordVenueReply } = await import("./venueReply");
+      await recordVenueReply(ownerId, leadId, { via: "walkthrough" });
+    }
   }
   return { ok: true as const, label, walkthroughAt: at.toISOString(), ...email };
 }
