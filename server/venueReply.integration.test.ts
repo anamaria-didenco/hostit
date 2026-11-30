@@ -1,0 +1,420 @@
+/**
+ * "I marked it as replied and it still says I haven't replied, and it's a
+ * task": every way the venue replies (an email from VenueFlow, Mark as
+ * replied, moving it off New) now ends in the same state — the reply stamps,
+ * no "waiting for a reply" alert, the "Reply to enquiry" rule task ticked
+ * off, one follow-up task at most — and the client's email counts as waiting
+ * only until the venue answers it by any route.
+ *
+ * DB-backed (skipped without DATABASE_URL). nodemailer is stubbed; nothing is
+ * sent. The clock is frozen at Tue 1 Dec 2026, 09:15 in Auckland. All names
+ * and addresses are invented.
+ */
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { and, eq, inArray } from "drizzle-orm";
+
+const { sent } = vi.hoisted(() => ({ sent: [] as any[] }));
+vi.mock("nodemailer", () => ({
+  default: {
+    createTransport: () => ({
+      sendMail: async (msg: any) => { sent.push(msg); return { messageId: `test-${sent.length}` }; },
+    }),
+  },
+}));
+
+import { appRouter } from "./routers";
+import { getDb } from "./db";
+import { backfillRepliedRuleTasks, fireTaskRules } from "./automatedTasks";
+import { syncFollowUpTask } from "./followUpTask";
+import { runReplyOverdueCheck } from "./speedToLead";
+import {
+  automatedTaskRuns, leadActivity, leadMessages, leads, tasks, venueNotifications, venueSettings, bookings,
+} from "../drizzle/schema";
+import { dueAfterTrigger } from "../shared/automatedTasks";
+import type { TrpcContext } from "./_core/context";
+
+const hasDb = !!process.env.DATABASE_URL;
+const OWNER = 961_000 + Math.floor(Math.random() * 9_000);
+const OTHER = OWNER + 20_000; // another venue
+const BACKFILL_OWNER = OWNER + 40_000;
+const TZ = "Pacific/Auckland";
+
+// Tue 1 Dec 2026, 09:15 NZDT.
+const NOW = Date.UTC(2026, 10, 30, 20, 15);
+const MIN = 60_000;
+const HOUR = 3_600_000;
+const DAY = 86_400_000;
+// Noon Fri 4 Dec NZ: three days on from the frozen clock.
+const FOLLOW_UP = dueAfterTrigger(NOW, 3, TZ);
+// Mon 30 Nov 2026 in Auckland.
+const MON_1000 = Date.UTC(2026, 10, 29, 21, 0);
+const MON_1015 = Date.UTC(2026, 10, 29, 21, 15);
+const MON_1940 = Date.UTC(2026, 10, 30, 6, 40);
+
+function caller(ownerId = OWNER) {
+  const ctx: TrpcContext = {
+    user: {
+      id: ownerId, openId: `venue-reply-${ownerId}`, email: "owner@example.test", name: "Owner Testwell",
+      loginMethod: "password", role: "admin", createdAt: new Date(), updatedAt: new Date(), lastSignedIn: new Date(),
+    } as any,
+    isTeamMember: false,
+    req: { protocol: "https", headers: {} } as TrpcContext["req"],
+    res: { clearCookie: () => {} } as TrpcContext["res"],
+  };
+  return appRouter.createCaller(ctx);
+}
+
+const db = async () => (await getDb())!;
+
+async function leadRow(id: number) {
+  const [row] = await (await db()).select().from(leads).where(eq(leads.id, id));
+  return row;
+}
+async function leadTasks(id: number) {
+  return (await db()).select().from(tasks).where(eq(tasks.linkedLeadId, id));
+}
+async function activity(id: number) {
+  return (await db()).select().from(leadActivity).where(eq(leadActivity.leadId, id));
+}
+async function alerts(id: number) {
+  return (await db()).select().from(venueNotifications).where(eq(venueNotifications.leadId, id));
+}
+async function replyStatusOf(id: number, ownerId = OWNER) {
+  return (await caller(ownerId).inbox.replyStatus()).find(r => r.leadId === id);
+}
+
+let seq = 0;
+/** A web enquiry, its new-enquiry rules fired as leads.submit would. */
+async function newLead(over: Partial<typeof leads.$inferInsert> = {}, ownerId = OWNER) {
+  seq++;
+  const [row] = await (await db()).insert(leads).values({
+    ownerId, firstName: over.firstName ?? `Kiri${seq}`, lastName: "Testwell",
+    email: `kiri${seq}.${ownerId}@example.test`, status: "new", source: "website",
+    createdAt: new Date(MON_1000), ...over,
+  } as any).returning();
+  await fireTaskRules(ownerId, { trigger: "on_enquiry_received", leadId: row.id });
+  return row;
+}
+
+async function addAlerts(leadId: number, ownerId = OWNER) {
+  await (await db()).insert(venueNotifications).values([
+    { ownerId, kind: "reply_overdue", title: "Kiri is waiting for a reply", leadId, dedupeKey: `reply_overdue:${leadId}` },
+    { ownerId, kind: "client_replied", title: "Kiri wrote back: Re: your enquiry", leadId },
+  ] as any);
+}
+
+/** The client wrote back on Monday evening after the venue's Monday-morning email. */
+async function clientWroteBack(leadId: number, ownerId = OWNER) {
+  await (await db()).insert(leadMessages).values([
+    { ownerId, leadId, direction: "out", messageId: `<out-${leadId}@example.test>`, subject: "Your enquiry", receivedAt: new Date(MON_1015) },
+    { ownerId, leadId, direction: "in", messageId: `<in-${leadId}@example.test>`, subject: "Re: Your enquiry", receivedAt: new Date(MON_1940) },
+  ] as any);
+}
+
+const RULES = JSON.stringify([
+  { id: "r-reply", name: "Reply to enquiry", trigger: "on_enquiry_received", daysOffset: "0", priority: "high" },
+  { id: "r-call", name: "Call them", trigger: "on_enquiry_received", daysOffset: "1", priority: "normal", doneWhenReplied: false },
+]);
+
+async function cleanup() {
+  const d = await getDb();
+  if (!d) return;
+  for (const o of [OWNER, OTHER, BACKFILL_OWNER]) {
+    const ids = (await d.select({ id: leads.id }).from(leads).where(eq(leads.ownerId, o))).map(r => r.id);
+    if (ids.length) {
+      await d.delete(leadActivity).where(inArray(leadActivity.leadId, ids));
+      await d.delete(leadMessages).where(inArray(leadMessages.leadId, ids));
+    }
+    await d.delete(venueNotifications).where(eq(venueNotifications.ownerId, o));
+    await d.delete(tasks).where(eq(tasks.ownerId, o));
+    await d.delete(automatedTaskRuns).where(eq(automatedTaskRuns.ownerId, o));
+    await d.delete(bookings).where(eq(bookings.ownerId, o));
+    await d.delete(leads).where(eq(leads.ownerId, o));
+    await d.delete(venueSettings).where(eq(venueSettings.ownerId, o));
+  }
+}
+
+describe.skipIf(!hasDb)("one reply rule: every way of replying ends in the same state", () => {
+  beforeAll(async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+    await cleanup();
+    const d = await db();
+    for (const o of [OWNER, OTHER, BACKFILL_OWNER]) {
+      await d.insert(venueSettings).values({
+        ownerId: o, name: "Reply Test Venue", slug: `reply-test-${o}`, timezone: TZ,
+        smtpHost: "smtp.example.test", smtpUser: "events@example.test", smtpPass: "x",
+        notificationEmail: "owner@example.test",
+        automatedTaskRules: RULES,
+      } as any);
+    }
+  });
+  afterAll(async () => {
+    await cleanup();
+    vi.useRealTimers();
+  });
+
+  // ── 6 ──────────────────────────────────────────────────────────────────
+  it("6. an email to the client from VenueFlow: Contacted, stamps, one follow-up task, rule task ticked off, alerts cleared", async () => {
+    const lead = await newLead({ firstName: "Mere" });
+    await addAlerts(lead.id);
+    expect((await leadTasks(lead.id)).map(t => t.title).sort()).toEqual(["Call them — Mere Testwell", "Reply to enquiry — Mere Testwell"]);
+
+    const res = await caller().email.send({ to: lead.email, subject: "Your enquiry", body: "Thanks Mere, here are the details.", leadId: lead.id });
+
+    const row = await leadRow(lead.id);
+    expect(row.status).toBe("contacted");
+    expect(row.firstResponseAt?.getTime()).toBe(NOW);
+    expect(row.respondedAt).toBeTruthy();
+    expect(row.lastReplyAt?.getTime()).toBe(NOW);
+    expect(row.lastStaffEmailAt?.getTime()).toBe(NOW);
+    expect(row.followUpDate?.getTime()).toBe(FOLLOW_UP);
+
+    const t = await leadTasks(lead.id);
+    const followUps = t.filter(x => x.source === "follow_up");
+    expect(followUps).toHaveLength(1);
+    expect(followUps[0]).toMatchObject({ title: "Follow up with Mere Testwell", completed: false, dueDate: FOLLOW_UP });
+    const rule = t.find(x => x.title === "Reply to enquiry — Mere Testwell")!;
+    expect(rule.completed).toBe(true);
+    expect(rule.completedAt).toBe(NOW);
+    // A rule that doesn't tick off on reply stays open.
+    expect(t.find(x => x.title === "Call them — Mere Testwell")!.completed).toBe(false);
+    expect((await activity(lead.id)).some(a => a.content === "Ticked off “Reply to enquiry — Mere Testwell”: you replied")).toBe(true);
+
+    const a = await alerts(lead.id);
+    expect(a.filter(x => x.kind === "reply_overdue")).toHaveLength(0);
+    expect(a.find(x => x.kind === "client_replied")?.readAt).toBeTruthy();
+
+    expect(res).toMatchObject({
+      success: true, ticked: ["Reply to enquiry — Mere Testwell"], followUp: "set", movedToContacted: true,
+      lead: { id: lead.id, status: "contacted" },
+    });
+    expect(res.followUpDate?.getTime()).toBe(FOLLOW_UP);
+    expect(res.lead?.lastReplyAt?.getTime()).toBe(NOW);
+  });
+
+  it("6b. a staff briefing (a list of addresses) sent from the enquiry is not a reply", async () => {
+    const lead = await newLead({ firstName: "Hemi" });
+    await addAlerts(lead.id);
+    const res = await caller().email.send({ to: ["chef@example.test", "bar@example.test"], subject: "Briefing", body: "Numbers for Friday", leadId: lead.id });
+    const row = await leadRow(lead.id);
+    expect(row.status).toBe("new");
+    expect(row.respondedAt).toBeNull();
+    expect(row.firstResponseAt).toBeNull();
+    expect(row.lastReplyAt).toBeNull();
+    expect(row.followUpDate).toBeNull();
+    expect((await leadTasks(lead.id)).every(t => !t.completed)).toBe(true);
+    expect((await alerts(lead.id)).some(x => x.kind === "reply_overdue")).toBe(true);
+    expect(res).toMatchObject({ lead: null, ticked: [], followUpDate: null, movedToContacted: false });
+  });
+
+  // ── 7 ──────────────────────────────────────────────────────────────────
+  it("7a. Mark as replied → Phone on a New enquiry: as an email, but no 'client hasn't replied' emails start", async () => {
+    const lead = await newLead({ firstName: "Nikau" });
+    await addAlerts(lead.id);
+    const res = await caller().leads.markReplied({ id: lead.id, via: "phone", note: "Rang back, wants a quote", followUp: true });
+    const row = await leadRow(lead.id);
+    expect(row.status).toBe("contacted");
+    expect(row.firstResponseAt?.getTime()).toBe(NOW);
+    expect(row.respondedAt).toBeTruthy();
+    expect(row.lastReplyAt?.getTime()).toBe(NOW);
+    expect(row.lastStaffEmailAt).toBeNull();
+    expect(row.followUpDate?.getTime()).toBe(FOLLOW_UP);
+    const t = await leadTasks(lead.id);
+    expect(t.filter(x => x.source === "follow_up" && !x.completed)).toHaveLength(1);
+    expect(t.find(x => x.title.startsWith("Reply to enquiry"))!.completed).toBe(true);
+    const acts = await activity(lead.id);
+    expect(acts.find(x => x.type === "call")?.content).toBe("Replied by phone (outside VenueFlow): Rang back, wants a quote");
+    expect((await alerts(lead.id)).some(x => x.kind === "reply_overdue")).toBe(false);
+    expect(res).toMatchObject({ ticked: ["Reply to enquiry — Nikau Testwell"], followUp: "set", movedToContacted: true, lead: { status: "contacted" } });
+  });
+
+  it("7b. Mark as replied on a client-wrote-back enquiry: no longer waiting, status unchanged, no follow-up added", async () => {
+    const lead = await newLead({ firstName: "Tama", status: "contacted", firstResponseAt: new Date(MON_1015), respondedAt: new Date(MON_1015) } as any);
+    await clientWroteBack(lead.id);
+    expect(await replyStatusOf(lead.id)).toMatchObject({ direction: "in", at: new Date(MON_1940) });
+    const res = await caller().leads.markReplied({ id: lead.id, via: "email", followUp: true });
+    expect(await replyStatusOf(lead.id)).toMatchObject({ direction: "out", at: new Date(NOW) });
+    const row = await leadRow(lead.id);
+    expect(row.status).toBe("contacted");
+    expect(row.followUpDate).toBeNull();
+    expect(row.lastStaffEmailAt).toBeNull();
+    expect(res).toMatchObject({ movedToContacted: false, followUp: "unchanged" });
+    expect((await activity(lead.id)).find(a => a.type === "note" && a.content?.startsWith("Replied by email from your own inbox"))).toBeTruthy();
+  });
+
+  it("7c. Mark as replied with 'follow up in 3 days' unticked: no date and no follow-up task", async () => {
+    const lead = await newLead({ firstName: "Aroha" });
+    const res = await caller().leads.markReplied({ id: lead.id, via: "in_person", followUp: false });
+    const row = await leadRow(lead.id);
+    expect(row.status).toBe("contacted");
+    expect(row.followUpDate).toBeNull();
+    expect((await leadTasks(lead.id)).filter(t => t.source === "follow_up")).toHaveLength(0);
+    expect(res).toMatchObject({ followUp: "unchanged", followUpDate: null });
+  });
+
+  it("7d. a client email after the mark puts it back to waiting", async () => {
+    const lead = await newLead({ firstName: "Rangi", status: "contacted", firstResponseAt: new Date(MON_1015), respondedAt: new Date(MON_1015) } as any);
+    await clientWroteBack(lead.id);
+    await caller().leads.markReplied({ id: lead.id, via: "message", followUp: true });
+    expect((await replyStatusOf(lead.id))?.direction).toBe("out");
+    await (await db()).insert(leadMessages).values({
+      ownerId: OWNER, leadId: lead.id, direction: "in", messageId: `<in2-${lead.id}@example.test>`, receivedAt: new Date(NOW + MIN),
+    } as any);
+    expect(await replyStatusOf(lead.id)).toMatchObject({ direction: "in", at: new Date(NOW + MIN) });
+  });
+
+  it("7e. another venue's enquiry is refused and left alone", async () => {
+    const lead = await newLead({ firstName: "Other" }, OTHER);
+    await expect(caller().leads.markReplied({ id: lead.id, via: "phone", followUp: true })).rejects.toThrow(/not found/i);
+    const row = await leadRow(lead.id);
+    expect(row.status).toBe("new");
+    expect(row.lastReplyAt).toBeNull();
+    expect((await leadTasks(lead.id)).every(t => !t.completed)).toBe(true);
+  });
+
+  // ── 8 ──────────────────────────────────────────────────────────────────
+  it("8. New → Contacted by status ticks the rule task, clears alerts and records the reply", async () => {
+    const lead = await newLead({ firstName: "Lena" });
+    await addAlerts(lead.id);
+    const res: any = await caller().leads.updateStatus({ id: lead.id, status: "contacted" });
+    expect(res.ticked).toEqual(["Reply to enquiry — Lena Testwell"]);
+    const row = await leadRow(lead.id);
+    expect(row.lastReplyAt?.getTime()).toBe(NOW);
+    expect(row.firstResponseAt?.getTime()).toBe(NOW);
+    expect((await alerts(lead.id)).some(x => x.kind === "reply_overdue")).toBe(false);
+    expect((await leadTasks(lead.id)).find(t => t.title.startsWith("Reply to enquiry"))!.completed).toBe(true);
+  });
+
+  it("8b. a status change doesn't answer the client's email (Contacted → Negotiating still waiting)", async () => {
+    const lead = await newLead({ firstName: "Wiremu", status: "contacted", firstResponseAt: new Date(MON_1015), respondedAt: new Date(MON_1015) } as any);
+    await clientWroteBack(lead.id);
+    await caller().leads.updateStatus({ id: lead.id, status: "negotiating" });
+    expect((await replyStatusOf(lead.id))?.direction).toBe("in");
+    expect((await leadRow(lead.id)).lastReplyAt).toBeNull();
+  });
+
+  it("8c. bulk status change: only rows that were New get the reply effects", async () => {
+    const fresh = await newLead({ firstName: "Bulk" });
+    const wrote = await newLead({ firstName: "Wrote", status: "contacted", firstResponseAt: new Date(MON_1015), respondedAt: new Date(MON_1015) } as any);
+    await clientWroteBack(wrote.id);
+    await addAlerts(fresh.id);
+    await caller().leads.bulkUpdateStatus({ ids: [fresh.id, wrote.id], status: "negotiating" });
+    const f = await leadRow(fresh.id);
+    expect(f.lastReplyAt?.getTime()).toBe(NOW);
+    expect(f.firstResponseAt?.getTime()).toBe(NOW);
+    expect((await leadTasks(fresh.id)).find(t => t.title.startsWith("Reply to enquiry"))!.completed).toBe(true);
+    expect((await alerts(fresh.id)).some(x => x.kind === "reply_overdue")).toBe(false);
+    const w = await leadRow(wrote.id);
+    expect(w.lastReplyAt).toBeNull();
+    expect((await replyStatusOf(wrote.id))?.direction).toBe("in");
+  });
+
+  // ── 9 ──────────────────────────────────────────────────────────────────
+  it("9. Nudge on an enquiry whose follow-up was yesterday moves the date and keeps the same task", async () => {
+    const lead = await newLead({ firstName: "Ana", status: "contacted", firstResponseAt: new Date(MON_1015), respondedAt: new Date(MON_1015), followUpDate: new Date(MON_1000 + 2 * HOUR) } as any);
+    const taskId = await syncFollowUpTask(OWNER, lead.id);
+    expect(taskId).toBeTruthy();
+    const res = await caller().email.send({ to: lead.email, subject: "Checking in", body: "Hi Ana, any questions?", leadId: lead.id });
+    const row = await leadRow(lead.id);
+    expect(row.followUpDate?.getTime()).toBe(FOLLOW_UP);
+    expect(row.status).toBe("contacted");
+    const open = (await leadTasks(lead.id)).filter(t => t.source === "follow_up" && !t.completed);
+    expect(open.map(t => t.id)).toEqual([taskId]);
+    expect(open[0].dueDate).toBe(FOLLOW_UP);
+    expect(res).toMatchObject({ followUp: "set", movedToContacted: false });
+  });
+
+  // ── 10 ─────────────────────────────────────────────────────────────────
+  it("10. rule tasks: only this lead's open doneWhenReplied tasks; a second reply changes nothing more", async () => {
+    const a = await newLead({ firstName: "Pita" });
+    const b = await newLead({ firstName: "Mihi" });
+    // Already ticked by hand: left exactly as it was.
+    const d = await db();
+    const bReply = (await leadTasks(b.id)).find(t => t.title.startsWith("Reply to enquiry"))!;
+    await d.update(tasks).set({ completed: true, completedAt: NOW - DAY }).where(eq(tasks.id, bReply.id));
+    // A task someone added by hand on lead a.
+    const [own] = await d.insert(tasks).values({ ownerId: OWNER, title: "Reply to enquiry — check menu", linkedLeadId: a.id, completed: false, createdAt: NOW, updatedAt: NOW } as any).returning();
+
+    const first = await caller().leads.markReplied({ id: a.id, via: "phone", followUp: false });
+    expect(first.ticked).toEqual(["Reply to enquiry — Pita Testwell"]);
+    expect((await leadTasks(b.id)).find(t => t.id === bReply.id)!.completedAt).toBe(NOW - DAY);
+    expect((await leadTasks(b.id)).find(t => t.title.startsWith("Call them"))!.completed).toBe(false);
+    expect((await leadTasks(a.id)).find(t => t.id === own.id)!.completed).toBe(false);
+    expect((await leadTasks(a.id)).find(t => t.title.startsWith("Call them"))!.completed).toBe(false);
+
+    const second = await caller().leads.markReplied({ id: a.id, via: "phone", followUp: false });
+    expect(second.ticked).toEqual([]);
+    const ticks = (await activity(a.id)).filter(x => x.content?.startsWith("Ticked off"));
+    expect(ticks).toHaveLength(1);
+  });
+
+  it("10b. backfill: ticks off open rule tasks of replied or closed enquiries only, once", async () => {
+    const O = BACKFILL_OWNER;
+    const replied = await newLead({ firstName: "Done" }, O);
+    const closed = await newLead({ firstName: "Gone" }, O);
+    const waiting = await newLead({ firstName: "Still" }, O);
+    const d = await db();
+    // As main left them: replied or closed, but the rule tasks still open.
+    await d.update(leads).set({ status: "contacted", firstResponseAt: new Date(MON_1015), respondedAt: new Date(MON_1015) }).where(eq(leads.id, replied.id));
+    await d.update(leads).set({ status: "lost" }).where(eq(leads.id, closed.id));
+    const [manual] = await d.insert(tasks).values({ ownerId: O, title: "Send menu", linkedLeadId: replied.id, completed: false, createdAt: NOW, updatedAt: NOW } as any).returning();
+
+    expect(await backfillRepliedRuleTasks(O)).toBe(2);
+    const titleState = async (id: number) => Object.fromEntries((await leadTasks(id)).map(t => [t.title, t.completed]));
+    expect(await titleState(replied.id)).toEqual({ "Reply to enquiry — Done Testwell": true, "Call them — Done Testwell": false, "Send menu": false });
+    expect(await titleState(closed.id)).toEqual({ "Reply to enquiry — Gone Testwell": true, "Call them — Gone Testwell": false });
+    expect(await titleState(waiting.id)).toEqual({ "Reply to enquiry — Still Testwell": false, "Call them — Still Testwell": false });
+    expect((await leadTasks(replied.id)).find(t => t.id === manual.id)!.completed).toBe(false);
+    expect((await activity(replied.id)).map(a => a.content)).toContain("Ticked off “Reply to enquiry — Done Testwell”: you'd already replied");
+
+    // A second run does nothing, even with a newly replied enquiry (handled live from now on).
+    await d.update(leads).set({ status: "contacted", firstResponseAt: new Date(NOW) }).where(eq(leads.id, waiting.id));
+    expect(await backfillRepliedRuleTasks(O)).toBe(0);
+    expect((await titleState(waiting.id))["Reply to enquiry — Still Testwell"]).toBe(false);
+  });
+
+  // ── 11 ─────────────────────────────────────────────────────────────────
+  it("11. the follow-up task goes when an enquiry is booked or finished, and comes back once when it reopens", async () => {
+    const lead = await newLead({
+      firstName: "Booker", status: "contacted", firstResponseAt: new Date(MON_1015), respondedAt: new Date(MON_1015),
+      followUpDate: new Date(FOLLOW_UP), spaceName: "Main Room", eventDate: new Date(NOW + 30 * DAY),
+    } as any);
+    await syncFollowUpTask(OWNER, lead.id);
+    const openFollowUps = async () => (await leadTasks(lead.id)).filter(t => t.source === "follow_up" && !t.completed);
+    expect(await openFollowUps()).toHaveLength(1);
+    await caller().leads.updateStatus({ id: lead.id, status: "booked" });
+    expect(await openFollowUps()).toHaveLength(0);
+    await caller().leads.updateStatus({ id: lead.id, status: "contacted" });
+    expect(await openFollowUps()).toHaveLength(1);
+    await caller().leads.updateStatus({ id: lead.id, status: "contacted" });
+    expect(await openFollowUps()).toHaveLength(1);
+    // Bulk too.
+    await caller().leads.bulkUpdateStatus({ ids: [lead.id], status: "finished" });
+    expect(await openFollowUps()).toHaveLength(0);
+    await caller().leads.bulkUpdateStatus({ ids: [lead.id], status: "negotiating" });
+    expect(await openFollowUps()).toHaveLength(1);
+  });
+
+  // ── 12 ─────────────────────────────────────────────────────────────────
+  it("12. once marked as replied, the reply-overdue check raises no alert", async () => {
+    const lead = await newLead({ firstName: "Overdue" });
+    const before = await runReplyOverdueCheck(new Date(NOW), { ownerIds: [OWNER] });
+    expect(before.alerted).toContain(lead.id);
+    expect((await alerts(lead.id)).some(x => x.kind === "reply_overdue")).toBe(true);
+    await caller().leads.markReplied({ id: lead.id, via: "phone", followUp: true });
+    expect((await alerts(lead.id)).some(x => x.kind === "reply_overdue")).toBe(false);
+    const after = await runReplyOverdueCheck(new Date(NOW + 5 * MIN), { ownerIds: [OWNER] });
+    expect(after.alerted).not.toContain(lead.id);
+    expect((await alerts(lead.id)).some(x => x.kind === "reply_overdue")).toBe(false);
+  });
+
+  it("the drawer's reply fields come back from both routes for the screen to patch", async () => {
+    const lead = await newLead({ firstName: "Patch" });
+    const res = await caller().leads.markReplied({ id: lead.id, via: "phone", followUp: true });
+    expect(Object.keys(res.lead ?? {}).sort()).toEqual(["firstResponseAt", "followUpDate", "id", "lastReplyAt", "respondedAt", "status"]);
+    // Owner-scoped: the activity shows only on this venue.
+    expect(await caller(OTHER).leads.getActivity({ leadId: lead.id })).toEqual([]);
+    const rows = await (await db()).select().from(leads).where(and(eq(leads.ownerId, OTHER), eq(leads.id, lead.id)));
+    expect(rows).toHaveLength(0);
+  });
+});

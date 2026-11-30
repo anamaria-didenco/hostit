@@ -10,9 +10,12 @@
  *    ("idle", shown as "gone quiet").
  * A lead with a follow-up scheduled in the future is considered handled.
  */
+import { dueAfterTrigger, ymdInTz, VENUE_TZ } from "./automatedTasks";
 
 export const IDLE_FOLLOWUP_DAYS = 7;
 export const FOLLOWUP_AFTER_QUOTE_DAYS = 3;
+/** After a reply, check back this many days later if the client goes quiet. */
+export const FOLLOWUP_AFTER_REPLY_DAYS = 3;
 
 // Statuses that take a lead out of the follow-up pipeline.
 export const CLOSED_LEAD_STATUSES = ["booked", "confirmed", "finished", "lost", "cancelled"];
@@ -73,4 +76,35 @@ export function leadFollowUpState(lead: LeadFollowUpInput, nowMs: number = Date.
 
 export function leadNeedsFollowUp(lead: LeadFollowUpInput, nowMs: number = Date.now()): boolean {
   return leadFollowUpState(lead, nowMs).needs;
+}
+
+/**
+ * The follow-up date an enquiry should have once the venue has replied
+ * (server/venueReply.ts advanceAfterReply). Returns the new date (epoch ms,
+ * noon in the venue's time zone, like every date-only due date), null to
+ * clear it, or undefined to leave it as it is.
+ *  - Closed or confirmed: left alone.
+ *  - A date still to come: left alone (someone chose it).
+ *  - A date that has arrived (today or earlier, in the venue's time zone):
+ *    the reply was the follow-up, so it moves FOLLOWUP_AFTER_REPLY_DAYS on,
+ *    or is cleared when `followUp` is off.
+ *  - No date: a first reply (the enquiry was New) gets one when `followUp`
+ *    is on; anything else stays without.
+ */
+export function followUpAfterReply(
+  lead: { status?: string | null; followUpDate?: Date | string | number | null },
+  nowMs: number,
+  opts: { followUp: boolean; tz?: string | null },
+): number | null | undefined {
+  const status = String(lead.status ?? "").toLowerCase();
+  if (CLOSED_STATUSES.includes(status)) return undefined;
+  const tz = opts.tz || VENUE_TZ;
+  const next = () => dueAfterTrigger(nowMs, FOLLOWUP_AFTER_REPLY_DAYS, tz);
+  const fu = toMs(lead.followUpDate);
+  if (fu != null) {
+    if (ymdInTz(fu, tz) > ymdInTz(nowMs, tz)) return undefined;
+    return opts.followUp ? next() : null;
+  }
+  if (status === "new" && opts.followUp) return next();
+  return undefined;
 }
