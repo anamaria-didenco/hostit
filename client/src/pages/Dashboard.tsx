@@ -2447,9 +2447,11 @@ export default function Dashboard() {
       utils.dashboard.invalidate();
       utils.leads.eventsByMonth.invalidate();
       utils.followUps.leadStatus.invalidate({ leadId: variables.id });
-      // Moving off New is a reply: rule tasks may tick off, alerts go.
+      // Moving off New is a reply: rule tasks may tick off, alerts go, and
+      // the conversation's "Awaiting your reply" reads inbox.replyStatus.
       utils.tasks.invalidate();
       utils.notifications.invalidate();
+      utils.inbox.replyStatus.invalidate();
       if (suppressStatusToast.current) {
         suppressStatusToast.current = false;
         return;
@@ -2497,6 +2499,7 @@ export default function Dashboard() {
       // Moving enquiries off New is a reply: rule tasks tick off, alerts go.
       utils.tasks.invalidate();
       utils.notifications.invalidate();
+      utils.inbox.replyStatus.invalidate();
       utils.dashboard.invalidate();
       setSelectedLeadIds(new Set());
       setBulkSelectMode(false);
