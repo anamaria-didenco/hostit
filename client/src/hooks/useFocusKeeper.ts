@@ -6,9 +6,12 @@ const TABBABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([ty
 // A row can carry a desktop and a phone layout with one of them display:none
 // (and focus() on a hidden element silently does nothing).
 const shown = (el: HTMLElement) => el.getClientRects().length > 0;
+// A row can mark the control to land on (its main action) with data-refocus;
+// otherwise its first one.
 function firstTabbable(row: HTMLElement): HTMLElement | null {
   if (row.matches(TABBABLE) && shown(row)) return row;
-  return Array.from(row.querySelectorAll<HTMLElement>(TABBABLE)).find(shown) ?? null;
+  const all = Array.from(row.querySelectorAll<HTMLElement>(TABBABLE)).filter(shown);
+  return all.find(el => el.hasAttribute("data-refocus")) ?? all[0] ?? null;
 }
 
 /**
