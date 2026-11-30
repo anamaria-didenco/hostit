@@ -33,7 +33,7 @@ import { handleInboundEmail } from "./inbox";
 import { sinceLastSeen } from "./sinceLastSeen";
 import { buildReport } from "./enquiryReport";
 import {
-  automatedTaskRuns, leadActivity, leadMessages, leads, tasks, venueNotifications, venueSettings, bookings, users,
+  automatedTaskRuns, leadActivity, leadMessages, leads, tasks, venueNotifications, venueSettings, bookings, users, proposals,
 } from "../drizzle/schema";
 import { dueAfterTrigger } from "../shared/automatedTasks";
 import type { TrpcContext } from "./_core/context";
@@ -138,6 +138,7 @@ async function cleanup() {
     await d.delete(venueNotifications).where(eq(venueNotifications.ownerId, o));
     await d.delete(tasks).where(eq(tasks.ownerId, o));
     await d.delete(automatedTaskRuns).where(eq(automatedTaskRuns.ownerId, o));
+    await d.delete(proposals).where(eq(proposals.ownerId, o));
     await d.delete(bookings).where(eq(bookings.ownerId, o));
     await d.delete(leads).where(eq(leads.ownerId, o));
     await d.delete(venueSettings).where(eq(venueSettings.ownerId, o));
@@ -504,6 +505,29 @@ describe.skipIf(!hasDb)("one reply rule: every way of replying ends in the same 
     expect(await openFollowUps()).toHaveLength(0);
     await caller().leads.bulkUpdateStatus({ ids: [lead.id], status: "negotiating" });
     expect(await openFollowUps()).toHaveLength(1);
+  });
+
+  it("11b. a proposal accepted online books the enquiry and its follow-up task goes", async () => {
+    const lead = await newLead({
+      firstName: "Accept", status: "proposal_sent", firstResponseAt: new Date(MON_1015), respondedAt: new Date(MON_1015),
+      followUpDate: new Date(MON_1000 + 2 * HOUR), spaceName: "Main Room", eventDate: new Date(NOW + 40 * DAY),
+    } as any);
+    await syncFollowUpTask(OWNER, lead.id);
+    const openFollowUps = async () => (await leadTasks(lead.id)).filter(t => t.source === "follow_up" && !t.completed);
+    expect(await openFollowUps()).toHaveLength(1);
+    const token = `reply-accept-${OWNER}-${lead.id}`;
+    await (await db()).insert(proposals).values({
+      ownerId: OWNER, leadId: lead.id, publicToken: token, title: "Birthday dinner", status: "sent",
+      eventDate: new Date(NOW + 40 * DAY), spaceName: "Main Room",
+    } as any);
+    const pub = appRouter.createCaller({
+      user: null, isTeamMember: false,
+      req: { protocol: "https", headers: {} } as TrpcContext["req"],
+      res: { clearCookie: () => {} } as TrpcContext["res"],
+    } as TrpcContext);
+    await pub.proposals.respond({ token, action: "accepted" });
+    expect((await leadRow(lead.id)).status).toBe("booked");
+    expect(await openFollowUps()).toHaveLength(0);
   });
 
   // ── 12 ─────────────────────────────────────────────────────────────────

@@ -435,6 +435,9 @@ export async function respondToProposal(input: {
   const [agreed] = await db.select({ eventDate: bookings.eventDate }).from(bookings)
     .where(and(eq(bookings.id, bookingId), eq(bookings.ownerId, proposal.ownerId))).limit(1);
   await updateLead(lead.id, proposal.ownerId, { status: "booked", ...(agreed?.eventDate ? { eventDate: agreed.eventDate } : {}), updatedAt: new Date() });
+  // Booked: nothing left to follow up, so the "Follow up with" task goes
+  // (as for a status change; server/followUpTask.ts).
+  await (await import("./followUpTask")).trySyncFollowUpTask(proposal.ownerId, lead.id);
   await addLeadActivity({
     leadId: proposal.leadId,
     ownerId: proposal.ownerId,
