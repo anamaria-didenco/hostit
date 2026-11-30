@@ -270,7 +270,7 @@ export function OverviewTasks(p: OverviewTasksProps) {
                   <button type="button" aria-label={`Mark done: ${t.title}`}
                     onClick={() => { setDone(t.id, true); complete.mutate({ id: t.id, completed: true }); }}
                     className={late ? btnPrimary : btnOutline}>
-                    <Check className="w-3.5 h-3.5" aria-hidden />Mark done
+                    <Check className="w-3.5 h-3.5" aria-hidden /><span className="md:hidden">Done</span><span className="hidden md:inline">Mark done</span>
                   </button>
                 </div>
               </li>
