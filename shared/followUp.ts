@@ -79,6 +79,22 @@ export function leadNeedsFollowUp(lead: LeadFollowUpInput, nowMs: number = Date.
 }
 
 /**
+ * Has the follow-up date arrived: is it today or earlier, in the venue's time
+ * zone (not the viewer's)? A reply on that day is the follow-up. False with
+ * no date.
+ */
+export function followUpDateArrived(
+  followUpDate: Date | string | number | null | undefined,
+  nowMs: number,
+  tz?: string | null,
+): boolean {
+  const fu = toMs(followUpDate);
+  if (fu == null) return false;
+  const zone = tz || VENUE_TZ;
+  return ymdInTz(fu, zone) <= ymdInTz(nowMs, zone);
+}
+
+/**
  * The follow-up date an enquiry should have once the venue has replied
  * (server/venueReply.ts advanceAfterReply). Returns the new date (epoch ms,
  * noon in the venue's time zone, like every date-only due date), null to
@@ -100,9 +116,8 @@ export function followUpAfterReply(
   if (CLOSED_STATUSES.includes(status)) return undefined;
   const tz = opts.tz || VENUE_TZ;
   const next = () => dueAfterTrigger(nowMs, FOLLOWUP_AFTER_REPLY_DAYS, tz);
-  const fu = toMs(lead.followUpDate);
-  if (fu != null) {
-    if (ymdInTz(fu, tz) > ymdInTz(nowMs, tz)) return undefined;
+  if (toMs(lead.followUpDate) != null) {
+    if (!followUpDateArrived(lead.followUpDate, nowMs, tz)) return undefined;
     return opts.followUp ? next() : null;
   }
   if (status === "new" && opts.followUp) return next();

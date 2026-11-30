@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { followUpAfterReply } from "../shared/followUp";
+import { followUpAfterReply, followUpDateArrived } from "../shared/followUp";
 
 // Tue 1 Dec 2026, 09:15 in Auckland (NZDT, UTC+13).
 const NOW = Date.UTC(2026, 10, 30, 20, 15);
@@ -53,5 +53,23 @@ describe("followUpAfterReply — the follow-up date once the venue has replied",
 
   it("falls back to Auckland when the venue has no time zone saved", () => {
     expect(followUpAfterReply({ status: "new" }, NOW, { followUp: true, tz: null })).toBe(FRI_NOON);
+  });
+});
+
+describe("followUpDateArrived — today or earlier in the venue's time zone, whoever is looking", () => {
+  it("is decided in the venue's zone, not the viewer's", () => {
+    // 8pm Tue 1 Dec in Auckland: today for the venue (it's 9:15 Tue there),
+    // but Tue 2am in New York, where it is still Mon 30 Nov.
+    const tueEveningNz = Date.UTC(2026, 11, 1, 7, 0);
+    expect(followUpDateArrived(tueEveningNz, NOW, TZ)).toBe(true);
+    expect(followUpDateArrived(tueEveningNz, NOW, "America/New_York")).toBe(false);
+    // Noon Wed 2 Dec in Auckland has not arrived.
+    expect(followUpDateArrived(Date.UTC(2026, 11, 1, 23, 0), NOW, TZ)).toBe(false);
+  });
+
+  it("earlier days count; no date doesn't", () => {
+    expect(followUpDateArrived(new Date(NOW - 3 * DAY), NOW, TZ)).toBe(true);
+    expect(followUpDateArrived(null, NOW, TZ)).toBe(false);
+    expect(followUpDateArrived("not a date", NOW, TZ)).toBe(false);
   });
 });
