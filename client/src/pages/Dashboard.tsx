@@ -219,7 +219,7 @@ const MANUAL_ENQUIRY_SOURCES = ["Phone", "Walk-In", "Email", "Instagram", "Word 
 function NeedsReplyChip() {
   return (
     <span
-      title="Nobody has replied yet — no email sent and the status hasn't changed"
+      title="Nobody has replied yet. Replied by phone or your own email? Use Mark as replied."
       className="font-bebas text-[11px] leading-none tracking-widest px-1.5 py-1 rounded bg-sky-100 text-sky-900 whitespace-nowrap flex-shrink-0">
       NEEDS REPLY
     </span>

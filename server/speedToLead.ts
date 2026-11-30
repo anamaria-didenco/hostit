@@ -93,7 +93,7 @@ export async function runReplyOverdueCheck(now: Date = new Date(), opts: { owner
       const res = await notifyVenue(v.ownerId, {
         kind: "reply_overdue",
         title: `${name} is waiting for a reply`,
-        body: `Their ${lead.eventType ? `${lead.eventType} ` : ""}enquiry came in ${fmtWhen(lead.createdAt)} and nobody has replied after ${hours} business hour${hours === 1 ? "" : "s"}. Replying first often wins the booking.`,
+        body: `Their ${lead.eventType ? `${lead.eventType} ` : ""}enquiry came in ${fmtWhen(lead.createdAt)} and nobody has replied after ${hours} business hour${hours === 1 ? "" : "s"}. Replying first often wins the booking.\n\nAlready replied by phone or your own email? Open the enquiry and choose Mark as replied.`,
         leadId: lead.id,
         dedupeKey: `reply_overdue:${lead.id}`,
       });

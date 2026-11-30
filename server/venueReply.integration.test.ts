@@ -27,8 +27,11 @@ import { getDb } from "./db";
 import { backfillRepliedRuleTasks, fireTaskRules } from "./automatedTasks";
 import { syncFollowUpTask } from "./followUpTask";
 import { runReplyOverdueCheck } from "./speedToLead";
+import { handleInboundEmail } from "./inbox";
+import { sinceLastSeen } from "./sinceLastSeen";
+import { buildReport } from "./enquiryReport";
 import {
-  automatedTaskRuns, leadActivity, leadMessages, leads, tasks, venueNotifications, venueSettings, bookings,
+  automatedTaskRuns, leadActivity, leadMessages, leads, tasks, venueNotifications, venueSettings, bookings, users,
 } from "../drizzle/schema";
 import { dueAfterTrigger } from "../shared/automatedTasks";
 import type { TrpcContext } from "./_core/context";
@@ -70,8 +73,11 @@ async function leadRow(id: number) {
   const [row] = await (await db()).select().from(leads).where(eq(leads.id, id));
   return row;
 }
+// This file's venues only: the shared test DB can hold other tests' tasks
+// whose linked enquiry is long gone, and whose id a new enquiry can reuse.
 async function leadTasks(id: number) {
-  return (await db()).select().from(tasks).where(eq(tasks.linkedLeadId, id));
+  return (await db()).select().from(tasks)
+    .where(and(eq(tasks.linkedLeadId, id), inArray(tasks.ownerId, [OWNER, OTHER, BACKFILL_OWNER])));
 }
 async function activity(id: number) {
   return (await db()).select().from(leadActivity).where(eq(leadActivity.leadId, id));
@@ -131,6 +137,7 @@ async function cleanup() {
     await d.delete(bookings).where(eq(bookings.ownerId, o));
     await d.delete(leads).where(eq(leads.ownerId, o));
     await d.delete(venueSettings).where(eq(venueSettings.ownerId, o));
+    await d.delete(users).where(eq(users.id, o));
   }
 }
 
@@ -416,5 +423,40 @@ describe.skipIf(!hasDb)("one reply rule: every way of replying ends in the same 
     expect(await caller(OTHER).leads.getActivity({ leadId: lead.id })).toEqual([]);
     const rows = await (await db()).select().from(leads).where(and(eq(leads.ownerId, OTHER), eq(leads.id, lead.id)));
     expect(rows).toHaveLength(0);
+  });
+
+  // ── 13 ─────────────────────────────────────────────────────────────────
+  it("13. wording: the client 'wrote back' (bell, timeline, Since your last visit); the weekly email counts who is waiting", async () => {
+    const lead = await newLead({ firstName: "Sam", lastName: "Sample", status: "contacted", firstResponseAt: new Date(MON_1015), respondedAt: new Date(MON_1015) } as any);
+    const d = await db();
+    await d.insert(users).values({ id: OWNER, openId: `venue-reply-${OWNER}`, role: "admin", lastSeenAt: NOW - HOUR } as any).onConflictDoNothing();
+    const res = await handleInboundEmail(
+      { ownerId: OWNER, smtpFromEmail: "events@example.test", smtpUser: "events@example.test", imapUser: null } as any,
+      {
+        messageId: `<wrote-${lead.id}@example.test>`, inReplyTo: null, references: [], fromEmail: lead.email, fromName: "Sam Sample",
+        to: "events@example.test", subject: "Re: Your enquiry", text: "Could we bring the date forward?", html: null, date: null, headers: {}, attachments: [],
+      },
+      { fallbackMessageId: `<fb-${lead.id}@example.test>`, receivedAt: new Date(NOW - 30 * MIN), notify: true },
+    );
+    expect(res.status).toBe("stored");
+    const bell = (await alerts(lead.id)).find(a => a.kind === "client_replied");
+    expect(bell?.title).toBe("Sam Sample wrote back: Re: Your enquiry");
+    expect((await activity(lead.id)).some(a => a.content?.startsWith("Sam Sample wrote back: Re: Your enquiry"))).toBe(true);
+    const since = await sinceLastSeen(OWNER);
+    const item = since.items.find(i => i.kind === "client_reply" && i.leadId === lead.id);
+    expect(item?.title).toBe("Sam Sample wrote back");
+
+    // Weekly email: open enquiries, and how many are waiting on a reply by the list's rule.
+    const [vs] = await d.select().from(venueSettings).where(eq(venueSettings.ownerId, OWNER));
+    const before = (await buildReport(OWNER, vs))!;
+    const m = before.html.match(/<strong>(\d+)<\/strong> open enquir(?:ies|y), (?:<strong>(\d+)<\/strong>|none) waiting on a reply\./);
+    expect(m).toBeTruthy();
+    expect(before.html).not.toContain("awaiting a reply or follow-up");
+    const waitingBefore = Number(m![2] ?? 0);
+    expect(waitingBefore).toBeGreaterThanOrEqual(1);
+    await caller().leads.markReplied({ id: lead.id, via: "phone", followUp: false });
+    const after = (await buildReport(OWNER, vs))!;
+    const m2 = after.html.match(/(?:<strong>(\d+)<\/strong>|none) waiting on a reply\./)!;
+    expect(Number(m2[1] ?? 0)).toBe(waitingBefore - 1);
   });
 });

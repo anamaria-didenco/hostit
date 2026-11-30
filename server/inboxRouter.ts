@@ -6,13 +6,13 @@
  */
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { protectedProcedure, router } from "./_core/trpc";
 import { getDb } from "./db";
-import { leadMessages, leads, venueSettings } from "../drizzle/schema";
+import { leadMessages, venueSettings } from "../drizzle/schema";
 import { inboxConnected, pollInboxForOwner, testInboxConnection, venueInboxConfig } from "./inbox";
 import { guessImapHost } from "./inboxParse";
-import { clientWaitingSince } from "../shared/needsReply";
+import { replyStatusFor } from "./venueReply";
 
 const hostSchema = z.string().trim().max(255).regex(/^[A-Za-z0-9.-]*$/, "Use a server name like imap.gmail.com");
 const connectionInput = z.object({
@@ -157,27 +157,5 @@ export const inboxRouter = router({
    * (leads.lastReplyAt: Mark as replied after a call, say). Otherwise "out",
    * with when the venue last replied. One rule: clientWaitingSince.
    */
-  replyStatus: protectedProcedure.query(async ({ ctx }) => {
-    const d = await db();
-    // Epoch ms in SQL: timestamps are UTC wall-clock, so this reads them the
-    // same whatever the server's own time zone.
-    const rows = await d.execute(sql`
-      SELECT m."leadId" AS "leadId",
-        EXTRACT(EPOCH FROM MAX(m."receivedAt") FILTER (WHERE m."direction" = 'in')) * 1000 AS "lastIn",
-        EXTRACT(EPOCH FROM MAX(m."receivedAt") FILTER (WHERE m."direction" <> 'in')) * 1000 AS "lastOut",
-        EXTRACT(EPOCH FROM l."lastReplyAt") * 1000 AS "lastReply"
-      FROM ${leadMessages} m
-      JOIN ${leads} l ON l."id" = m."leadId" AND l."ownerId" = ${ctx.user.id}
-      WHERE m."ownerId" = ${ctx.user.id}
-      GROUP BY m."leadId", l."lastReplyAt"
-    `);
-    const list = (Array.isArray(rows) ? rows : (rows as any).rows ?? []) as { leadId: number; lastIn: unknown; lastOut: unknown; lastReply: unknown }[];
-    const ms = (v: unknown) => (v == null ? null : Number(v));
-    return list.map(r => {
-      const lastInAt = ms(r.lastIn), lastOutAt = ms(r.lastOut), lastReplyAt = ms(r.lastReply);
-      const waiting = clientWaitingSince({ lastInAt, lastOutAt, lastReplyAt });
-      const at = waiting ?? new Date(Math.max(lastOutAt ?? 0, lastReplyAt ?? 0, lastInAt ?? 0));
-      return { leadId: Number(r.leadId), direction: waiting ? "in" as const : "out" as const, at };
-    });
-  }),
+  replyStatus: protectedProcedure.query(async ({ ctx }) => replyStatusFor(ctx.user.id)),
 });

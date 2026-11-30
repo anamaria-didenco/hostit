@@ -119,7 +119,7 @@ export async function sinceLastSeen(ownerId: number): Promise<{ sinceMs: number 
   }
   for (const r of replies) {
     const who = (r.fromName && r.fromName.trim()) || leadName.get(r.leadId) || "A client";
-    push(ms(r.receivedAt), { kind: "client_reply", title: `${who} replied`, leadId: r.leadId, bookingId: null, link: leadLink(r.leadId) });
+    push(ms(r.receivedAt), { kind: "client_reply", title: `${who} wrote back`, leadId: r.leadId, bookingId: null, link: leadLink(r.leadId) });
   }
   for (const p of viewed) {
     push(ms(p.viewedAt), { kind: "proposal_viewed", title: `Proposal "${p.title}" opened`, leadId: p.leadId, bookingId: null, link: leadLink(p.leadId) });

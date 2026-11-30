@@ -13,8 +13,9 @@
  */
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { addLeadActivity, getDb, getLeadById, updateLead, updateLeadStatus } from "./db";
-import { leads, venueNotifications, venueSettings } from "../drizzle/schema";
+import { leadMessages, leads, venueNotifications, venueSettings } from "../drizzle/schema";
 import { followUpAfterReply } from "../shared/followUp";
+import { clientWaitingSince } from "../shared/needsReply";
 import { VENUE_TZ } from "../shared/automatedTasks";
 
 /** How the venue replied. */
@@ -171,4 +172,37 @@ export async function replyFields(ownerId: number, leadId: number) {
     respondedAt: lead.respondedAt ?? null,
     lastReplyAt: lead.lastReplyAt ?? null,
   };
+}
+
+/**
+ * Per enquiry with emails: is the client waiting on a reply? direction "in"
+ * (with when they wrote) only while the client's latest email is newer than
+ * both the venue's latest email and its latest reply by any route
+ * (leads.lastReplyAt: Mark as replied after a call, say). Otherwise "out",
+ * with when the venue last replied. One rule: clientWaitingSince. Serves
+ * inbox.replyStatus (the list, the drawer, the badge) and the weekly email.
+ */
+export async function replyStatusFor(ownerId: number): Promise<{ leadId: number; direction: "in" | "out"; at: Date }[]> {
+  const db = await getDb();
+  if (!db) return [];
+  // Epoch ms in SQL: timestamps are UTC wall-clock, so this reads them the
+  // same whatever the server's own time zone.
+  const rows = await db.execute(sql`
+    SELECT m."leadId" AS "leadId",
+      EXTRACT(EPOCH FROM MAX(m."receivedAt") FILTER (WHERE m."direction" = 'in')) * 1000 AS "lastIn",
+      EXTRACT(EPOCH FROM MAX(m."receivedAt") FILTER (WHERE m."direction" <> 'in')) * 1000 AS "lastOut",
+      EXTRACT(EPOCH FROM l."lastReplyAt") * 1000 AS "lastReply"
+    FROM ${leadMessages} m
+    JOIN ${leads} l ON l."id" = m."leadId" AND l."ownerId" = ${ownerId}
+    WHERE m."ownerId" = ${ownerId}
+    GROUP BY m."leadId", l."lastReplyAt"
+  `);
+  const list = (Array.isArray(rows) ? rows : (rows as any).rows ?? []) as { leadId: number; lastIn: unknown; lastOut: unknown; lastReply: unknown }[];
+  const ms = (v: unknown) => (v == null ? null : Number(v));
+  return list.map(r => {
+    const lastInAt = ms(r.lastIn), lastOutAt = ms(r.lastOut), lastReplyAt = ms(r.lastReply);
+    const waiting = clientWaitingSince({ lastInAt, lastOutAt, lastReplyAt });
+    const at = waiting ?? new Date(Math.max(lastOutAt ?? 0, lastReplyAt ?? 0, lastInAt ?? 0));
+    return { leadId: Number(r.leadId), direction: waiting ? "in" as const : "out" as const, at };
+  });
 }
