@@ -40,6 +40,7 @@ const hasDb = !!process.env.DATABASE_URL;
 const OWNER = 961_000 + Math.floor(Math.random() * 9_000);
 const OTHER = OWNER + 20_000; // another venue
 const BACKFILL_OWNER = OWNER + 40_000;
+const OWNERS = [OWNER, OTHER, BACKFILL_OWNER];
 const TZ = "Pacific/Auckland";
 
 // Tue 1 Dec 2026, 09:15 NZDT.
@@ -77,7 +78,7 @@ async function leadRow(id: number) {
 // whose linked enquiry is long gone, and whose id a new enquiry can reuse.
 async function leadTasks(id: number) {
   return (await db()).select().from(tasks)
-    .where(and(eq(tasks.linkedLeadId, id), inArray(tasks.ownerId, [OWNER, OTHER, BACKFILL_OWNER])));
+    .where(and(eq(tasks.linkedLeadId, id), inArray(tasks.ownerId, OWNERS)));
 }
 async function activity(id: number) {
   return (await db()).select().from(leadActivity).where(eq(leadActivity.leadId, id));
@@ -125,7 +126,7 @@ const RULES = JSON.stringify([
 async function cleanup() {
   const d = await getDb();
   if (!d) return;
-  for (const o of [OWNER, OTHER, BACKFILL_OWNER]) {
+  for (const o of OWNERS) {
     const ids = (await d.select({ id: leads.id }).from(leads).where(eq(leads.ownerId, o))).map(r => r.id);
     if (ids.length) {
       await d.delete(leadActivity).where(inArray(leadActivity.leadId, ids));
@@ -146,7 +147,7 @@ describe.skipIf(!hasDb)("one reply rule: every way of replying ends in the same 
     vi.useFakeTimers({ toFake: ["Date"], now: NOW });
     await cleanup();
     const d = await db();
-    for (const o of [OWNER, OTHER, BACKFILL_OWNER]) {
+    for (const o of OWNERS) {
       await d.insert(venueSettings).values({
         ownerId: o, name: "Reply Test Venue", slug: `reply-test-${o}`, timezone: TZ,
         smtpHost: "smtp.example.test", smtpUser: "events@example.test", smtpPass: "x",
@@ -382,9 +383,11 @@ describe.skipIf(!hasDb)("one reply rule: every way of replying ends in the same 
 
   // ── 11 ─────────────────────────────────────────────────────────────────
   it("11. the follow-up task goes when an enquiry is booked or finished, and comes back once when it reopens", async () => {
+    // A follow-up date already passed: another test file re-runs a migration
+    // that gives every enquiry with a future date a follow-up task.
     const lead = await newLead({
       firstName: "Booker", status: "contacted", firstResponseAt: new Date(MON_1015), respondedAt: new Date(MON_1015),
-      followUpDate: new Date(FOLLOW_UP), spaceName: "Main Room", eventDate: new Date(NOW + 30 * DAY),
+      followUpDate: new Date(MON_1000 + 2 * HOUR), spaceName: "Main Room", eventDate: new Date(NOW + 30 * DAY),
     } as any);
     await syncFollowUpTask(OWNER, lead.id);
     const openFollowUps = async () => (await leadTasks(lead.id)).filter(t => t.source === "follow_up" && !t.completed);
