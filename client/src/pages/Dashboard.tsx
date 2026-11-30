@@ -3656,6 +3656,12 @@ export default function Dashboard() {
   const replyBadge = (cap: number) => replyCount === null
     ? <span aria-hidden="true">–</span>
     : <>{replyCount > cap ? `${cap}+` : replyCount}<span className="sr-only"> waiting on a reply</span></>;
+  // The Tasks badge: overdue tasks, the Overdue Tasks tile's number and the
+  // Tasks tab's Overdue filter (dashboard.stats). Shown only when there are
+  // some; staff logins can't read the stats, so they get none.
+  const navOverdueTasks = stats?.overdueTasks ?? 0;
+  const tasksBadge = (cap: number) =>
+    <>{navOverdueTasks > cap ? `${cap}+` : navOverdueTasks}<span className="sr-only"> overdue task{navOverdueTasks === 1 ? "" : "s"}</span></>;
   // How many the list shows with the current view, filters and search.
   const listShownCount = React.useMemo(
     () => viewCounts(enquiryRows, listState.filters, listState.q, listCtx)[effectiveView(listState)],
@@ -4055,6 +4061,11 @@ export default function Dashboard() {
                   {replyBadge(99)}
                 </span>
               )}
+              {item.id === "tasks" && navOverdueTasks > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 bg-red-700 text-white text-[11px] font-bold rounded-full flex items-center justify-center px-1 leading-none">
+                  {tasksBadge(99)}
+                </span>
+              )}
             </button>
           ))}
           {/* Settings */}
@@ -4166,6 +4177,11 @@ export default function Dashboard() {
                   {replyBadge(99)}
                 </span>
               )}
+              {item.id === "tasks" && navOverdueTasks > 0 && (
+                <span className="absolute top-1.5 right-[calc(50%-14px)] min-w-[16px] h-4 bg-red-700 text-white text-[11px] font-bold rounded-full flex items-center justify-center px-1 leading-none">
+                  {tasksBadge(99)}
+                </span>
+              )}
             </button>
           );
         })}
@@ -4219,6 +4235,10 @@ export default function Dashboard() {
                 <span className="flex-1 text-left">{item.label}</span>
                 {item.id === "enquiries" && replyCount !== 0 && (
                   <span className="text-[12px] font-bold px-1.5 py-px rounded-[3px] text-white" style={{ background: "rgba(0,0,0,0.22)" }}>{replyBadge(99)}</span>
+                )}
+                {/* Overdue is late: red (white on red-700 is 6:1). */}
+                {item.id === "tasks" && navOverdueTasks > 0 && (
+                  <span className="text-[12px] font-bold px-1.5 py-px rounded-[3px] text-white bg-red-700">{tasksBadge(99)}</span>
                 )}
               </button>
             );

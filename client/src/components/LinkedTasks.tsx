@@ -72,10 +72,13 @@ export default function LinkedTasks({ leadId, bookingId, className = "mb-4 max-w
     setRefocus(null);
   }, [refocus, adding, editingId, tasks]);
 
-  const refresh = () => Promise.all([utils.tasks.list.invalidate(), utils.leads.list.invalidate()]);
+  // The overdue count too: the Overdue Tasks tile, the Tasks badge and the Overview's Tasks card.
+  const refreshCounts = () => Promise.all([utils.dashboard.stats.invalidate(), utils.dashboard.needsAttention.invalidate()]);
+  const refresh = () => Promise.all([utils.tasks.list.invalidate(), utils.leads.list.invalidate(), refreshCounts()]);
 
   const create = trpc.tasks.create.useMutation({
     onSuccess: async () => {
+      void refreshCounts();
       await utils.tasks.list.invalidate();
       setAdding(false);
       setRefocus("add");
