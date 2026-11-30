@@ -65,3 +65,72 @@ function ymdIn(tz: string, nowMs: number) {
   const n = (t: string) => Number(parts.find(p => p.type === t)?.value);
   return { y: n("year"), m: n("month"), d: n("day") };
 }
+
+/**
+ * The tasks the Overview's Tasks card lists: every open task due before today
+ * (`overdue`, by the same taskOverdueBefore rule as the Tasks tab's Overdue
+ * filter and the Overdue Tasks tile) and every one due today (`today`), both
+ * in the venue's time zone. A task with no due date, or due tomorrow or later,
+ * is in neither.
+ *
+ * Order: the day it was due, earliest first (most overdue first), then high
+ * priority before normal before low on the same day, then the due time, then
+ * the order the tasks were made in.
+ */
+export function tasksDueNow<T extends { id: number; dueDate: number | null; completed?: boolean | null; priority?: string | null }>(
+  rows: readonly T[], tz: string | null | undefined, nowMs: number = Date.now(),
+): { overdue: T[]; today: T[] } {
+  const zone = safeZone(tz);
+  const start = taskOverdueBefore(zone, nowMs);
+  const end = taskTodayEnd(zone, nowMs);
+  const keyed = rows
+    .filter(t => !t.completed && t.dueDate != null && Number.isFinite(t.dueDate) && t.dueDate < end)
+    .map(t => ({ t, day: dayKeyIn(zone, t.dueDate!), rank: PRIORITY_RANK[normaliseTaskPriority(t.priority)] }))
+    .sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0) || a.rank - b.rank || a.t.dueDate! - b.t.dueDate! || a.t.id - b.t.id);
+  return {
+    overdue: keyed.filter(k => k.t.dueDate! < start).map(k => k.t),
+    today: keyed.filter(k => k.t.dueDate! >= start).map(k => k.t),
+  };
+}
+
+const PRIORITY_RANK: Record<TaskPriority, number> = { high: 0, normal: 1, low: 2 };
+
+/** The start of tomorrow in the venue's zone: a task due before it (and not before today) is due today. */
+export function taskTodayEnd(tz: string | null | undefined, nowMs: number = Date.now()): number {
+  const zone = safeZone(tz);
+  // Noon tomorrow is tomorrow whatever daylight saving does tonight.
+  return taskOverdueBefore(zone, taskOverdueBefore(zone, nowMs) + 36 * 3_600_000);
+}
+
+/** Whole days late in the venue's zone: due yesterday is 1, never less than 1 for an overdue task. */
+export function taskDaysOverdue(dueMs: number, tz: string | null | undefined, nowMs: number = Date.now()): number {
+  const zone = safeZone(tz);
+  const [ay, am, ad] = dayKeyIn(zone, dueMs).split("-").map(Number);
+  const [by, bm, bd] = dayKeyIn(zone, nowMs).split("-").map(Number);
+  return Math.max(1, Math.round((Date.UTC(by, bm - 1, bd) - Date.UTC(ay, am - 1, ad)) / 86_400_000));
+}
+
+/**
+ * The due time to show next to "Due today", as "HH:MM" in the venue's zone, or
+ * null at noon: the time a task made by a rule or a follow-up date, or picked
+ * from a date box, is given when it has no time of its own (so it isn't one).
+ */
+export function taskDueClock(dueMs: number, tz: string | null | undefined): string | null {
+  // An older task saved as a bare date (midnight UTC) has no time either.
+  if (dueMs % 86_400_000 === 0) return null;
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: safeZone(tz), hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(dueMs));
+  const h = parts.find(p => p.type === "hour")?.value ?? "12";
+  const m = parts.find(p => p.type === "minute")?.value ?? "00";
+  const hhmm = `${h.padStart(2, "0")}:${m.padStart(2, "0")}`;
+  return hhmm === "12:00" ? null : hhmm;
+}
+
+function safeZone(tz: string | null | undefined): string {
+  const zone = tz || DEFAULT_VENUE_TZ;
+  try { new Intl.DateTimeFormat("en-US", { timeZone: zone }); return zone; } catch { return DEFAULT_VENUE_TZ; }
+}
+
+function dayKeyIn(tz: string, ms: number): string {
+  const { y, m, d } = ymdIn(tz, ms);
+  return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
