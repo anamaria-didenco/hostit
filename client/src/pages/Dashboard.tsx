@@ -74,7 +74,7 @@ import { monthGridTarget, monthGridDefaultDay, inShownMonth, monthCellLabel, fri
 import { statusBandFontSize } from "@shared/statusBandFit";
 import { CalendarStatusIcon } from "@/components/CalendarStatusIcon";
 import { enquirySignal } from "@shared/enquirySignal";
-import { parseTaskRules, describeTaskRule, newTaskRuleId, replaceTaskRule, taskRuleFormValues, taskRuleKey, BOOKED_STATUSES, FUNCTION_PACK_STATUS, TASK_RULE_TRIGGERS } from "@shared/automatedTasks";
+import { parseTaskRules, describeTaskRule, defaultDoneWhenReplied, newTaskRuleId, replaceTaskRule, taskRuleFormValues, taskRuleKey, BOOKED_STATUSES, FUNCTION_PACK_STATUS, TASK_RULE_TRIGGERS } from "@shared/automatedTasks";
 import { DEFAULT_FORM_SUCCESS_MESSAGE, DEFAULT_LEAD_FORM_SUBTITLE, DEFAULT_AUTO_REPLY_INTRO } from "@shared/enquiryCopy";
 import { FollowUpDateControl } from "@/components/FollowUpDateControl";
 import LinkedTasks from "@/components/LinkedTasks";
@@ -3365,7 +3365,7 @@ export default function Dashboard() {
 
   // Automated task rules
   const [showAddTaskRule, setShowAddTaskRule] = useState(false);
-  const [taskRuleForm, setTaskRuleForm] = useState({ name: '', trigger: 'days_before_event', daysOffset: '3', priority: 'medium', status: '' });
+  const [taskRuleForm, setTaskRuleForm] = useState({ name: '', trigger: 'days_before_event', daysOffset: '3', priority: 'medium', status: '', doneWhenReplied: false });
   // Set while the Add Rule pop-up is editing an existing rule (its run key and place).
   const [editingTaskRule, setEditingTaskRule] = useState<{ key: string | null; index: number } | null>(null);
 
@@ -8796,7 +8796,7 @@ export default function Dashboard() {
                   <div className="bg-white border border-gray-200 rounded">
                     <div className="flex items-center justify-between p-4 border-b border-gray-200">
                       <h2 className="font-semibold text-gray-800">Task Rules</h2>
-                      <button onClick={() => { setEditingTaskRule(null); setTaskRuleForm({ name: '', trigger: 'days_before_event', daysOffset: '3', priority: 'medium', status: '' }); setShowAddTaskRule(true); }} className="btn-forest text-cream text-xs font-bebas tracking-widest px-4 py-2">Add Rule</button>
+                      <button onClick={() => { setEditingTaskRule(null); setTaskRuleForm({ name: '', trigger: 'days_before_event', daysOffset: '3', priority: 'medium', status: '', doneWhenReplied: false }); setShowAddTaskRule(true); }} className="btn-forest text-cream text-xs font-bebas tracking-widest px-4 py-2">Add Rule</button>
                     </div>
                     {taskRules.length === 0 ? (
                       <div className="p-8 text-center">
@@ -11289,6 +11289,8 @@ export default function Dashboard() {
               daysOffset: String(days),
               priority: taskRuleForm.priority,
               ...(taskRuleForm.trigger === 'on_status_change' ? { status: taskRuleForm.status } : {}),
+              // Only new-enquiry rules offer it; the rest stay off (parseTaskRules).
+              ...(taskRuleForm.trigger === 'on_enquiry_received' ? { doneWhenReplied: taskRuleForm.doneWhenReplied } : {}),
             };
             // Editing keeps the rule's id, so it doesn't make a second task for an
             // enquiry or booking it already made one for.
@@ -11303,7 +11305,7 @@ export default function Dashboard() {
             </div>
             <div>
               <label htmlFor="task-rule-trigger" className="font-bebas text-xs tracking-widest text-sage block mb-1">WHEN</label>
-              <select id="task-rule-trigger" value={taskRuleForm.trigger} onChange={e => setTaskRuleForm(f => ({ ...f, trigger: e.target.value, daysOffset: e.target.value === 'days_before_event' ? '3' : '0' }))} className="w-full border border-gold/30 bg-white text-sm px-3 py-2 focus:outline-none focus:border-gold">
+              <select id="task-rule-trigger" value={taskRuleForm.trigger} onChange={e => setTaskRuleForm(f => ({ ...f, trigger: e.target.value, daysOffset: e.target.value === 'days_before_event' ? '3' : '0', doneWhenReplied: defaultDoneWhenReplied(e.target.value) }))} className="w-full border border-gold/30 bg-white text-sm px-3 py-2 focus:outline-none focus:border-gold">
                 {TASK_RULE_TRIGGERS.map(t => <option key={t.key} value={t.key}>{t.label}</option>)}
               </select>
             </div>
@@ -11330,6 +11332,19 @@ export default function Dashboard() {
                   : '0 means due the same day.'}
               </p>
             </div>
+            {taskRuleForm.trigger === 'on_enquiry_received' && (
+              <label className="flex items-start gap-2 min-h-[32px] pointer-coarse:min-h-[44px] font-dm text-sm text-ink cursor-pointer">
+                <input id="task-rule-done-when-replied" type="checkbox" checked={taskRuleForm.doneWhenReplied}
+                  onChange={e => setTaskRuleForm(f => ({ ...f, doneWhenReplied: e.target.checked }))}
+                  aria-describedby="task-rule-done-when-replied-hint" className="accent-forest w-4 h-4 mt-0.5 flex-shrink-0" />
+                <span>
+                  Tick this off by itself once you've replied
+                  <span id="task-rule-done-when-replied-hint" className="block font-dm text-xs text-stone-600 mt-0.5">
+                    An email from VenueFlow, Mark as replied, or moving the enquiry off New.
+                  </span>
+                </span>
+              </label>
+            )}
             <div>
               <label htmlFor="task-rule-priority" className="font-bebas text-xs tracking-widest text-sage block mb-1">PRIORITY</label>
               <select id="task-rule-priority" value={taskRuleForm.priority} onChange={e => setTaskRuleForm(f => ({ ...f, priority: e.target.value }))} className="w-full border border-gold/30 bg-white text-sm px-3 py-2 focus:outline-none focus:border-gold">
