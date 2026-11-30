@@ -552,7 +552,8 @@ export function OverviewNeedsToday(p: OverviewNeedsTodayProps) {
   // What's past the five-per-group cap, and where it lives.
   const more: { n: number; label: string; go?: () => void }[] = [];
   if (p.enquiries) {
-    // The same counts as the list's Needs reply and Follow-up due tabs.
+    // The list's Needs reply and Follow-up due rows, less (on the Overview)
+    // the follow-ups the Tasks card lists as their tasks.
     more.push(
       { n: p.enquiries.reply.length - shownReply.length, label: "waiting on a reply", go: () => p.onGoEnquiries("reply") },
       { n: p.enquiries.followup.length - shownFollowup.length, label: "follow-ups due", go: () => p.onGoEnquiries("followup") },
@@ -576,6 +577,8 @@ export function OverviewNeedsToday(p: OverviewNeedsTodayProps) {
   const listFailed = isError && !data;
   const enquiriesFailed = !p.enquiries && !!p.enquiriesError;
   const loading = sorted.length === 0 && ((!data && !listFailed) || (!p.enquiries && !enquiriesFailed));
+  // Tasks not listed here (the Overview's Tasks card has them) that are overdue or due today.
+  const tasksElsewhere = !showTasks && !!data && data.tasks.total + data.tasks.todayTotal > 0;
   const failed = listFailed || enquiriesFailed ? (
     <p role="status" className="font-sans text-[13px] text-muted-foreground m-0 py-1 flex flex-wrap items-center gap-x-2">
       {listFailed ? "Couldn't load this list." : "Couldn't load the enquiries for this list."}
@@ -584,21 +587,29 @@ export function OverviewNeedsToday(p: OverviewNeedsTodayProps) {
   ) : null;
 
   return (
-    <section aria-label="Needs you today" className="flex flex-col gap-2.5 min-w-0">
+    <section aria-label="Needs you today" className="@container flex flex-col gap-2.5 min-w-0">
       <OvHead title="Needs you today" meta={sorted.length ? (urgent ? `${urgent} urgent · most urgent first` : "Most urgent first") : undefined} />
       {loading ? (
         <p className="font-sans text-[13px] text-muted-foreground m-0 py-2">Loading…</p>
-      ) : sorted.length === 0 ? (failed ??
+      ) : sorted.length === 0 ? (failed ?? (tasksElsewhere ? (
+        // The Tasks card above still lists overdue or due-today tasks: not "All clear".
+        <div className="rounded-[8px] border-[1.5px] border-border bg-card px-4 py-3.5">
+          <p className="font-sans text-[13px] text-muted-foreground m-0">Nothing else needs you today.</p>
+        </div>
+      ) : (
         <div className="rounded-[8px] border-[1.5px] border-border bg-card px-4 py-3.5">
           <Sig tone="green">All clear</Sig>
           <p className="font-sans text-[13px] text-muted-foreground m-0 mt-1">Nothing is waiting on you right now.</p>
         </div>
+      ))
       ) : (<>
         <ul className="flex flex-col gap-2 m-0 p-0 list-none">
           {sorted.map(r => (
+            // Four columns once the card is wide enough (its width, not the
+            // screen's: see the Tasks card's rows).
             <li key={r.key}
-              className="rounded-[8px] border-[1.5px] border-border bg-card px-4 py-[11px] flex flex-col gap-2 md:grid md:items-center md:gap-3.5 md:grid-cols-[150px_minmax(0,1fr)_96px_auto]">
-              <div className="flex md:flex-col gap-x-2 gap-y-[3px] min-w-0 items-baseline md:items-start">
+              className="rounded-[8px] border-[1.5px] border-border bg-card px-4 py-[11px] flex flex-col gap-2 @min-[600px]:grid @min-[600px]:items-center @min-[600px]:gap-3.5 @min-[600px]:grid-cols-[150px_minmax(0,1fr)_96px_auto]">
+              <div className="flex @min-[600px]:flex-col gap-x-2 gap-y-[3px] min-w-0 items-baseline @min-[600px]:items-start">
                 <Sig tone={r.tone}>{r.signal}</Sig>
                 {r.signalSub && <span className="font-sans text-[12px] text-muted-foreground truncate tabular-nums">{r.signalSub}</span>}
               </div>
@@ -606,11 +617,11 @@ export function OverviewNeedsToday(p: OverviewNeedsTodayProps) {
                 <span aria-hidden className="hidden sm:flex w-8 h-8 rounded-full bg-accent text-primary font-sans text-[12px] font-bold items-center justify-center flex-shrink-0">{r.initials}</span>
                 <div className="min-w-0 flex-1">
                   {r.name}
-                  {r.sub && <div className="font-sans text-[12px] text-muted-foreground break-words md:truncate">{r.sub}</div>}
+                  {r.sub && <div className="font-sans text-[12px] text-muted-foreground break-words @min-[600px]:truncate">{r.sub}</div>}
                 </div>
               </div>
               <span className="font-sans text-[13.5px] font-semibold text-foreground whitespace-nowrap tabular-nums">{r.when ?? ""}</span>
-              <div className="flex md:justify-end">{r.action}</div>
+              <div className="flex @min-[600px]:justify-end">{r.action}</div>
             </li>
           ))}
         </ul>
