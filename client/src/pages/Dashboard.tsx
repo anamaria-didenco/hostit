@@ -3238,8 +3238,16 @@ export default function Dashboard() {
   // An enquiry whose "Mark as replied" should open as soon as its drawer shows
   // (from "Did you reply to Tama?" after a status change).
   const [markRepliedFor, setMarkRepliedFor] = useState<number | null>(null);
+  // Read when the toast's button is pressed, not when the toast was made: the
+  // drawer may have been closed (or another opened) since.
+  const markRepliedLatest = useRef({ selectedBooking, allLeads });
+  markRepliedLatest.current = { selectedBooking, allLeads };
   const askMarkReplied = (lead: any) => {
-    if (!(selectedBooking?._isLead && selectedBooking.id === lead.id)) openEventDrawer({ ...lead, _isLead: true });
+    const { selectedBooking: open, allLeads: list } = markRepliedLatest.current;
+    if (!(open?._isLead && open.id === lead.id)) {
+      const fresh = (list ?? []).find((l: any) => l?.id === lead.id) ?? lead;
+      openEventDrawer({ ...fresh, _isLead: true });
+    }
     setMarkRepliedFor(lead.id);
   };
   /**

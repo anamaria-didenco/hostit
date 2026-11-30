@@ -55,12 +55,20 @@ export default function MarkReplied({
   const ids = useId();
   const name = (firstName ?? "").trim();
 
+  // Opened for you (from a toast's button, maybe as the drawer opens): wait
+  // for that click's focus moves to settle, and don't let them close it.
+  const autoOpenedAt = useRef(0);
   useEffect(() => {
     if (!autoOpen) return;
-    triggerRef.current?.scrollIntoView({ block: "nearest" });
-    setOpen(true);
-    onAutoOpened?.();
-  }, [autoOpen, onAutoOpened]);
+    const t = window.setTimeout(() => {
+      triggerRef.current?.scrollIntoView({ block: "nearest" });
+      autoOpenedAt.current = Date.now();
+      setOpen(true);
+      onAutoOpened?.();
+    }, 250);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoOpen]);
 
   const save = trpc.leads.markReplied.useMutation({
     onSuccess: (res) => {
@@ -91,9 +99,13 @@ export default function MarkReplied({
           {variant === "quiet" ? "Replied another way?" : <><CheckCheck className="w-3.5 h-3.5" aria-hidden="true" /> MARK AS REPLIED</>}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" sideOffset={4} aria-labelledby={`${ids}-h`}
-        className="z-[10001] w-[min(20rem,calc(100vw-2rem))] bg-white border border-stone-200 shadow-lg p-3"
-        onClick={(e) => e.stopPropagation()}>
+      {/* On a phone the button can sit mid-screen with room for neither the
+          whole form above nor below it: cap it to the room there is and let
+          it scroll, so How did you reply? is never off-screen. */}
+      <PopoverContent align="start" sideOffset={4} collisionPadding={8} aria-labelledby={`${ids}-h`}
+        className="z-[10001] w-[min(20rem,calc(100vw-2rem))] max-h-[var(--radix-popover-content-available-height,70vh)] overflow-y-auto overscroll-contain bg-white border border-stone-200 shadow-lg p-3"
+        onClick={(e) => e.stopPropagation()}
+        onFocusOutside={(e) => { if (Date.now() - autoOpenedAt.current < 800) e.preventDefault(); }}>
         <form onSubmit={submit}>
           <p id={`${ids}-h`} className="font-bebas tracking-widest text-[11px] text-sage mb-1">MARK AS REPLIED</p>
           <fieldset>
