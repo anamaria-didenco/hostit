@@ -4326,7 +4326,22 @@ export default function Dashboard() {
               { key: 'notifications', label: 'Where should new enquiries be sent?', sub: 'Venue → notification email', go: () => { setTab('settings'); setSettingsSubTab('venue'); setVenueSettingsSection('details'); } },
             ];
             const setupTodo = setupStatus ? setupSteps.filter(st => !(setupStatus as any)[st.key]) : [];
-            // The Tasks card (one instance: placed below for the screen size).
+            // The Performance row (the vanity numbers, collapsed). Wider
+            // screens have it under the summary strip; a phone has it under
+            // the Tasks card, so the card starts on the first screen. Both are
+            // rendered and CSS shows one, so the Tasks card itself has one
+            // place and keeps its state when the window or phone turns.
+            const perfRow = (where: string) => perfStats.length > 0 && (
+              <details className={`group -mt-2 ${where}`}>
+                <summary className="cursor-pointer select-none list-none inline-flex items-center gap-1.5 min-h-[40px] font-sans text-[11px] font-extrabold uppercase tracking-[0.16em] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+                  <ChevronRight className="w-3.5 h-3.5 transition-transform group-open:rotate-90" aria-hidden /> Performance
+                  <span className="font-semibold normal-case tracking-normal tabular-nums">{perfStats.map(s => `${s.label} ${s.value}`).join(' · ')}</span>
+                </summary>
+                <div className="mt-1">
+                  <OverviewSummaryStrip label="Performance" tiles={perfStats.map(toTile)} onTile={tileAction} />
+                </div>
+              </details>
+            );
             const overviewTasksCard = isStaff ? null : (
               <OverviewTasks
                 onOpenLead={(id) => { void openAlertLink(`/dashboard?tab=enquiries&leadId=${id}`); }}
@@ -4382,26 +4397,17 @@ export default function Dashboard() {
               {/* Summary strip — action counts first; each opens exactly the
                   records it counted. The vanity numbers wait in a collapsed row. */}
               <OverviewSummaryStrip tiles={actionStats.map(toTile)} onTile={tileAction} />
-              {!isDesktop && overviewTasksCard}
-              {perfStats.length > 0 && (
-                <details className="group -mt-2">
-                  <summary className="cursor-pointer select-none list-none inline-flex items-center gap-1.5 min-h-[40px] font-sans text-[11px] font-extrabold uppercase tracking-[0.16em] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-                    <ChevronRight className="w-3.5 h-3.5 transition-transform group-open:rotate-90" aria-hidden /> Performance
-                    <span className="font-semibold normal-case tracking-normal tabular-nums">{perfStats.map(s => `${s.label} ${s.value}`).join(' · ')}</span>
-                  </summary>
-                  <div className="mt-1">
-                    <OverviewSummaryStrip label="Performance" tiles={perfStats.map(toTile)} onTile={tileAction} />
-                  </div>
-                </details>
-              )}
+              {perfRow('hidden md:block')}
 
               <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-6 items-start">
                 <div className="flex flex-col gap-7 min-w-0">
                   {/* Tasks first, straight under the summary strip and above
                       any calendar: every overdue task and today's, each with
-                      Mark done. It can't be hidden. (On a phone it sits above
-                      the Performance row, so it starts on the first screen.) */}
-                  {isDesktop && overviewTasksCard}
+                      Mark done. It can't be hidden. (On a phone the
+                      Performance row comes after it, so it starts on the
+                      first screen.) */}
+                  {overviewTasksCard}
+                  {perfRow('md:hidden')}
                   {/* Needs you today — clashes, replies and follow-ups,
                       deposits, missing run sheets, start times to check. Its
                       overdue tasks are in the Tasks card above. */}
