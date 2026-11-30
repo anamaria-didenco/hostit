@@ -375,7 +375,7 @@ function OverviewTaskRow({ t, late, todayKey, onOpenLead, onOpenBooking, onDone 
         <span className="block font-sans text-[14.5px] leading-snug font-semibold text-foreground break-words">{title}</span>
         {bits.length > 0 && (
           <div className="font-sans text-[12px] leading-4 text-muted-foreground flex flex-wrap items-center gap-x-1.5 min-w-0">
-            {bits.map((b, i) => <span key={i} className="inline-flex items-center gap-x-1.5 min-w-0">{i > 0 && <span aria-hidden>·</span>}<span className="min-w-0">{b}</span></span>)}
+            {bits.map((b, i) => <span key={i} className="inline-flex items-center gap-x-1.5 min-w-0"><span className="min-w-0">{b}</span>{i < bits.length - 1 && <span aria-hidden>·</span>}</span>)}
           </div>
         )}
       </div>
@@ -520,7 +520,7 @@ export function OverviewNeedsToday(p: OverviewNeedsTodayProps) {
         sub: t.linkedName ? <>For <button type="button"
           onClick={() => (t.bookingId ? p.onOpenBooking(t.bookingId) : t.leadId ? p.onOpenLead(t.leadId) : undefined)}
           className="underline hover:text-foreground">{t.linkedName}</button></> : undefined,
-        when: dayLabel(t.dueDay),
+        when: dayLabel(t.dueDay, data.todayKey),
         action: (
           <button type="button" aria-label={`Mark done: ${t.title}`} disabled={complete.isPending}
             onClick={() => { setDoneIds(prev => new Set(prev).add(t.id)); complete.mutate({ id: t.id, completed: true }); }}
