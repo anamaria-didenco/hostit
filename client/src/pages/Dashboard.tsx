@@ -62,7 +62,7 @@ import LeadConversation, { ClientWroteChip, useReplyStatus, type buildReply } fr
 import { eventFormatLabel, budgetRangeLabel } from "@shared/formFields";
 import { PARTIAL_LEAD_NOTE } from "@shared/leadConstants";
 import { DEFAULT_PROPOSAL_TEMPLATE, PROPOSAL_SCALAR_TOKENS, PROPOSAL_BLOCK_TOKENS } from "@shared/proposalTemplate";
-import { leadFollowUpState, leadDatePassed, CLOSED_LEAD_STATUSES as CLOSED_FOLLOWUP_STATUSES } from "@shared/followUp";
+import { leadFollowUpState, leadDatePassed, followUpDateArrived, CLOSED_LEAD_STATUSES as CLOSED_FOLLOWUP_STATUSES } from "@shared/followUp";
 import { awaitingVenue } from "@shared/needsReply";
 import MarkReplied, { type MarkRepliedResult } from "@/components/MarkReplied";
 import { replyOutcomeText } from "@shared/replyOutcome";
@@ -3263,6 +3263,29 @@ export default function Dashboard() {
     setMarkRepliedFor(lead.id);
   };
   /**
+   * The open enquiry's reply state, worked out once for the drawer's two
+   * places (the follow-up row, the conversation header) so they agree. One
+   * Mark as replied per drawer: in the follow-up row when it shows, else in
+   * the conversation header. "Arrived" is today or earlier in the venue's
+   * time zone, wherever the owner is.
+   */
+  const drawerReplyState = (lead: any) => {
+    const rs = replyStatus.get(lead.id);
+    const wroteAt = rs?.direction === 'in' ? rs.at : null;
+    const awaiting = awaitingVenue(lead, wroteAt, { partial: isPartialLead(lead) });
+    const followUpArrived = followUpDateArrived(lead.followUpDate, Date.now(), venueTz);
+    const rowShown = !CLOSED_FOLLOWUP_STATUSES.includes(lead.status) && !isStaff;
+    return {
+      wroteAt, awaiting, followUpArrived,
+      markInRow: rowShown && (!!awaiting || followUpArrived),
+      showFollowUp: lead.status === 'new' || followUpArrived,
+    };
+  };
+  // After Mark as replied in the drawer its button goes: focus the follow-up
+  // date (or the status) rather than leaving it on the page.
+  const drawerReplyFocus = () =>
+    document.querySelector<HTMLElement>('[data-followup-row] button') ?? document.getElementById('drawer-status');
+  /**
    * After a reply (an email to the client from VenueFlow, or Mark as
    * replied): say what changed, from the server's answer, and show it at once
    * — the open drawer, the list, the Overview, Tasks and the bell.
@@ -3277,7 +3300,7 @@ export default function Dashboard() {
       setSelectedBooking((prev: any) => prev && prev._isLead && prev.id === leadId ? { ...prev, ...patch } : prev);
       setSelectedLead((prev: any) => prev && prev.id === leadId ? { ...prev, ...patch } : prev);
     }
-    toast.success(replyOutcomeText(lead, res), res.followUp === 'set' ? {
+    toast.success(replyOutcomeText(lead, res, { timeZone: venueTz }), res.followUp === 'set' ? {
       action: { label: 'No follow-up', onClick: () => clearReplyFollowUp.mutate({ id: leadId, followUpDate: null }) },
       duration: 12000,
     } : undefined);
@@ -10166,14 +10189,10 @@ export default function Dashboard() {
                   enquiry is waiting on a reply (separate from the unread
                   badge) and "Mark as replied" for a reply made elsewhere. */}
               {selectedBooking._isLead && !CLOSED_FOLLOWUP_STATUSES.includes(selectedBooking.status) && !isStaff && (() => {
-                const rs = replyStatus.get(selectedBooking.id);
-                const wroteAt = rs?.direction === 'in' ? rs.at : null;
-                const awaiting = awaitingVenue(selectedBooking, wroteAt, { partial: isPartialLead(selectedBooking) });
                 // A follow-up date that has arrived (today or before): replying is that follow-up.
-                const fu = selectedBooking.followUpDate ? new Date(selectedBooking.followUpDate) : null;
-                const followUpArrived = !!fu && fu.toLocaleDateString('en-CA') <= new Date().toLocaleDateString('en-CA');
+                const { wroteAt, awaiting, markInRow, showFollowUp } = drawerReplyState(selectedBooking);
                 return (
-                  <div className="flex items-center gap-2 flex-wrap">
+                  <div data-followup-row className="flex items-center gap-2 flex-wrap">
                     <span className={`${DRAWER_LABEL} flex-shrink-0`}>Follow-up</span>
                     <FollowUpDateControl
                       leadId={selectedBooking.id}
@@ -10182,10 +10201,11 @@ export default function Dashboard() {
                     />
                     {awaiting === 'first_reply' && <NeedsReplyChip />}
                     {awaiting === 'client_wrote' && wroteAt && <ClientWroteChip at={wroteAt} name={selectedBooking.firstName} />}
-                    {(awaiting || followUpArrived) && (
+                    {markInRow && (
                       <MarkReplied leadId={selectedBooking.id} firstName={selectedBooking.firstName}
-                        showFollowUp={selectedBooking.status === 'new' || followUpArrived}
+                        showFollowUp={showFollowUp}
                         autoOpen={markRepliedFor === selectedBooking.id} onAutoOpened={() => setMarkRepliedFor(null)}
+                        returnFocus={drawerReplyFocus}
                         onDone={res => afterReply(selectedBooking.id, res, 'Marked as replied.')} />
                     )}
                   </div>
@@ -11013,11 +11033,14 @@ export default function Dashboard() {
               </SectionOrPlain>
               {selectedBooking._isLead && !isStaff && (
                 <LeadConversation leadId={selectedBooking.id} clientFirstName={selectedBooking.firstName}
-                  markReplied={
+                  // Only when the follow-up row isn't already showing one (a
+                  // booked enquiry whose client wrote, say): one per drawer.
+                  markReplied={drawerReplyState(selectedBooking).markInRow ? undefined : (
                     <MarkReplied leadId={selectedBooking.id} firstName={selectedBooking.firstName}
-                      showFollowUp={selectedBooking.status === 'new'}
+                      showFollowUp={drawerReplyState(selectedBooking).showFollowUp}
+                      returnFocus={drawerReplyFocus}
                       onDone={res => afterReply(selectedBooking.id, res, 'Marked as replied.')} />
-                  }
+                  )}
                   onReply={selectedBooking.email && !isTeamMember ? (_m, reply) => {
                     // Same hand-off as the drawer's EMAIL button: the composer works on selectedLead.
                     setSelectedLead({ id: selectedBooking.id, firstName: selectedBooking.firstName, lastName: selectedBooking.lastName, email: selectedBooking.email } as any);
