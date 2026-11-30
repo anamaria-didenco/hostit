@@ -10,8 +10,9 @@ import { STARTER_TEMPLATES } from "@shared/starterTemplates";
 import { allShownSelected } from "@shared/bulkSelection";
 import MovedNote from "@/components/MovedNote";
 import MarkReplied, { type MarkRepliedResult } from "@/components/MarkReplied";
+import { followUpDateArrived } from "@shared/followUp";
 import EnquiryRow, { ROW_GRID, ROW_GRID_SELECT, FROM_L, FROM_XL, TABLE_ONLY, CARDS_ONLY, LaneDot, fullName } from "@/components/EnquiryRow";
-import { useFocusKeeper } from "@/hooks/useFocusKeeper";
+import { rowFocusTarget, useFocusKeeper } from "@/hooks/useFocusKeeper";
 
 /**
  * The Enquiries list: six views (Needs reply, Follow-up due, Open, Confirmed,
@@ -550,8 +551,12 @@ export default function EnquiryListC(props: EnquiryListCProps) {
                       <QuickReply panelRef={replyPanelRef} boxRef={replyBoxRef} lead={lead} group={row.signal.group}
                         tplName={tplName} draft={draft} setDraft={setDraft} sending={sending}
                         onPick={(tpl) => pickTemplate(lead, tpl)} onCancel={() => setReplyId(null)}
-                        onOpen={() => onOpen(lead)} onSend={() => doSend(lead)}
-                        onMarkedReplied={onMarkedReplied ? (res) => { setReplyId(null); setDraft(""); onMarkedReplied(lead, res); } : undefined} />
+                        onOpen={() => onOpen(lead)} onSend={() => doSend(lead)} tz={ctx.tz}
+                        onMarkedReplied={onMarkedReplied ? (res) => { setReplyId(null); setDraft(""); onMarkedReplied(lead, res); } : undefined}
+                        // The form is in a popover, outside the list, so the focus
+                        // keeper can't follow it: back to this row (the next one
+                        // once it leaves the view), as after Send.
+                        markedFocus={() => rowFocusTarget(rowsRef.current, i, tabRef.current)} />
                     )}
                   </EnquiryRow>
                 );
@@ -599,15 +604,17 @@ export default function EnquiryListC(props: EnquiryListCProps) {
 const NO_IDS: ReadonlySet<number> = new Set();
 
 /** The inline quick reply under a row: template chips, the text, Send. */
-function QuickReply({ panelRef, boxRef, lead, group, tplName, draft, setDraft, sending, onPick, onCancel, onOpen, onSend, onMarkedReplied }: {
+function QuickReply({ panelRef, boxRef, lead, group, tplName, draft, setDraft, sending, onPick, onCancel, onOpen, onSend, onMarkedReplied, markedFocus, tz }: {
   panelRef: React.Ref<HTMLDivElement>; boxRef: React.Ref<HTMLTextAreaElement>; lead: any; group: string;
   tplName: string; draft: string; setDraft: (s: string) => void; sending?: boolean;
   onPick: (tpl: (typeof STARTER_TEMPLATES)[number]) => void; onCancel: () => void; onOpen: () => void; onSend: () => void;
   onMarkedReplied?: (result: MarkRepliedResult) => void;
+  markedFocus?: () => HTMLElement | null;
+  /** The venue's time zone: "today" is the venue's, wherever the owner is. */
+  tz: string;
 }) {
   // Offer "Follow up in 3 days" when it's a first reply or the follow-up date has arrived.
-  const fu = lead.followUpDate ? new Date(lead.followUpDate) : null;
-  const followUpArrived = !!fu && fu.toLocaleDateString("en-CA") <= new Date().toLocaleDateString("en-CA");
+  const followUpArrived = followUpDateArrived(lead.followUpDate, Date.now(), tz);
   return (
     <div ref={panelRef} className="border-t border-border pl-[15px] pr-3 pt-3 pb-3.5 bg-card" onClick={(e) => e.stopPropagation()}>
       <div className="flex items-center gap-1.5 flex-wrap mb-2">
@@ -632,7 +639,7 @@ function QuickReply({ panelRef, boxRef, lead, group, tplName, draft, setDraft, s
         {/* Answered by phone, text or your own email instead: say so here. */}
         {onMarkedReplied && (
           <MarkReplied variant="quiet" leadId={lead.id} firstName={lead.firstName} className="mr-auto"
-            showFollowUp={lead.status === "new" || followUpArrived} onDone={onMarkedReplied} />
+            showFollowUp={lead.status === "new" || followUpArrived} onDone={onMarkedReplied} returnFocus={markedFocus} />
         )}
         <button onClick={onCancel} className="h-[30px] px-3 rounded-[4px] font-sans text-[12px] font-semibold text-muted-foreground hover:text-foreground">Cancel</button>
         <button onClick={onOpen} className="h-[30px] px-3 rounded-[4px] font-sans text-[12px] font-semibold border-[1.5px]" style={{ borderColor: "var(--input)", background: "var(--card)", color: "var(--foreground)" }}>Open enquiry</button>
