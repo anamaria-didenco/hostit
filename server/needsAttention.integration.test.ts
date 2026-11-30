@@ -332,6 +332,8 @@ d("needs-attention: the Tasks card (DB, frozen clock)", () => {
       task("Tomorrow's job", nzNoon(1)),
       task("Done already", nzNoon(-3), { completed: true, completedAt: ts }),
       task("No date", null),
+      // A stored 0 is no date on every task screen, so it is in no count.
+      task("Zero date", 0),
     ] as any);
     // Another venue with 60 overdue tasks: the card is sent 50, the count is all 60.
     await db.insert(tasks).values(Array.from({ length: 60 }, (_, i) =>
@@ -369,7 +371,7 @@ d("needs-attention: the Tasks card (DB, frozen clock)", () => {
       ["Follow up with Mere Testtoday", null, 0],
     ]);
     const all = [...r.tasks.overdue, ...r.tasks.today].map(t => t.title);
-    for (const t of ["Tomorrow's job", "Done already", "No date"]) expect(all).not.toContain(t);
+    for (const t of ["Tomorrow's job", "Done already", "No date", "Zero date"]) expect(all).not.toContain(t);
   });
 
   it("carries who it is for, who it's assigned to and its priority", async () => {
@@ -388,6 +390,8 @@ d("needs-attention: the Tasks card (DB, frozen clock)", () => {
     expect((await getDashboardStats(OWNER3)).overdueTasks).toBe(r.tasks.total);
     expect((await caller3.dashboard.stats()).overdueTasks).toBe(r.tasks.total);
     expect((await caller3.tasks.list({ filter: "overdue" })).length).toBe(r.tasks.total);
+    // One test (isTaskOverdue), so the zero-date task is in none of them.
+    expect((await caller3.tasks.list({ filter: "overdue" })).map(t => t.title)).not.toContain("Zero date");
   });
 
   it("names the enquiries whose follow-up it lists as a task", async () => {

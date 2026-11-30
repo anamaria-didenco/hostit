@@ -60,6 +60,24 @@ export function taskOverdueBefore(tz: string | null | undefined, nowMs: number =
   return Math.floor(start / 1000) * 1000;
 }
 
+/**
+ * Whether a task has a due date. A stored 0 (or anything not a real number) is
+ * no date, as every task screen reads it (`task.dueDate ? … : …`).
+ */
+export function taskHasDueDate(dueDate: number | null | undefined): dueDate is number {
+  return typeof dueDate === "number" && Number.isFinite(dueDate) && dueDate !== 0;
+}
+
+/**
+ * The one overdue test: an open task with a due date before `overdueBefore`
+ * (taskOverdueBefore in the venue's zone). The Overdue Tasks tile and the
+ * Tasks badge (dashboard.stats), the Tasks tab's Overdue filter and the
+ * Overview's Tasks card (tasksDueNow) all count with it, so they agree.
+ */
+export function isTaskOverdue(t: { completed?: boolean | null; dueDate?: number | null }, overdueBefore: number): boolean {
+  return !t.completed && taskHasDueDate(t.dueDate) && t.dueDate < overdueBefore;
+}
+
 function ymdIn(tz: string, nowMs: number) {
   const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "numeric", day: "numeric" }).formatToParts(new Date(nowMs));
   const n = (t: string) => Number(parts.find(p => p.type === t)?.value);
@@ -84,12 +102,12 @@ export function tasksDueNow<T extends { id: number; dueDate: number | null; comp
   const start = taskOverdueBefore(zone, nowMs);
   const end = taskTodayEnd(zone, nowMs);
   const keyed = rows
-    .filter(t => !t.completed && t.dueDate != null && Number.isFinite(t.dueDate) && t.dueDate < end)
+    .filter(t => !t.completed && taskHasDueDate(t.dueDate) && t.dueDate < end)
     .map(t => ({ t, day: dayKeyIn(zone, t.dueDate!), rank: PRIORITY_RANK[normaliseTaskPriority(t.priority)] }))
     .sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0) || a.rank - b.rank || a.t.dueDate! - b.t.dueDate! || a.t.id - b.t.id);
   return {
-    overdue: keyed.filter(k => k.t.dueDate! < start).map(k => k.t),
-    today: keyed.filter(k => k.t.dueDate! >= start).map(k => k.t),
+    overdue: keyed.filter(k => isTaskOverdue(k.t, start)).map(k => k.t),
+    today: keyed.filter(k => !isTaskOverdue(k.t, start)).map(k => k.t),
   };
 }
 

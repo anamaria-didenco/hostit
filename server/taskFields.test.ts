@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normaliseTaskPriority, taskDuePrefix, taskDueState, taskOverdueBefore, tasksDueNow, taskTodayEnd, taskDaysOverdue, taskDueClock } from "../shared/taskFields";
+import { normaliseTaskPriority, taskDuePrefix, taskDueState, taskOverdueBefore, tasksDueNow, taskTodayEnd, taskDaysOverdue, taskDueClock, isTaskOverdue, taskHasDueDate } from "../shared/taskFields";
 
 describe("normaliseTaskPriority", () => {
   it("keeps low / normal / high and reads older words sensibly", () => {
@@ -132,6 +132,23 @@ describe("tasksDueNow", () => {
     expect(r.today.map(t => t.id)).toEqual([lateSun.id]);
     expect(r.overdue.map(t => t.id)).toEqual([lateSat.id]);
     expect(new Date(taskTodayEnd(TZ, now)).toISOString()).toBe("2026-09-27T11:00:00.000Z");
+  });
+
+  it("a stored 0 or a non-number is no date: the card, the tile and the Tasks tab all leave it out (isTaskOverdue)", () => {
+    const zero = task(0);
+    const nan = task(Number.NaN);
+    const late = task(nz(1, 12) - 2 * 86_400_000);
+    const doneLate = task(nz(1, 12) - 2 * 86_400_000, { completed: true });
+    const rows = [zero, nan, late, doneLate, task(null), task(nz(1, 8)), task(nz(3, 12))];
+    const r = tasksDueNow(rows, TZ, NOW);
+    expect(r.overdue).toEqual([late]);
+    expect(r.today.map(t => t.dueDate)).toEqual([nz(1, 8)]);
+    // The one overdue test, as getDashboardStats and tasks.list({ filter: "overdue" }) use it.
+    const before = taskOverdueBefore(TZ, NOW);
+    expect(rows.filter(t => isTaskOverdue(t, before))).toEqual(r.overdue);
+    expect(isTaskOverdue(zero, before)).toBe(false);
+    expect([0, Number.NaN, null, undefined, Infinity].map(taskHasDueDate)).toEqual([false, false, false, false, false]);
+    expect(taskHasDueDate(1)).toBe(true);
   });
 
   it("an unknown zone falls back to the venue default", () => {
