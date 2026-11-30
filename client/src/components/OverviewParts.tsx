@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { toast } from "sonner";
 import { ArrowRight, Check } from "lucide-react";
@@ -132,29 +132,65 @@ export interface OverviewTasksProps {
 }
 
 /**
+ * A second Mark done this soon after one is taken for the same press: the row
+ * that was ticked has gone and the next one has slid under the pointer (a
+ * double-click, a double tap, a held Enter). A deliberate next tick waits a
+ * moment longer.
+ */
+const TICK_GAP_MS = 500;
+
+// The rows switch from the narrow layout (what and when, then Done on the
+// right) to four columns (signal | task | date | Mark done) by the card's own
+// width (@min-[600px], a container query), not the screen's: beside the Today
+// panel on a 1024-1200px screen the card is narrower than on a big phone.
+// Needs you today does the same. (Literal class names: Tailwind can't see
+// computed ones.)
+
+/**
  * The Overview's Tasks card: every overdue task, most overdue first, then the
  * ones due today, each with who it is for, who it's assigned to and Mark done.
  * Its overdue count is the Overdue Tasks tile's and the Tasks tab's Overdue
- * filter's (one rule: shared/taskFields.ts taskOverdueBefore). It sits first
- * under the summary strip and can't be hidden.
+ * filter's (one test: shared/taskFields.ts isTaskOverdue). It sits first in
+ * the Overview's main column, straight under the summary strip, and can't be
+ * hidden.
  */
 export function OverviewTasks(p: OverviewTasksProps) {
   const utils = trpc.useUtils();
-  const { data, isError, refetch, isRefetching } = trpc.dashboard.needsAttention.useQuery(undefined, { staleTime: 15_000, refetchOnWindowFocus: true });
-  // Ticked off here and not yet gone from the server's list.
-  const [doneIds, setDoneIds] = useState<Set<number>>(new Set());
+  // Refetched on every visit and focus, as dashboard.stats (the tile and the
+  // Tasks badge) is, so the heading doesn't lag behind them.
+  const { data, isError, isFetching, dataUpdatedAt, refetch } = trpc.dashboard.needsAttention.useQuery(undefined, { staleTime: 0, refetchOnWindowFocus: true });
+  // Ticked off here: null while it saves, then the time the server said done.
+  // It stays hidden until a fetch made after that (one that started before the
+  // tick can't bring it back); from then the server's list decides, so a task
+  // re-opened somewhere else comes back.
+  const [ticked, setTicked] = useState<ReadonlyMap<number, number | null>>(() => new Map());
   const [expanded, setExpanded] = useState(false);
+  const sectionRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const allRef = useRef<HTMLButtonElement>(null);
+  const lastTickAt = useRef(-Infinity);
   useFocusKeeper(listRef, allRef);
 
   type Item = NonNullable<typeof data>["tasks"]["overdue"][number];
   const byId = useRef(new Map<number, Item>());
-  const setDone = (id: number, done: boolean) => setDoneIds(prev => {
-    const n = new Set(prev);
-    if (done) n.add(id); else n.delete(id);
+  const tick = (id: number, at: number | null | undefined) => setTicked(prev => {
+    const n = new Map(prev);
+    if (at === undefined) n.delete(id); else n.set(id, at);
     return n;
   });
+  const isTicked = (id: number) => {
+    const at = ticked.get(id);
+    return at !== undefined && (at === null || dataUpdatedAt <= at);
+  };
+  // Forget the ticks a later fetch has settled.
+  useEffect(() => {
+    setTicked(prev => {
+      const n = new Map(prev);
+      for (const [id, at] of prev) if (at !== null && dataUpdatedAt > at) n.delete(id);
+      return n.size === prev.size ? prev : n;
+    });
+  }, [dataUpdatedAt]);
+
   // Everything that counts or lists tasks: this card, the tile and the Tasks
   // badge (dashboard.stats), the Tasks tab, and the enquiries (a follow-up
   // task is its enquiry's follow-up date).
@@ -166,6 +202,8 @@ export function OverviewTasks(p: OverviewTasksProps) {
   };
   const complete = trpc.tasks.complete.useMutation({
     onSuccess: (_r, vars) => {
+      // Before the refetch below, so that fetch is the one that settles it.
+      tick(vars.id, vars.completed ? Date.now() : undefined);
       refresh();
       const t = byId.current.get(vars.id);
       if (t?.source === "follow_up" && t.leadId != null) {
@@ -179,27 +217,55 @@ export function OverviewTasks(p: OverviewTasksProps) {
           action: { label: "Undo", onClick: () => complete.mutate({ id: vars.id, completed: false }) },
         });
       } else {
-        setDone(vars.id, false);
         toast.success("Task re-opened");
       }
     },
     onError: (e, vars) => {
-      if (vars.completed) setDone(vars.id, false);
+      if (vars.completed) tick(vars.id, undefined);
       toast.error(e.message || "Couldn't update the task — please try again.");
     },
   });
+  const markDone = (t: Item) => {
+    const now = performance.now();
+    if (now - lastTickAt.current < TICK_GAP_MS) return;
+    lastTickAt.current = now;
+    tick(t.id, null);
+    complete.mutate({ id: t.id, completed: true });
+  };
 
-  const overdue = (data?.tasks.overdue ?? []).filter(t => !doneIds.has(t.id));
-  const today = (data?.tasks.today ?? []).filter(t => !doneIds.has(t.id));
+  // Try again: the button goes once the tasks load, so focus moves to the
+  // card's heading rather than dropping to the top of the page.
+  const retried = useRef<{ el: HTMLElement; fetching: boolean } | null>(null);
+  const retry = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (isFetching) return;
+    retried.current = { el: e.currentTarget, fetching: false };
+    void refetch();
+  };
+  useLayoutEffect(() => {
+    const r = retried.current;
+    if (!r) return;
+    if (isFetching) { r.fetching = true; return; }
+    if (!r.fetching) return;
+    retried.current = null;
+    if (r.el.isConnected) return; // still failing: focus stays on Try again
+    const a = document.activeElement;
+    if (a && a !== document.body) return;
+    const h = sectionRef.current?.querySelector<HTMLElement>("h2");
+    if (h) { h.tabIndex = -1; h.focus(); }
+  });
+
+  const overdue = (data?.tasks.overdue ?? []).filter(t => !isTicked(t.id));
+  const today = (data?.tasks.today ?? []).filter(t => !isTicked(t.id));
   for (const t of [...overdue, ...today]) byId.current.set(t.id, t);
   // The counts drop at once with a tick, as the rows do.
-  const overdueCount = data ? Math.max(0, data.tasks.total - ((data.tasks.overdue.length) - overdue.length)) : 0;
-  const todayCount = data ? Math.max(0, data.tasks.todayTotal - ((data.tasks.today.length) - today.length)) : 0;
+  const overdueCount = data ? Math.max(0, data.tasks.total - (data.tasks.overdue.length - overdue.length)) : 0;
+  const todayCount = data ? Math.max(0, data.tasks.todayTotal - (data.tasks.today.length - today.length)) : 0;
   const rows = [...overdue.map(t => ({ t, late: true })), ...today.map(t => ({ t, late: false }))];
   const shown = expanded ? rows : rows.slice(0, TASKS_CARD_ROWS);
   const hidden = rows.length - shown.length;
-  // Overdue tasks past the 50 the card is sent live on the Tasks tab.
-  const unsent = data ? Math.max(0, overdueCount - overdue.length) : 0;
+  // Past the 50 of each the card is sent: they live on the Tasks tab.
+  const unsentOverdue = data ? Math.max(0, overdueCount - overdue.length) : 0;
+  const unsentToday = data ? Math.max(0, todayCount - today.length) : 0;
 
   const meta = data && (overdueCount > 0 || todayCount > 0) ? (
     <>
@@ -209,94 +275,123 @@ export function OverviewTasks(p: OverviewTasksProps) {
     </>
   ) : undefined;
 
+  const tryAgain = (
+    // Not `disabled` while it loads: that would drop focus to the page.
+    <button type="button" className={`${linkBtn} aria-disabled:opacity-60`} aria-disabled={isFetching || undefined} onClick={retry}>Try again</button>
+  );
+  const links = (hidden > 0 || (expanded && rows.length > TASKS_CARD_ROWS) || unsentOverdue > 0 || unsentToday > 0) ? (
+    <div className="flex flex-wrap gap-x-4 gap-y-1">
+      {(hidden > 0 || (expanded && rows.length > TASKS_CARD_ROWS)) && (
+        <button type="button" aria-expanded={expanded} aria-controls="ov-tasks-list" onClick={() => setExpanded(v => !v)} className={linkBtn}>
+          {expanded ? "Show fewer" : `Show ${hidden} more`}
+        </button>
+      )}
+      {unsentOverdue > 0 && (
+        <button type="button" onClick={p.onOverdueTasks} className={linkBtn}>+{unsentOverdue} more overdue in Tasks<ArrowRight className="w-3.5 h-3.5" aria-hidden /></button>
+      )}
+      {unsentToday > 0 && (
+        <button type="button" onClick={p.onAllTasks} className={linkBtn}>+{unsentToday} more due today in Tasks<ArrowRight className="w-3.5 h-3.5" aria-hidden /></button>
+      )}
+    </div>
+  ) : null;
+
   return (
-    <section aria-label="Tasks" className="flex flex-col gap-2.5 min-w-0">
+    <section ref={sectionRef} aria-label="Tasks" className="@container flex flex-col gap-2 min-w-0">
       <OvHead title="Tasks" meta={meta}
         // 44px to tap on a touch screen, without making the heading 44px tall.
         action={<button ref={allRef} type="button" onClick={p.onAllTasks} className={`${linkBtn} whitespace-nowrap pointer-coarse:-my-2.5`}>All tasks</button>} />
       {!data ? (
         isError ? (
           <p role="status" className="font-sans text-[13px] text-muted-foreground m-0 py-1 flex flex-wrap items-center gap-x-2">
-            Couldn't load your tasks.
-            <button type="button" className={linkBtn} disabled={isRefetching} onClick={() => { void refetch(); }}>Try again</button>
+            Couldn't load your tasks.{tryAgain}
           </p>
         ) : (
           <p className="font-sans text-[13px] text-muted-foreground m-0 py-2">Loading…</p>
         )
-      ) : rows.length === 0 ? (
+      ) : rows.length === 0 && !links ? (
         <div className="rounded-[8px] border-[1.5px] border-border bg-card px-4 py-3.5">
           <p className="font-sans text-[13px] text-muted-foreground m-0">No tasks due today.</p>
         </div>
       ) : (<>
-        <ul ref={listRef} id="ov-tasks-list" className="flex flex-col gap-2 m-0 p-0 list-none">
-          {shown.map(({ t, late }) => {
-            const time = t.dueTime ? hhmmLabel(t.dueTime) : "";
-            const about = t.linkedName && (t.bookingId != null || t.leadId != null) ? (
-              <>For <button type="button"
-                onClick={() => (t.bookingId != null ? p.onOpenBooking(t.bookingId) : p.onOpenLead(t.leadId!))}
-                className="underline hover:text-foreground focus-visible:text-foreground min-h-6 pointer-coarse:min-h-[44px] text-left">{t.linkedName}</button></>
-            ) : null;
-            const bits = [
-              about,
-              t.assignedTo ? <>Assigned to {t.assignedTo}</> : null,
-              t.priority === "high" ? <>High priority</> : null,
-            ].filter(Boolean);
-            return (
-              // Phone: what and when on the left, Mark done on the right.
-              // Wider: signal | task | date | Mark done, as Needs you today.
-              <li key={t.id}
-                className="rounded-[8px] border-[1.5px] border-border bg-card px-4 py-2 md:py-[11px] grid items-center gap-x-3 gap-y-1 grid-cols-[minmax(0,1fr)_auto] md:gap-x-3.5 md:gap-y-0 md:grid-cols-[150px_minmax(0,1fr)_96px_auto]">
-                <div className="col-start-1 row-start-1 md:col-auto md:row-auto flex flex-wrap md:flex-col gap-x-2 gap-y-[3px] min-w-0 items-baseline md:items-start">
-                  <Sig tone={late ? "red" : "amber"}>{late ? "Overdue" : "Due today"}</Sig>
-                  {(late || time) && (
-                    <span className="font-sans text-[12px] text-muted-foreground tabular-nums">
-                      {late ? `${t.daysOverdue} day${t.daysOverdue !== 1 ? "s" : ""}` : time}
-                      {late && <span className="md:hidden"> · {dayLabel(t.dueDay)}</span>}
-                    </span>
-                  )}
-                </div>
-                <div className="col-start-1 row-start-2 md:col-auto md:row-auto min-w-0">
-                  <span className="block font-sans text-[14.5px] font-semibold text-foreground break-words">{t.title}</span>
-                  {bits.length > 0 && (
-                    <div className="font-sans text-[12px] text-muted-foreground flex flex-wrap items-center gap-x-1.5 min-w-0">
-                      {bits.map((b, i) => <span key={i} className="inline-flex items-center gap-x-1.5 min-w-0">{i > 0 && <span aria-hidden>·</span>}<span className="min-w-0">{b}</span></span>)}
-                    </div>
-                  )}
-                </div>
-                <span className="hidden md:block font-sans text-[13.5px] font-semibold text-foreground whitespace-nowrap tabular-nums">
-                  {late ? dayLabel(t.dueDay) : "Today"}
-                </span>
-                <div className="col-start-2 row-start-1 row-span-2 md:col-auto md:row-auto md:row-span-1 flex justify-end">
-                  <button type="button" aria-label={`Mark done: ${t.title}`}
-                    onClick={() => { setDone(t.id, true); complete.mutate({ id: t.id, completed: true }); }}
-                    className={late ? btnPrimary : btnOutline}>
-                    <Check className="w-3.5 h-3.5" aria-hidden /><span className="md:hidden">Done</span><span className="hidden md:inline">Mark done</span>
-                  </button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-        {(hidden > 0 || expanded || unsent > 0) && (
-          <div className="flex flex-wrap gap-x-4 gap-y-1">
-            {(hidden > 0 || (expanded && rows.length > TASKS_CARD_ROWS)) && (
-              <button type="button" aria-expanded={expanded} aria-controls="ov-tasks-list" onClick={() => setExpanded(v => !v)} className={linkBtn}>
-                {expanded ? "Show fewer" : `Show ${hidden} more`}
-              </button>
-            )}
-            {unsent > 0 && (expanded || hidden === 0) && (
-              <button type="button" onClick={p.onOverdueTasks} className={linkBtn}>+{unsent} more overdue in Tasks<ArrowRight className="w-3.5 h-3.5" aria-hidden /></button>
-            )}
-          </div>
+        {rows.length > 0 && (
+          <ul ref={listRef} id="ov-tasks-list" className="flex flex-col gap-2 m-0 p-0 list-none">
+            {shown.map(({ t, late }) => <OverviewTaskRow key={t.id} t={t} late={late} todayKey={data.todayKey} onOpenLead={p.onOpenLead} onOpenBooking={p.onOpenBooking} onDone={() => markDone(t)} />)}
+          </ul>
         )}
+        {links}
       </>)}
       {data && isError && (
         <p role="status" className="font-sans text-[12px] text-muted-foreground m-0 flex flex-wrap items-center gap-x-2">
-          Couldn't refresh your tasks.
-          <button type="button" className={linkBtn} disabled={isRefetching} onClick={() => { void refetch(); }}>Try again</button>
+          Couldn't refresh your tasks.{tryAgain}
         </p>
       )}
     </section>
+  );
+}
+
+type TaskRowItem = {
+  id: number; title: string; daysOverdue: number; dueDay: string; dueTime: string | null;
+  priority: string; assignedTo: string | null; leadId: number | null; bookingId: number | null; linkedName: string | null;
+};
+
+// An inline link in a line of text: 44px to tap on a touch screen without
+// making the line taller (the padding reaches over the lines around it).
+const inlineLink = "underline underline-offset-2 hover:text-foreground focus-visible:text-foreground text-left [overflow-wrap:anywhere] pointer-coarse:py-[14px] pointer-coarse:-my-[14px]";
+
+function OverviewTaskRow({ t, late, todayKey, onOpenLead, onOpenBooking, onDone }: {
+  t: TaskRowItem; late: boolean; todayKey: string;
+  onOpenLead: (leadId: number) => void; onOpenBooking: (bookingId: number) => void; onDone: () => void;
+}) {
+  const time = t.dueTime ? hhmmLabel(t.dueTime) : "";
+  const open = t.linkedName && (t.bookingId != null || t.leadId != null)
+    ? () => (t.bookingId != null ? onOpenBooking(t.bookingId) : onOpenLead(t.leadId!)) : null;
+  // "Follow up with Kiri Testwell", "Reply to enquiry — Kiri Testwell": the
+  // name in the title is the link, so it isn't said twice. Otherwise "For …".
+  const at = open ? t.title.toLowerCase().lastIndexOf(t.linkedName!.toLowerCase()) : -1;
+  const link = (label: string) => <button type="button" onClick={open!} className={inlineLink}>{label}</button>;
+  const title = at >= 0
+    ? <>{t.title.slice(0, at)}{link(t.title.slice(at, at + t.linkedName!.length))}{t.title.slice(at + t.linkedName!.length)}</>
+    : t.title;
+  const bits = [
+    open && at < 0 ? <>For {link(t.linkedName!)}</> : null,
+    t.assignedTo ? <>Assigned to {t.assignedTo}</> : null,
+    t.priority === "high" ? <>High priority</> : null,
+  ].filter(Boolean);
+  const day = dayLabel(t.dueDay, todayKey);
+  return (
+    // Narrow: what and when on the left, Done on the right. Wide: signal |
+    // task | date | Mark done, as Needs you today.
+    <li className="rounded-[8px] border-[1.5px] border-border bg-card px-4 py-1.5 grid items-center gap-x-3 gap-y-0.5 grid-cols-[minmax(0,1fr)_auto] @min-[600px]:py-[11px] @min-[600px]:gap-x-3.5 @min-[600px]:gap-y-0 @min-[600px]:grid-cols-[150px_minmax(0,1fr)_96px_auto]">
+      <div className="col-start-1 row-start-1 @min-[600px]:col-auto @min-[600px]:row-auto flex flex-wrap @min-[600px]:flex-col gap-x-2 gap-y-[3px] min-w-0 items-baseline @min-[600px]:items-start">
+        <Sig tone={late ? "red" : "amber"}>{late ? "Overdue" : "Due today"}</Sig>
+        {(late || time) && (
+          <span className="font-sans text-[12px] text-muted-foreground tabular-nums">
+            {late ? `${t.daysOverdue} day${t.daysOverdue !== 1 ? "s" : ""}` : time}
+            {late && <span className="@min-[600px]:hidden"> · {day}</span>}
+          </span>
+        )}
+      </div>
+      <div className="col-start-1 row-start-2 @min-[600px]:col-auto @min-[600px]:row-auto min-w-0">
+        <span className="block font-sans text-[14.5px] leading-snug font-semibold text-foreground break-words">{title}</span>
+        {bits.length > 0 && (
+          <div className="font-sans text-[12px] leading-4 text-muted-foreground flex flex-wrap items-center gap-x-1.5 min-w-0">
+            {bits.map((b, i) => <span key={i} className="inline-flex items-center gap-x-1.5 min-w-0">{i > 0 && <span aria-hidden>·</span>}<span className="min-w-0">{b}</span></span>)}
+          </div>
+        )}
+      </div>
+      <span className="hidden @min-[600px]:block font-sans text-[13.5px] font-semibold text-foreground tabular-nums">
+        {late ? day : "Today"}
+      </span>
+      <div className="col-start-2 row-start-1 row-span-2 @min-[600px]:col-auto @min-[600px]:row-auto @min-[600px]:row-span-1 flex justify-end">
+        {/* data-refocus: after a tick, the keyboard lands on the next row's Mark done. */}
+        <button type="button" data-refocus aria-label={`Mark done: ${t.title}`} onClick={onDone}
+          // A held Enter would tick the row that slides into its place.
+          onKeyDown={(e) => { if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault(); }}
+          className={late ? btnPrimary : btnOutline}>
+          <Check className="w-3.5 h-3.5" aria-hidden /><span className="@min-[600px]:hidden">Done</span><span className="hidden @min-[600px]:inline">Mark done</span>
+        </button>
+      </div>
+    </li>
   );
 }
 
