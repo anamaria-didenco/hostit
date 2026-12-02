@@ -343,7 +343,7 @@ function rethrow(e: unknown, run: Run): never {
 
 type Refusal = { code: "horizon" | "notice" | "too_close" | "started" | "already_cancelled" | "options" | "too_big" | "no_table" | "other"; text: string };
 
-function refusal(e: NbiError, d: Pick<DesiredReservation, "partySize" | "sectionName" | "date" | "startTime">): Refusal {
+export function refusal(e: NbiError, d: Pick<DesiredReservation, "partySize" | "sectionName" | "date" | "startTime">): Refusal {
   const said = `${e.detail ?? ""} ${e.fieldErrors ? Object.values(e.fieldErrors).flat().join(" ") : ""}`;
   const ref = e.requestId ? ` (Now Book It reference ${e.requestId})` : "";
   if (/how far ahead|horizon/i.test(said)) return { code: "horizon", text: "Now Book It doesn't take bookings that far ahead yet." };
@@ -353,6 +353,13 @@ function refusal(e: NbiError, d: Pick<DesiredReservation, "partySize" | "section
   if (/already cancelled/i.test(said)) return { code: "already_cancelled", text: "The booking is already cancelled in Now Book It." };
   if (/selectedOptions|perpax|menu/i.test(said)) return { code: "options", text: `That Now Book It service needs a set menu chosen, which VenueFlow can't do. Choose a different service for this area in Settings → Integrations → Now Book It.${ref}` };
   if (e.kind === "validation" && /partySize|party size|maximum/i.test(said)) return { code: "too_big", text: `Now Book It won't take ${d.partySize} guests in one booking at this venue (more than its largest party). Add it in Now Book It yourself, or split the event across more areas.${ref}` };
+  // Now Book It counts bookings made through the platform API as online
+  // bookings, so the venue's online booking settings apply to them. Its 400
+  // "Request rejected by this venue's booking settings" (no field errors) is
+  // in practice a party over "Maximum number of people in an online booking":
+  // at Bar Franco (Dec 2026) that was 10, so every event bounced. Another
+  // time won't help, so this is filed with too_big, not retried.
+  if (e.kind === "validation" && /booking settings/i.test(said)) return { code: "too_big", text: `Now Book It's online booking settings turned it away. Now Book It treats VenueFlow's bookings as online bookings, so its online limits apply: most often "Maximum number of people in an online booking" (in Now Book It: Settings → Bookings → Booking widget), which needs to be at least ${d.partySize}. Raise it there and press "Send now", or add this one in Now Book It yourself.${ref}` };
   if (e.kind === "conflict") return { code: "no_table", text: `Now Book It has no table free for ${d.partySize} in ${d.sectionName} near ${timeLabel(d.startTime)} on ${dayLabel(d.date)}.${ref}` };
   if (e.kind === "not_implemented" && /payment/i.test(said)) return { code: "other", text: `${PAID_CHANGE}${ref}` };
   if (e.kind === "not_implemented") return { code: "other", text: `Now Book It doesn't support this yet${e.detail ? `: ${e.detail}` : ""}.${ref}` };
@@ -360,6 +367,17 @@ function refusal(e: NbiError, d: Pick<DesiredReservation, "partySize" | "section
 }
 
 const say = (d: Pick<DesiredReservation, "date" | "sectionName">) => `${dayLabel(d.date)} · ${d.sectionName}`;
+
+/** Why nothing could be booked near the event's start. With no service at
+ *  all in the hour either side, it's usually a time outside Now Book It's
+ *  schedule (a private lunch when sittings start at 4pm), not a full room. */
+export function noSlotText(d: Pick<DesiredReservation, "partySize" | "sectionName" | "date" | "startTime">, dayHasServices: boolean): string {
+  const when = `within an hour of ${timeLabel(d.startTime)} on ${dayLabel(d.date)}`;
+  if (!dayHasServices) {
+    return `Now Book It has nothing bookable in ${d.sectionName} ${when}: either no sitting runs then (a lunch outside Now Book It's schedule, say), or ${d.sectionName} is full. For a sitting, add one in Now Book It under Settings → Diary → Schedule; otherwise add this one in Now Book It yourself.`;
+  }
+  return `Now Book It has no table free for ${d.partySize} in ${d.sectionName} ${when}.`;
+}
 
 const PAID_CHANGE = "Now Book It won't change a booking with a payment on it. Make this change in Now Book It yourself.";
 const PAID_CANCEL = "Now Book It won't cancel a booking with a payment on it. Cancel it in Now Book It yourself.";
@@ -760,7 +778,7 @@ async function create(run: Run, d: DesiredReservation, existing: NbiLink | null)
     const from = await deferredFrom(run, want);
     if (recheck && from && from > run.today && existing?.sendFrom === from) return;
     if (from && from > run.today) { await waitRow(run, d, existing, from); return; }
-    await refuseCreate(run, d, existing, { code: "no_table", text: `Now Book It has no table free for ${d.partySize} in ${d.sectionName} within an hour of ${timeLabel(d.startTime)} on ${dayLabel(d.date)}.` }, null);
+    await refuseCreate(run, d, existing, { code: "no_table", text: noSlotText(d, found.dayHasServices) }, null);
     return;
   }
   const slot = found.slot;
@@ -1824,7 +1842,7 @@ async function previewRun(run: Run) {
     if (!found.slot) {
       const from = await deferredFrom(run, d);
       if (from && from > run.today) { would(`${say(d)} · would send it from ${dayLabel(from)} (Now Book It doesn't take bookings that far ahead yet)`, "wait"); continue; }
-      run.lines.push({ action: "refused", outcome: "would", summary: `${say(d)} · wouldn't fit: Now Book It has no table free for ${d.partySize} within an hour of ${timeLabel(d.startTime)}` });
+      run.lines.push({ action: "refused", outcome: "would", summary: `${say(d)} · wouldn't fit: ${noSlotText(d, found.dayHasServices)}` });
       continue;
     }
     const off = found.slot.time !== d.startTime ? ` (Now Book It's nearest time to ${timeLabel(d.startTime)})` : "";
