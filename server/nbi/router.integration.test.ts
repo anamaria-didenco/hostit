@@ -553,6 +553,17 @@ d("A test or area scan still running when the venue or key changes (DB + fake No
     });
   }
 
+  it("an area scan that finishes while a test waits keeps the areas it found", async () => {
+    const { r, now } = await overtake("testConnection", () => owner.nbi.refreshAreas());
+    expect(r).toMatchObject({ ok: true, status: "ok" });
+    const catalog = now.catalog as { sections: unknown[]; services: unknown[]; statuses: unknown[]; tags: unknown[] };
+    expect(catalog.sections).toHaveLength(4);
+    expect(catalog.services.length).toBeGreaterThan(0);
+    expect(catalog.statuses.length).toBeGreaterThan(0);
+    expect(catalog.tags.length).toBeGreaterThan(0);
+    expect((await owner.nbi.listAreas()).sections).toHaveLength(4);
+  });
+
   it("with nothing changed, the result is saved as before", async () => {
     const { r, now } = await overtake("refreshAreas", async () => {});
     expect(r).toMatchObject({ ok: true, sectionCount: 4 });

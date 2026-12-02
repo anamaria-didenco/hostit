@@ -31,3 +31,30 @@ export function canRestoreDraft(
 ): boolean {
   return !!kept && kept.baseline === baseline && kept.key === key && kept.rows !== baseline;
 }
+
+/** "venue 1001 on Now Book It's test system", for the owner to read. */
+export function describeVenue(c: { env: "production" | "uat"; venueId: string } | null | undefined): string {
+  return c ? `venue ${c.venueId} on ${c.env === "uat" ? "Now Book It's test system" : "the live Now Book It"}` : "a different Now Book It venue or system";
+}
+
+/**
+ * What the card says when a save of the areas answers. The answer can come
+ * after a change of venue or system has already reloaded the card and
+ * cleared the edits: then the rows on screen aren't the ones that were
+ * saved, so they stay as loaded (no "unsaved changes"), and the owner is
+ * told the save was for the venue connected before.
+ */
+export function saveAnswer(o: {
+  /** The connection key sent with the save. */
+  sentKey: string | null;
+  /** The key the rows on screen were loaded with. */
+  loadedKey: string | null | undefined;
+  saved: number;
+}): { current: boolean; message: string } {
+  if ((o.loadedKey ?? null) === o.sentKey) {
+    return { current: true, message: o.saved === 1 ? "Saved: 1 space goes to Now Book It" : `Saved: ${o.saved} spaces go to Now Book It` };
+  }
+  const m = /^(production|uat):(.+)$/.exec(o.sentKey ?? "");
+  const was = m ? describeVenue({ env: m[1] as "production" | "uat", venueId: m[2] }) : "the Now Book It venue or system";
+  return { current: false, message: `Saved for ${was}, which was connected before. Check the areas below for the venue connected now.` };
+}

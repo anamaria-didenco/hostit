@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { areasLoadAction, canRestoreDraft } from "../../client/src/lib/nbiAreaDraft";
+import { areasLoadAction, canRestoreDraft, saveAnswer } from "../../client/src/lib/nbiAreaDraft";
 
 describe("Areas card: unsaved edits when the saved areas arrive", () => {
   it("loads when nothing is being edited", () => {
@@ -27,5 +27,19 @@ describe("Areas card: unsaved edits when the saved areas arrive", () => {
     expect(canRestoreDraft(kept, "other", "uat:1001")).toBe(false);
     expect(canRestoreDraft({ ...kept, rows: "base" }, "base", "uat:1001")).toBe(false);
     expect(canRestoreDraft(null, "base", "uat:1001")).toBe(false);
+  });
+
+  it("a save that answers after a change of venue leaves the reloaded rows as they are, and says which venue it was for", () => {
+    expect(saveAnswer({ sentKey: "uat:1001", loadedKey: "uat:1001", saved: 1 }))
+      .toEqual({ current: true, message: "Saved: 1 space goes to Now Book It" });
+    expect(saveAnswer({ sentKey: "uat:1001", loadedKey: "uat:1001", saved: 3 }).message).toBe("Saved: 3 spaces go to Now Book It");
+    expect(saveAnswer({ sentKey: "uat:1001", loadedKey: "uat:2002", saved: 1 })).toEqual({
+      current: false,
+      message: "Saved for venue 1001 on Now Book It's test system, which was connected before. Check the areas below for the venue connected now.",
+    });
+    expect(saveAnswer({ sentKey: "production:1001", loadedKey: "uat:1001", saved: 1 }).message)
+      .toMatch(/^Saved for venue 1001 on the live Now Book It, which was connected before\./);
+    // The key was removed meanwhile.
+    expect(saveAnswer({ sentKey: "uat:1001", loadedKey: null, saved: 1 }).current).toBe(false);
   });
 });

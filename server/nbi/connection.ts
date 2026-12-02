@@ -98,7 +98,14 @@ export async function readApiKey(row: NbiConnection): Promise<{ key: string | nu
   if (!opened.ok) return { key: null, unreadable: true };
   if (opened.stale) {
     try {
-      await saveConnection(row.ownerId, { apiKeyEnc: sealApiKey(row.ownerId, opened.value) });
+      // Only while the row still holds the key just read: a key replaced or
+      // removed meanwhile must not be written back over, or brought back.
+      const db = await getDb();
+      if (db) {
+        await db.update(nbiConnections)
+          .set({ apiKeyEnc: sealApiKey(row.ownerId, opened.value), updatedAt: new Date() })
+          .where(and(eq(nbiConnections.ownerId, row.ownerId), eq(nbiConnections.apiKeyEnc, row.apiKeyEnc)));
+      }
     } catch { /* keep the old sealing; it still opens */ }
   }
   return { key: opened.value, unreadable: false };
