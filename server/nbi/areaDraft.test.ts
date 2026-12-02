@@ -15,9 +15,15 @@ describe("Areas card: unsaved edits when the saved areas arrive", () => {
   it("clears unsaved edits after a change of venue or system", () => {
     expect(areasLoadAction({ dirty: true, loadedKey: "uat:1001", incomingKey: "uat:2002" })).toBe("clear_edits");
     expect(areasLoadAction({ dirty: true, loadedKey: "uat:1001", incomingKey: "production:1001" })).toBe("clear_edits");
-    // The key was removed, or a venue was saved for the first time.
     expect(areasLoadAction({ dirty: true, loadedKey: "uat:1001", incomingKey: null })).toBe("clear_edits");
-    expect(areasLoadAction({ dirty: true, loadedKey: null, incomingKey: "uat:1001" })).toBe("clear_edits");
+  });
+
+  it("keeps area IDs typed before the first venue was saved, for that venue", () => {
+    // With no venue there are no lists, so every area was typed by hand for
+    // the venue the owner is setting up.
+    expect(areasLoadAction({ dirty: true, loadedKey: null, incomingKey: "uat:1001" })).toBe("adopt_edits");
+    expect(areasLoadAction({ dirty: true, loadedKey: null, incomingKey: "production:1001" })).toBe("adopt_edits");
+    expect(areasLoadAction({ dirty: false, loadedKey: null, incomingKey: "uat:1001" })).toBe("load");
   });
 
   it("brings back edits kept while away only for the same rows and the same venue and system", () => {

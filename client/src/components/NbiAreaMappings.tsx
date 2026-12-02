@@ -56,7 +56,8 @@ export default function NbiAreaMappings({ keySaved, onDirtyChange }: { keySaved:
   // Unsaved edits made for the venue connected before were dropped.
   const [cleared, setCleared] = useState(false);
   // The venue and system the rows were loaded for (listAreas' connectionKey),
-  // sent with Save. Set only when the rows are (re)loaded, so it always goes
+  // sent with Save. Set only when the rows are (re)loaded, or when edits made
+  // before any venue was saved are kept for the first one, so it always goes
   // with the rows on screen.
   const loadedKey = useRef<string | null | undefined>(undefined);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
@@ -98,6 +99,13 @@ export default function NbiAreaMappings({ keySaved, onDirtyChange }: { keySaved:
     // through a change of venue or system.
     const action = areasLoadAction({ dirty, loadedKey: loadedKey.current, incomingKey: data.connectionKey });
     if (action === "keep_edits") return;
+    if (action === "adopt_edits") {
+      // Typed before the first venue was saved: they stay, now for that venue,
+      // so Save sends them with its key.
+      setBaseline(serial(fromData));
+      loadedKey.current = data.connectionKey;
+      return;
+    }
     const base = serial(fromData);
     const kept = keptDraft;
     keptDraft = null;
