@@ -623,14 +623,14 @@ async function findMoved(run: Run, link: NbiLink, first?: string | null): Promis
 
 /** Follow a booking Now Book It moved to another day. Moved to the event's
  *  own day (as the owner is asked to do for a paid booking): that change is
- *  done. Anywhere else: what VenueFlow sent stands, and the move shows as a
- *  change made in Now Book It, which "Send now" puts back. Either way any
- *  other difference (the time, guests) shows as a change there. */
+ *  done, and so is its time there and its guests if they are the event's.
+ *  Anywhere else: what VenueFlow sent stands, and the move shows as a change
+ *  made in Now Book It, which "Send now" puts back. Either way any other
+ *  difference (the time, guests) shows as a change there. */
 async function followMoved(run: Run, link: NbiLink, found: Reservation, want: DesiredReservation | null | undefined): Promise<NbiLink> {
   const had = sentOf(link)!;
   const day = found.bookingDateTime?.slice(0, 10) ?? had.date;
-  const done = !!want && want.date === day;
-  const sent: StoredSent = done ? { ...had, date: day } : had;
+  const sent = asWanted(had, found, want);
   const driftNote = driftText(found, sent);
   const old = link.nbiReservationId;
   const row = await updateLinkRow(run, link.id, {
@@ -1068,7 +1068,13 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
   if (c.status && d.fields.statusId) body.status = d.fields.statusId;
   const oldPart = notesPartOf(sent, link.refToken);
   let part: string | undefined = body.notes;
-  if (body.notes !== undefined || body.tagIds !== undefined) part = await keepStaffEdits(run, link, sent, d, body);
+  let paid = false;
+  if (body.notes !== undefined || body.tagIds !== undefined) ({ part, paid } = await keepStaffEdits(run, link, sent, d, body));
+  // A payment on the booking: its notes and tags (the event's time and guests
+  // in words) aren't worth a refusal. Taken as sent; anything else is refused.
+  if (paid && Object.keys(body).every(k => k === "status")) {
+    run.lines.push({ action: "update", outcome: "info", linkId: link.id, summary: `${say(d)} · ${c.notes && c.tags ? "notes and tags" : c.notes ? "notes" : "tags"} left as they are: Now Book It won't change a booking with a payment on it` });
+  }
   let next: StoredSent = { ...d.fields, statusId: c.status || !d.fields.statusId ? d.fields.statusId : sent.statusId, slotTime: slot?.time ?? sent.slotTime, actualServiceId: slot?.serviceId ?? sent.actualServiceId };
   // What VenueFlow's part of the notes will be in Now Book It, so the next
   // change finds it (it may be cut to fit, or left as it was).
@@ -1078,7 +1084,7 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
     await updateLinkRow(run, link.id, { sent: next, sentHash: hashFields(fieldsOf(next)) });
     return;
   }
-  const changed = describeChanges(asked, sent, d);
+  const changed = describeChanges(paid ? { ...asked, notes: false, tags: false } : asked, sent, d);
   const what = [
     changed ? `changed ${changed}` : "",
     drift ? `put back VenueFlow's ${[drift.day ? `day and time (${dayLabel(d.date)} at ${timeLabel(d.startTime)})` : drift.time ? `time (${timeLabel(d.startTime)})` : null, drift.party ? `guests (${d.partySize})` : null].filter(Boolean).join(" and ")}` : "",
@@ -1180,15 +1186,22 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
  * would pass Now Book It's limit; the [VF#…] reference always stays), and
  * if staff changed VenueFlow's part itself, the notes are left alone. Tags
  * are the booking's own, less the one VenueFlow sent before, plus VenueFlow's.
- * Returns VenueFlow's part of the notes as sent (undefined: not sent).
+ * A booking with a payment on it gets neither: Now Book It changes nothing
+ * but its status. Returns VenueFlow's part of the notes as sent (undefined:
+ * not sent), and whether there is a payment on the booking.
  */
-async function keepStaffEdits(run: Run, link: NbiLink, sent: StoredSent, d: DesiredReservation, body: UpdateReservationRequest): Promise<string | undefined> {
+async function keepStaffEdits(run: Run, link: NbiLink, sent: StoredSent, d: DesiredReservation, body: UpdateReservationRequest): Promise<{ part: string | undefined; paid: boolean }> {
   let current: Reservation;
   try {
     current = await run.ctx.client.getReservation(link.nbiReservationId!);
   } catch (e) {
     if (failureKind(e) !== "refused") rethrow(e, run);
-    return body.notes; // the PATCH that follows says what is wrong
+    return { part: body.notes, paid: false }; // the PATCH that follows says what is wrong
+  }
+  if (hasPayment(current)) {
+    delete body.notes;
+    delete body.tagIds;
+    return { part: undefined, paid: true };
   }
   let part = body.notes;
   if (body.notes !== undefined) {
@@ -1212,7 +1225,7 @@ async function keepStaffEdits(run: Run, link: NbiLink, sent: StoredSent, d: Desi
     const before = new Set(sent.tagIds ?? []);
     body.tagIds = [...new Set([...current.tagIds.filter(t => !before.has(t)), ...d.fields.tagIds])].slice(0, 20);
   }
-  return part;
+  return { part, paid: false };
 }
 
 async function afterRefusedUpdate(run: Run, link: NbiLink, d: DesiredReservation, e: NbiError, c: ReturnType<typeof changesFor>) {
@@ -1369,6 +1382,23 @@ function driftText(r: Pick<Reservation, "bookingDateTime" | "partySize">, sent: 
   return diffs.length ? `Changed in Now Book It: now ${diffs.join(", ")}. VenueFlow sent ${had.join(", ")}.` : null;
 }
 
+/** `sent`, with what the booking in Now Book It already has of what the
+ *  event wants taken as done: its day, its time on that day, its guests (the
+ *  owner made a change by hand that Now Book It wouldn't take from VenueFlow,
+ *  a booking with a payment on it). Then it isn't shown as changed there. */
+function asWanted(sent: StoredSent, r: Pick<Reservation, "bookingDateTime" | "partySize">, want: DesiredReservation | null | undefined): StoredSent {
+  if (!want) return sent;
+  let out = sent;
+  const day = r.bookingDateTime?.slice(0, 10);
+  const time = r.bookingDateTime?.slice(11, 19);
+  if (day && day === want.date) {
+    if (out.date !== day) out = { ...out, date: day };
+    if (time === want.startTime && (out.startTime !== time || out.slotTime !== time)) out = { ...out, startTime: time, slotTime: time };
+  }
+  if (typeof r.partySize === "number" && r.partySize === want.partySize && out.partySize !== r.partySize) out = { ...out, partySize: r.partySize };
+  return out;
+}
+
 /** What the last read of Now Book It found changed there, from `observed`. */
 function driftOf(link: Pick<NbiLink, "observed">, sent: StoredSent): { time: boolean; day: boolean; party: boolean } | null {
   const o = link.observed as { bookingDateTime?: string | null; partySize?: number | null } | null;
@@ -1392,19 +1422,23 @@ async function checkDrift(run: Run, link: NbiLink): Promise<NbiLink | null> {
     if (isNbiError(e) && e.kind === "not_found") { await markCancelledInNbi(run, link, "removed"); return null; }
     rethrow(e, run);
   }
+  const want = run.plan.kind === "send" ? run.plan.reservations.find(x => x.linkKey === link.linkKey) : undefined;
   if (r.status === "X") {
     // Moved to another day in the diary (as the owner is asked to do for a
     // paid booking), or cancelled.
-    const want = run.plan.kind === "send" ? run.plan.reservations.find(x => x.linkKey === link.linkKey) : undefined;
     const moved = await findMoved(run, link, want?.date);
     if (moved) return followMoved(run, link, moved, want);
     await markCancelledInNbi(run, link, "cancelled (or moved to another day)");
     return null;
   }
   if (r.status === "NS") { await markCancelledInNbi(run, link, "marked as a no-show"); return null; }
-  const sent = sentOf(link);
+  const had = sentOf(link);
+  // Changed by hand to what the event wants (a paid booking): done, not a
+  // change made in Now Book It, and not refused any more.
+  const sent = had ? asWanted(had, r, want) : null;
   const driftNote = sent ? driftText(r, sent) : null;
-  const row = await updateLinkRow(run, link.id, { observed: observedOf(r), driftNote });
+  const done = sent && sent !== had ? { sent, sentHash: hashFields(fieldsOf(sent)), refusedHash: null } : {};
+  const row = await updateLinkRow(run, link.id, { observed: observedOf(r), driftNote, ...done });
   if (driftNote && driftNote !== link.driftNote) {
     run.lines.push({ action: "check", outcome: "info", linkId: link.id, summary: `${link.sectionName ?? link.sectionId} · ${driftNote}` });
     if (raisesAlerts(run)) await alertChanged(run, link, driftNote, r);

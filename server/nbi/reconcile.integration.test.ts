@@ -826,10 +826,10 @@ d("Now Book It: reconcile against the fake (DB)", () => {
 
   describe("a booking moved to another day in Now Book It's diary is followed, never taken for cancelled", () => {
     /** Staff move a booking in Now Book It's diary: a new booking on `day`, the old one cancelled. */
-    async function staffMove(id: string, day: string): Promise<string> {
+    async function staffMove(id: string, day: string, time = "18:00:00"): Promise<string> {
       const r = await fake.fetch(`http://127.0.0.1:5491/api/reservations/venue/1001/reservation/${encodeURIComponent(id)}`, {
         method: "PATCH", headers: { authorization: `Bearer ${DEMO_KEY}`, "content-type": "application/json" },
-        body: JSON.stringify({ localBookingDateAndTime: `${day}T18:00:00`, includeDiaryOnlyTables: true }),
+        body: JSON.stringify({ localBookingDateAndTime: `${day}T${time}`, includeDiaryOnlyTables: true }),
       });
       expect(r.status).toBe(200);
       return ((await r.json()) as { id: string }).id;
@@ -859,6 +859,48 @@ d("Now Book It: reconcile against the fake (DB)", () => {
       expect((await reconcileBooking(OWNER, id)).lines).toEqual([]);
       expect(fake.writes().length).toBe(before);
       expect(live().map(x => x.id)).toEqual([moved]);
+    });
+
+    describe("a paid booking the owner changed by hand as told: taken as done, nothing sent, no alert left", () => {
+      const PAID = { method: "PATCH", status: 501, body: { detail: "The reservation involves a payment - a deposit, full payment or pre-auth." } };
+      const done = async (id: number, res: string, day: string, writesBefore: number) => {
+        expect(fake.writes().length).toBe(writesBefore);
+        expect(await linksOf(id)).toMatchObject([{ state: "live", nbiReservationId: res, driftNote: null, refusedHash: null }]);
+        expect(await alerts(NBI_ALERT_KINDS.changed)).toEqual([]);
+        expect((await alerts(NBI_ALERT_KINDS.conflict)).map(a => !!a.readAt)).toEqual([true]);
+        const log = (await (await db()).select().from(nbiSyncLog).where(eq(nbiSyncLog.ownerId, OWNER))).map(l => l.summary);
+        expect(log).toContain(`${dayLabel(day)} · Courtyard · notes left as they are: Now Book It won't change a booking with a payment on it`);
+        expect((await reconcileBooking(OWNER, id, { checkDrift: true, checkAreas: true })).lines).toEqual([]);
+        expect(fake.writes().length).toBe(writesBefore);
+      };
+
+      it("a new day and time: the booking moved there is followed", async () => {
+        const id = await event({ guestCount: 4 });
+        await reconcileBooking(OWNER, id);
+        const [link] = await linksOf(id);
+        fake.failNext(PAID);
+        await setEvent(id, { eventDate: at(DAY2, "19:00"), eventEndDate: at(DAY2, "22:00") });
+        expect((await reconcileBooking(OWNER, id)).lines.map(l => l.summary).join("\n")).toMatch(/Make this change in Now Book It yourself/);
+        const moved = await staffMove(link.nbiReservationId!, DAY2, "19:00:00");
+        fake.markPaid(moved);
+        const before = fake.writes().length;
+        await nbiDailySweep({ ownerId: OWNER });
+        await done(id, moved, DAY2, before);
+      });
+
+      it("a new time on the same day", async () => {
+        const id = await event({ guestCount: 4 });
+        await reconcileBooking(OWNER, id);
+        const [link] = await linksOf(id);
+        fake.failNext(PAID);
+        await setEvent(id, { eventDate: at(DAY, "19:00"), eventEndDate: at(DAY, "22:00") });
+        expect((await reconcileBooking(OWNER, id)).lines.map(l => l.summary).join("\n")).toMatch(/Make this change in Now Book It yourself/);
+        await staffMove(link.nbiReservationId!, DAY, "19:00:00");
+        fake.markPaid(link.nbiReservationId!);
+        const before = fake.writes().length;
+        await nbiDailySweep({ ownerId: OWNER });
+        await done(id, link.nbiReservationId!, DAY, before);
+      });
     });
 
     it("moved by hand to a day the event isn't on: shown as a change there; cancelling the event cancels the moved booking", async () => {
