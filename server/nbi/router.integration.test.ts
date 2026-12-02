@@ -7,7 +7,7 @@ import { getDb } from "../db";
 import { eventSpaces, nbiAreaMappings, nbiConnections, venueSettings } from "../../drizzle/schema";
 import { __setNbiLimiterForTests, __setNbiTransportForTests } from "./connection";
 import { createFakeNbi, DEMO_KEY, DEMO_KEY_NO_WEBHOOKS, DEMO_VENUE_ID, type FakeNbi } from "./testing/fakeNbi";
-import { LIVE_NOT_YET, NBI_OWNER_ONLY } from "./router";
+import { AREAS_VENUE_CHANGED, LIVE_NOT_YET, NBI_OWNER_ONLY } from "./router";
 
 /**
  * nbi.* against a real database and the in-process fake Now Book It.
@@ -75,12 +75,15 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
   });
 
   const dbRow = async () => (await (await getDb())!.select().from(nbiConnections).where(eq(nbiConnections.ownerId, OWNER)))[0];
+  // As the Areas card saves: with the venue and system it loaded the rows for.
+  const saveAreas = async (input: Omit<Parameters<typeof owner.nbi.saveMappings>[0], "expectedConnectionKey">) =>
+    owner.nbi.saveMappings({ expectedConnectionKey: (await owner.nbi.listAreas()).connectionKey, ...input });
 
   it("is owner only: team-link and staff sessions are refused for reads and changes", async () => {
     const calls = (c: typeof owner) => [
       c.nbi.getConnection(), c.nbi.listAreas(),
       c.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" }), c.nbi.removeKey(),
-      c.nbi.testConnection(), c.nbi.refreshAreas(), c.nbi.saveMappings({ rows: [] }),
+      c.nbi.testConnection(), c.nbi.refreshAreas(), c.nbi.saveMappings({ expectedConnectionKey: null, rows: [] }),
       c.nbi.setOptions({ confirmedStatusId: null }), c.nbi.setMode({ mode: "off" }),
     ];
     for (const p of calls(team)) await expect(p).rejects.toMatchObject({ code: "FORBIDDEN", message: NBI_OWNER_ONLY });
@@ -241,7 +244,7 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
   });
 
   it("saves and loads the area for each space, including one entered by hand", async () => {
-    await owner.nbi.saveMappings({ rows: [
+    await saveAreas({ rows: [
       { spaceId: space["Restaurant"], sectionId: "section_main", serviceId: "service_dinner", keepClear: true, setupMinutes: 30, packdownMinutes: 15 },
       { spaceId: space["Function Room"], sectionId: "section_mezzanine", serviceId: null, keepClear: false, setupMinutes: 60, packdownMinutes: 60 },
       { spaceId: space["Courtyard Garden"], sectionId: null },
@@ -262,7 +265,7 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     expect(stamped.map(m => m.connectionKey)).toEqual(["uat:1001", "uat:1001"]);
 
     // Changing one space leaves the others alone.
-    await owner.nbi.saveMappings({ rows: [{ spaceId: space["Restaurant"], sectionId: null }] });
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: null }] });
     areas = await owner.nbi.listAreas();
     expect(areas.mappings.map(m => m.spaceName)).toEqual(["Function Room"]);
     expect(fake.writes()).toEqual([]);
@@ -270,19 +273,19 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
 
   it("needs a saved venue before areas can be chosen", async () => {
     const other = appRouter.createCaller(ctx({}, OTHER_OWNER));
-    await expect(other.nbi.saveMappings({ rows: [{ spaceId: otherOwnersSpace, sectionId: "section_main" }] }))
+    await expect(other.nbi.saveMappings({ expectedConnectionKey: null, rows: [{ spaceId: otherOwnersSpace, sectionId: "section_main" }] }))
       .rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
     expect(await (await getDb())!.select().from(nbiAreaMappings).where(eq(nbiAreaMappings.ownerId, OTHER_OWNER))).toEqual([]);
   });
 
   it("refuses another owner's space, a space listed twice, and silly minutes", async () => {
-    await expect(owner.nbi.saveMappings({ rows: [{ spaceId: otherOwnersSpace, sectionId: "section_main" }] }))
+    await expect(saveAreas({ rows: [{ spaceId: otherOwnersSpace, sectionId: "section_main" }] }))
       .rejects.toMatchObject({ code: "BAD_REQUEST" });
-    await expect(owner.nbi.saveMappings({ rows: [{ spaceId: space["Restaurant"], sectionId: "a" }, { spaceId: space["Restaurant"], sectionId: "b" }] }))
+    await expect(saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: "a" }, { spaceId: space["Restaurant"], sectionId: "b" }] }))
       .rejects.toMatchObject({ code: "BAD_REQUEST", message: "Each space can only be listed once." });
-    await expect(owner.nbi.saveMappings({ rows: [{ spaceId: space["Restaurant"], sectionId: "section_main", setupMinutes: 9999 }] }))
+    await expect(saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: "section_main", setupMinutes: 9999 }] }))
       .rejects.toMatchObject({ code: "BAD_REQUEST" });
-    await expect(owner.nbi.saveMappings({ rows: [{ spaceId: space["Restaurant"], sectionId: "has a space" }] }))
+    await expect(saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: "has a space" }] }))
       .rejects.toMatchObject({ code: "BAD_REQUEST" });
     const db = (await getDb())!;
     const other = await db.select().from(nbiAreaMappings).where(and(eq(nbiAreaMappings.ownerId, OWNER), eq(nbiAreaMappings.spaceId, otherOwnersSpace)));
@@ -335,7 +338,7 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     await owner.nbi.refreshAreas();
     await owner.nbi.setOptions({ confirmedStatusId: "status_confirmed" });
     await owner.nbi.setMode({ mode: "preview" });
-    await owner.nbi.saveMappings({ rows: [{ spaceId: space["Restaurant"], sectionId: "section_main", keepClear: true, setupMinutes: 30, packdownMinutes: 30 }] });
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: "section_main", keepClear: true, setupMinutes: 30, packdownMinutes: 30 }] });
     // Fix only the system without re-pasting the key.
     const moved = await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, env: "production" });
     expect(moved).toMatchObject({ env: "production", keySaved: true, mode: "off", status: "untested", confirmedStatusId: null, statuses: [] });
@@ -349,7 +352,7 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     expect(stale["Function Room"]).toMatchObject({ stale: true });
 
     // Saving another space leaves the unchecked choices alone.
-    await owner.nbi.saveMappings({ rows: [{ spaceId: space["Courtyard Garden"], sectionId: "section_courtyard" }] });
+    await saveAreas({ rows: [{ spaceId: space["Courtyard Garden"], sectionId: "section_courtyard" }] });
     areas = await owner.nbi.listAreas();
     expect(Object.fromEntries(areas.mappings.map(m => [m.spaceName, m.stale]))).toEqual({ "Courtyard Garden": false, "Function Room": true, "Restaurant": true });
     expect(areas.mappings.find(m => m.spaceName === "Courtyard Garden")!.chosenFor).toEqual({ env: "production", venueId: DEMO_VENUE_ID });
@@ -362,14 +365,43 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
 
     // Saving a space again makes it this venue's. A name chosen earlier for
     // this venue is kept even though the area list was cleared.
-    await owner.nbi.saveMappings({ rows: [
+    await saveAreas({ rows: [
       { spaceId: space["Restaurant"], sectionId: "section_main", keepClear: true },
       { spaceId: space["Courtyard Garden"], sectionId: "section_courtyard" },
     ] });
     areas = await owner.nbi.listAreas();
     expect(areas.mappings.every(m => !m.stale)).toBe(true);
     expect(areas.mappings.find(m => m.spaceName === "Restaurant")).toMatchObject({ sectionName: "Main Dining" });
-    await owner.nbi.saveMappings({ rows: [{ spaceId: space["Restaurant"], sectionId: null }, { spaceId: space["Courtyard Garden"], sectionId: null }] });
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: null }, { spaceId: space["Courtyard Garden"], sectionId: null }] });
+  });
+
+  it("areas loaded before a venue or system change aren't saved for the new one", async () => {
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" });
+    await owner.nbi.refreshAreas();
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: "section_main", keepClear: true, setupMinutes: 30, packdownMinutes: 30 }] });
+    // What the Areas card loaded while the owner edits.
+    const loaded = await owner.nbi.listAreas();
+    expect(loaded.connectionKey).toBe("uat:1001");
+    // The owner changes the system above and confirms, then presses "Save
+    // areas" with the rows (and the key) the card had.
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, env: "production" });
+    const stale = { expectedConnectionKey: loaded.connectionKey, rows: [
+      { spaceId: space["Restaurant"], sectionId: "section_main", keepClear: true, setupMinutes: 45, packdownMinutes: 30 },
+      { spaceId: space["Courtyard Garden"], sectionId: "section_courtyard" },
+    ] };
+    await expect(owner.nbi.saveMappings(stale)).rejects.toMatchObject({ code: "CONFLICT", message: AREAS_VENUE_CHANGED });
+    // Nothing was stamped for the live system: the choice still waits to be checked.
+    const after = await owner.nbi.listAreas();
+    expect(after.connectionKey).toBe("production:1001");
+    expect(after.mappings.find(m => m.spaceName === "Restaurant")).toMatchObject({ setupMinutes: 30, stale: true, chosenFor: { env: "uat", venueId: DEMO_VENUE_ID } });
+    expect(after.mappings.find(m => m.spaceName === "Courtyard Garden")).toBeUndefined();
+    // A card that never loaded a venue can't save either.
+    await expect(owner.nbi.saveMappings({ ...stale, expectedConnectionKey: null })).rejects.toMatchObject({ code: "CONFLICT" });
+    // Loaded again for the live system, the owner's check is saved.
+    await owner.nbi.saveMappings({ expectedConnectionKey: after.connectionKey, rows: [{ spaceId: space["Restaurant"], sectionId: "section_main" }] });
+    expect((await owner.nbi.listAreas()).mappings.find(m => m.spaceName === "Restaurant")).toMatchObject({ stale: false, chosenFor: { env: "production", venueId: DEMO_VENUE_ID } });
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, env: "uat" });
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: null }] });
   });
 
   it("removing the key turns the connection off and forgets the key", async () => {

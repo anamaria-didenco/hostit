@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AlertTriangle, RefreshCw } from "lucide-react";
 import { trpc } from "@/lib/trpc";
+import { areasLoadAction, canRestoreDraft } from "@/lib/nbiAreaDraft";
 
 /**
  * Settings → Integrations → Now Book It (new connection) → Areas.
@@ -36,8 +37,9 @@ type Row = {
 };
 
 /** Unsaved changes kept when the owner moves to another part of Settings and
- *  back (this card unmounts). Restored only if nothing changed meanwhile. */
-let keptDraft: { baseline: string; rows: Row[] } | null = null;
+ *  back (this card unmounts). Restored only if nothing changed meanwhile,
+ *  including the Now Book It venue and system (key) they were made for. */
+let keptDraft: { baseline: string; rows: Row[]; key: string | null } | null = null;
 
 const fmtWhen = (d: Date | string | null | undefined) =>
   d ? new Date(d).toLocaleString("en-NZ", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : null;
@@ -53,6 +55,12 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
   const [rows, setRows] = useState<Row[]>([]);
   const [baseline, setBaseline] = useState("");
   const [restored, setRestored] = useState(false);
+  // Unsaved edits made for the venue connected before were dropped.
+  const [cleared, setCleared] = useState(false);
+  // The venue and system the rows were loaded for (listAreas' connectionKey),
+  // sent with Save. Set only when the rows are (re)loaded, so it always goes
+  // with the rows on screen.
+  const loadedKey = useRef<string | null | undefined>(undefined);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   const resultRef = useRef<HTMLParagraphElement>(null);
   const scanning = useRef(false);
@@ -84,17 +92,24 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
   const serial = (r: Row[]) => JSON.stringify(r);
   const dirty = rows.length > 0 && serial(rows) !== baseline;
   useEffect(() => {
-    if (!data || dirty) return;
+    if (!data) return;
+    // Unsaved edits stay through a reload for the same venue, but not
+    // through a change of venue or system.
+    const action = areasLoadAction({ dirty, loadedKey: loadedKey.current, incomingKey: data.connectionKey });
+    if (action === "keep_edits") return;
     const base = serial(fromData);
     const kept = keptDraft;
     keptDraft = null;
-    if (kept && kept.baseline === base && serial(kept.rows) !== base) {
+    if (action === "load" && kept && canRestoreDraft({ baseline: kept.baseline, key: kept.key, rows: serial(kept.rows) }, base, data.connectionKey)) {
       setRows(kept.rows);
       setRestored(true);
     } else {
       setRows(fromData);
+      if (action === "clear_edits") setRestored(false);
     }
+    setCleared(action === "clear_edits");
     setBaseline(base);
+    loadedKey.current = data.connectionKey;
     // Only when the server's view changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fromData]);
@@ -105,7 +120,7 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
   latest.current = { rows, baseline, dirty };
   useEffect(() => () => {
     const l = latest.current;
-    keptDraft = l.dirty ? { baseline: l.baseline, rows: l.rows } : null;
+    keptDraft = l.dirty ? { baseline: l.baseline, rows: l.rows, key: loadedKey.current ?? null } : null;
   }, []);
   useEffect(() => {
     if (!dirty) return;
@@ -137,9 +152,15 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
       toast.success(r.saved === 1 ? "Saved: 1 space goes to Now Book It" : `Saved: ${r.saved} spaces go to Now Book It`);
       setBaseline(serial(rowsSent.current ?? rows));
       setRestored(false);
+      setCleared(false);
       utils.nbi.listAreas.invalidate();
     },
-    onError: (e) => toast.error(e.message || "Couldn't save the areas. Try again."),
+    onError: (e) => {
+      toast.error(e.message || "Couldn't save the areas. Try again.");
+      // The venue or system changed (perhaps in another tab): reloading
+      // clears these edits and shows the choices to check.
+      if (e.data?.code === "CONFLICT") utils.nbi.listAreas.invalidate();
+    },
   });
   useEffect(() => { if (result) resultRef.current?.focus(); }, [result]);
   // A new venue or system clears the lists: an earlier "Found 4 areas" no
@@ -147,8 +168,10 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
   const fetchedKey = data ? String(data.catalogFetchedAt ?? "") : null;
   useEffect(() => { if (fetchedKey === "") setResult(null); }, [fetchedKey]);
 
-  const update = (spaceId: number, patch: Partial<Row>) =>
+  const update = (spaceId: number, patch: Partial<Row>) => {
+    setCleared(false);
     setRows(rs => rs.map(r => (r.spaceId === spaceId ? { ...r, stale: false, ...patch } : r)));
+  };
 
   const chooseArea = (r: Row, choice: string) => {
     const patch: Partial<Row> = { choice };
@@ -186,6 +209,8 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
     }
     rowsSent.current = rows;
     save.mutate({
+      // The venue and system these rows were chosen for.
+      expectedConnectionKey: loadedKey.current ?? null,
       // Choices made for another venue or system that the owner hasn't
       // checked are left as they are.
       rows: rows.filter(r => !r.stale).map(r => {
@@ -261,6 +286,11 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
             {staleCount === 1 ? "1 space has an area" : `${staleCount} spaces have areas`} chosen for a different Now Book It venue
             or system. {staleCount === 1 ? "It isn't" : "They aren't"} sent until you check {staleCount === 1 ? "it" : "them"} below.
           </span>
+        </p>
+      )}
+      {cleared && !dirty && (
+        <p role="status" className="font-dm text-[13px] text-amber-950 bg-amber-50 border border-amber-300 rounded px-3 py-2">
+          Your unsaved area changes were for the venue or system connected before, so they were cleared.
         </p>
       )}
       {restored && dirty && (

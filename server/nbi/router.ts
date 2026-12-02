@@ -24,7 +24,7 @@ import { TRPCError } from "@trpc/server";
 import { and, eq, inArray } from "drizzle-orm";
 import { protectedProcedure, router, isAccountManager } from "../_core/trpc";
 import { getDb, getEventSpaces, getVenueSettings } from "../db";
-import { eventSpaces, nbiAreaMappings, type NbiConnection } from "../../drizzle/schema";
+import { eventSpaces, nbiAreaMappings, nbiConnections, type NbiConnection } from "../../drizzle/schema";
 import { currentKeyId, open, SecretBoxConfigError } from "./secretBox";
 import { NBI_VENUE_ID_RE, probeWebhooks } from "./platformClient";
 import {
@@ -37,6 +37,7 @@ import {
 
 export const NBI_OWNER_ONLY = "Only the venue owner can set up the Now Book It connection.";
 export const LIVE_NOT_YET = "Sending for real comes in the next update.";
+export const AREAS_VENUE_CHANGED = "The Now Book It venue or system changed, so these areas weren't saved. Check them again.";
 
 const ownerProcedure = protectedProcedure.use(({ ctx, next }) => {
   if (!isAccountManager(ctx)) throw new TRPCError({ code: "FORBIDDEN", message: NBI_OWNER_ONLY });
@@ -269,6 +270,10 @@ export const nbiRouter = router({
     const active = new Set(spaces.map(s => s.id));
     const currentKey = nbiConnectionKey(row);
     return {
+      /** The venue and system these choices are listed for. Sent back with
+       *  saveMappings, so choices made for one venue are never saved for
+       *  another that was connected meanwhile. */
+      connectionKey: currentKey,
       spaces: spaces
         .map(s => ({ id: s.id, name: s.name, maxCapacity: s.maxCapacity ?? null }))
         .sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" })),
@@ -294,6 +299,8 @@ export const nbiRouter = router({
 
   saveMappings: ownerProcedure
     .input(z.object({
+      /** listAreas' connectionKey when these rows were loaded. */
+      expectedConnectionKey: z.string().max(250).nullable(),
       rows: z.array(z.object({
         spaceId: z.number().int().positive(),
         /** null: this space isn't sent to Now Book It. */
@@ -324,6 +331,12 @@ export const nbiRouter = router({
       if (!connectionKey) {
         throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Save your Now Book It venue ID and API key first." });
       }
+      // The rows were chosen for the venue and system the card loaded; after
+      // a change (here or in another tab) they would be stamped for the new
+      // one without the check the owner was promised.
+      if (input.expectedConnectionKey !== connectionKey) {
+        throw new TRPCError({ code: "CONFLICT", message: AREAS_VENUE_CHANGED });
+      }
       const catalog = readCatalog(conn?.catalog);
       // Keep the names saved before when the area isn't in the latest list
       // (same venue and system only), so a choice never loses its name.
@@ -350,6 +363,10 @@ export const nbiRouter = router({
         includeDiaryOnlyTables: r.includeDiaryOnlyTables,
       }));
       await db.transaction(async (tx) => {
+        // A venue change saved since the check above waits for this, or wins.
+        const [locked] = await tx.select({ env: nbiConnections.env, venueId: nbiConnections.venueId }).from(nbiConnections)
+          .where(eq(nbiConnections.ownerId, ownerId)).for("update");
+        if (nbiConnectionKey(locked) !== connectionKey) throw new TRPCError({ code: "CONFLICT", message: AREAS_VENUE_CHANGED });
         await tx.delete(nbiAreaMappings).where(and(eq(nbiAreaMappings.ownerId, ownerId), inArray(nbiAreaMappings.spaceId, ids)));
         if (toInsert.length) await tx.insert(nbiAreaMappings).values(toInsert);
       });
