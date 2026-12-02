@@ -1,0 +1,557 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import { and, eq, sql } from "drizzle-orm";
+import { getDb } from "../db";
+import {
+  bookings, eventSpaces, nbiAreaMappings, nbiConnections, nbiLinks, nbiQueue, nbiSyncLog, venueNotifications, venueSettings,
+} from "../../drizzle/schema";
+import { zonedWallTimeToDate } from "@shared/eventDate";
+import { NBI_IMPORT_EVENT_TYPE } from "@shared/conversion";
+import { __setNbiLimiterForTests, __setNbiTransportForTests, saveConnection, sealApiKey } from "./connection";
+import { catalogStatuses, catalogTags } from "./catalog";
+import { createFakeNbi, demoStatuses, demoTags, demoVenue, DEMO_KEY, DEMO_VENUE_ID, type FakeNbi } from "./testing/fakeNbi";
+import { reconcileBooking } from "./reconcile";
+import { claimDue, finishClaim } from "./queue";
+import { nbiDailySweep, processNbiQueue } from "./jobs";
+import { nbiDedupeKey, raiseNbiAlert, NBI_ALERT_KINDS } from "./alerts";
+import { REF_TOKEN_RE } from "./plan";
+
+/**
+ * The reconcile engine against a real database and the in-process fake Now
+ * Book It. Invented data only; skipped without DATABASE_URL.
+ */
+const HAS_DB = !!process.env.DATABASE_URL;
+const d = HAS_DB ? describe : describe.skip;
+const OWNER = 981000 + Math.floor(Math.random() * 9999);
+const TZ = "Pacific/Auckland";
+const KEY = "uat:1001";
+
+/** A venue-local date `ahead` days from today that falls on `weekday` (5 = Friday) or later. */
+function nzDay(ahead: number, weekday = 5): string {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  const dt = new Date(`${today}T00:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + ahead);
+  while (dt.getUTCDay() !== weekday) dt.setUTCDate(dt.getUTCDate() + 1);
+  return dt.toISOString().slice(0, 10);
+}
+const at = (day: string, hhmm: string) => {
+  const [y, m, dd] = day.split("-").map(Number);
+  const [h, mi] = hhmm.split(":").map(Number);
+  return zonedWallTimeToDate(y, m, dd, h, mi, TZ);
+};
+
+d("Now Book It: reconcile against the fake (DB)", () => {
+  let fake: FakeNbi;
+  const space: Record<string, number> = {};
+  const DAY = nzDay(10); // a Friday 10+ days ahead
+  const DAY2 = nzDay(17); // the Friday after
+
+  const db = async () => (await getDb())!;
+  const linksOf = async (bookingId: number) => (await db()).select().from(nbiLinks).where(and(eq(nbiLinks.ownerId, OWNER), eq(nbiLinks.bookingId, bookingId))).orderBy(nbiLinks.id);
+  const alerts = async (kind?: string) => (await (await db()).select().from(venueNotifications).where(eq(venueNotifications.ownerId, OWNER))).filter(a => !kind || a.kind === kind);
+  const posts = () => fake.requests.filter(r => r.method === "POST" && r.path.endsWith("/reservation"));
+  const live = () => fake.reservations().filter(r => r.status !== "X");
+
+  async function connect(mode: "preview" | "live", over: Partial<typeof nbiConnections.$inferInsert> = {}) {
+    await saveConnection(OWNER, {
+      mode, env: "uat", venueId: DEMO_VENUE_ID, apiKeyEnc: sealApiKey(OWNER, DEMO_KEY), apiKeyLast4: DEMO_KEY.slice(-4), apiKeySetAt: new Date(),
+      status: "ok", statusMessage: "ok", confirmedStatusId: "status_confirmed", functionTagId: "tag_function",
+      catalog: { sections: [], services: [], statuses: catalogStatuses(demoStatuses()), tags: catalogTags(demoTags()) },
+      horizonDays: null, horizonCheckedAt: null, ...over,
+    });
+  }
+  async function mapArea(spaceName: string, sectionId: string, sectionName: string, over: Partial<typeof nbiAreaMappings.$inferInsert> = {}) {
+    await (await db()).insert(nbiAreaMappings).values({
+      ownerId: OWNER, spaceId: space[spaceName], spaceName, connectionKey: KEY, sectionId, sectionName, includeDiaryOnlyTables: true, ...over,
+    });
+  }
+  async function event(over: Partial<typeof bookings.$inferInsert> = {}): Promise<number> {
+    const [b] = await (await db()).insert(bookings).values({
+      ownerId: OWNER, firstName: "Mere", lastName: "Testkai", email: "mere@example.test", eventType: "Corporate dinner",
+      eventDate: at(DAY, "18:00"), eventEndDate: at(DAY, "21:00"), guestCount: 12, spaceName: "Courtyard", status: "confirmed", ...over,
+    }).returning({ id: bookings.id });
+    return b.id;
+  }
+  const setEvent = async (id: number, set: Partial<typeof bookings.$inferInsert>) => (await db()).update(bookings).set(set).where(eq(bookings.id, id));
+
+  beforeAll(async () => {
+    vi.stubEnv("NBI_PLATFORM_BASE_URL", "http://127.0.0.1:5491");
+    __setNbiLimiterForTests(null);
+    const x = await db();
+    await x.insert(venueSettings).values({
+      id: sql`(select coalesce(max(id), 0) + 1 from venue_settings)` as any,
+      ownerId: OWNER, name: "NBI Sync Test Venue", slug: `nbi-sync-${OWNER}`, timezone: TZ,
+    });
+    for (const [name, cap] of [["Courtyard", 16], ["Restaurant", 26], ["Function Room", 24], ["Garden", 20]] as const) {
+      const [row] = await x.insert(eventSpaces).values({ ownerId: OWNER, name, maxCapacity: cap }).returning();
+      space[name] = row.id;
+    }
+  });
+
+  beforeEach(async () => {
+    fake = createFakeNbi();
+    __setNbiTransportForTests(fake.fetch);
+    const x = await db();
+    for (const t of [nbiLinks, nbiQueue, nbiSyncLog, venueNotifications, nbiAreaMappings, nbiConnections, bookings] as const) {
+      await x.delete(t).where(eq((t as any).ownerId, OWNER));
+    }
+    await x.update(eventSpaces).set({ name: "Courtyard" }).where(eq(eventSpaces.id, space["Courtyard"]));
+    await connect("live");
+    await mapArea("Courtyard", "section_courtyard", "Courtyard");
+    await mapArea("Restaurant", "section_main", "Main Dining");
+  });
+
+  afterAll(async () => {
+    __setNbiTransportForTests(null);
+    __setNbiLimiterForTests(undefined);
+    vi.unstubAllEnvs();
+    const x = await db();
+    for (const t of [nbiLinks, nbiQueue, nbiSyncLog, venueNotifications, nbiAreaMappings, nbiConnections, bookings, eventSpaces, venueSettings] as const) {
+      await x.delete(t).where(eq((t as any).ownerId, OWNER));
+    }
+  });
+
+  it("a confirmed event is added in its area, confirmed, tagged, with its reference in the notes", async () => {
+    const id = await event();
+    const r = await reconcileBooking(OWNER, id);
+    expect(r.outcome).toBe("done");
+    const [link] = await linksOf(id);
+    expect(link).toMatchObject({ state: "live", linkKey: "section:section_courtyard", connectionKey: KEY, pendingRefToken: null });
+    const [res] = fake.reservations();
+    expect(res).toMatchObject({ id: link.nbiReservationId, partySize: 12, bookingDateTime: `${DAY}T18:00:00`, status: "C", statusId: "status_confirmed", tagIds: ["tag_function"], requestedSectionId: "section_courtyard" });
+    expect(res.notes).toContain(`[${link.refToken}]`);
+    expect(link.refToken).toMatch(REF_TOKEN_RE);
+    expect(res.diner).toMatchObject({ firstName: "Mere", lastName: "Testkai", email: "mere@example.test" });
+    // Never lets Now Book It message the client.
+    const create = posts()[0];
+    expect(create.body).toMatchObject({ comms: false, subscribed: false, includeDiaryOnlyTables: true, sectionId: "section_courtyard" });
+    expect(fake.writes().map(w => w.method)).toEqual(["POST", "PATCH"]);
+    expect(r.lines.map(l => l.summary).join("\n")).toMatch(/added 12 guests at 6:00 pm/);
+    // The log has no client details.
+    const log = await (await db()).select().from(nbiSyncLog).where(eq(nbiSyncLog.ownerId, OWNER));
+    expect(JSON.stringify(log)).not.toMatch(/Testkai|example\.test/);
+  });
+
+  it("running again with nothing changed sends nothing", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    const before = fake.requests.length;
+    const r = await reconcileBooking(OWNER, id);
+    expect(r.lines).toEqual([]);
+    expect(fake.requests.length).toBe(before);
+  });
+
+  it("a new time on the same day is a PATCH of the same booking", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    const [before] = await linksOf(id);
+    await setEvent(id, { eventDate: at(DAY, "19:00"), eventEndDate: at(DAY, "22:00") });
+    await reconcileBooking(OWNER, id);
+    const [after] = await linksOf(id);
+    expect(after.nbiReservationId).toBe(before.nbiReservationId);
+    expect(fake.reservations().find(r => r.id === after.nbiReservationId)?.bookingDateTime).toBe(`${DAY}T19:00:00`);
+    const patch = fake.requests.filter(r => r.method === "PATCH").at(-1)!;
+    // Re-allocating changes always say whether diary-only tables may be used.
+    expect(patch.body).toMatchObject({ localBookingDateAndTime: `${DAY}T19:00:00`, includeDiaryOnlyTables: true });
+  });
+
+  it("a new day gives a new Now Book It id; the old one is kept", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    const [before] = await linksOf(id);
+    await setEvent(id, { eventDate: at(DAY2, "18:00"), eventEndDate: at(DAY2, "21:00") });
+    await reconcileBooking(OWNER, id);
+    const [after] = await linksOf(id);
+    expect(after.nbiReservationId).not.toBe(before.nbiReservationId);
+    expect(after.previousReservationIds).toEqual([before.nbiReservationId]);
+    expect(fake.reservations().find(r => r.id === before.nbiReservationId)?.status).toBe("X");
+    expect(live()).toHaveLength(1);
+    expect(live()[0]).toMatchObject({ id: after.nbiReservationId, bookingDateTime: `${DAY2}T18:00:00`, movedFromBookingId: before.nbiReservationId });
+  });
+
+  it("a different area: PATCH, and when Now Book It refuses, the new area is booked before the old is cancelled", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    const [first] = await linksOf(id);
+    // Refuse the PATCH that moves it.
+    fake.failNext({ method: "PATCH", status: 409, body: { detail: "No table can seat 12 at the requested time" } });
+    await setEvent(id, { spaceName: "Restaurant" });
+    await reconcileBooking(OWNER, id);
+    const links = await linksOf(id);
+    expect(links).toHaveLength(1);
+    expect(links[0]).toMatchObject({ state: "live", linkKey: "section:section_main", sectionId: "section_main", toCancelIds: [] });
+    expect(links[0].previousReservationIds).toEqual([first.nbiReservationId]);
+    // Make before break: the create came before the cancel.
+    const writes = fake.writes().map(w => `${w.method} ${w.path.replace(/^.*\/venue\/1001/, "")}`);
+    const createAt = writes.lastIndexOf("POST /reservation");
+    const cancelAt = writes.findIndex(w => w.endsWith("/cancel"));
+    expect(createAt).toBeGreaterThan(-1);
+    expect(cancelAt).toBeGreaterThan(createAt);
+    expect(live()).toHaveLength(1);
+    expect(live()[0]).toMatchObject({ requestedSectionId: "section_main", status: "C" });
+  });
+
+  it("a move to another day that Now Book It refuses: the new day is booked first, then the old one cancelled", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    const [first] = await linksOf(id);
+    fake.failNext({ method: "PATCH", status: 409, body: { detail: "No table can seat 12 at the requested time" } });
+    await setEvent(id, { eventDate: at(DAY2, "18:00"), eventEndDate: at(DAY2, "21:00") });
+    await reconcileBooking(OWNER, id);
+    const [after] = await linksOf(id);
+    expect(after).toMatchObject({ state: "live", toCancelIds: [] });
+    expect(after.previousReservationIds).toEqual([first.nbiReservationId]);
+    expect(live()).toHaveLength(1);
+    expect(live()[0]).toMatchObject({ id: after.nbiReservationId, bookingDateTime: `${DAY2}T18:00:00`, status: "C" });
+    expect(await alerts(NBI_ALERT_KINDS.moveFailed)).toEqual([]);
+  });
+
+  it("a move to a day Now Book It can't take: the old day is cancelled and the owner told", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    // Dinner doesn't run on Mondays at the fake venue.
+    const monday = nzDay(17, 1);
+    await setEvent(id, { eventDate: at(monday, "18:00"), eventEndDate: at(monday, "21:00") });
+    await reconcileBooking(OWNER, id);
+    expect(live()).toEqual([]);
+    const links = await linksOf(id);
+    expect(links.map(l => l.state)).toEqual(["cancelled", "failed"]);
+    const [a] = await alerts(NBI_ALERT_KINDS.moveFailed);
+    expect(a.title).toMatch(/moved to Mon .*, but its Now Book It booking couldn't move/);
+    expect(a.body).toMatch(/VenueFlow cancelled the booking on Fri/);
+    // Not tried again until the event changes.
+    const before = fake.requests.length;
+    await reconcileBooking(OWNER, id);
+    expect(fake.requests.length).toBe(before);
+  });
+
+  it("notes Now Book It won't change yet don't stop the rest of a change", async () => {
+    fake = createFakeNbi();
+    fake.venue()!.notesPatch501 = true;
+    __setNbiTransportForTests(fake.fetch);
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    await setEvent(id, { guestCount: 14, eventType: "Christmas party" });
+    const r = await reconcileBooking(OWNER, id);
+    expect(live()[0].partySize).toBe(14);
+    expect(r.lines.map(l => l.summary).join(" ")).toMatch(/doesn't take changes to notes or tags yet/);
+    // Recorded as done: not tried again and again.
+    const before = fake.requests.length;
+    await reconcileBooking(OWNER, id);
+    expect(fake.requests.length).toBe(before);
+  });
+
+  it("\"Send now\" tries again what Now Book It refused", async () => {
+    const id = await event();
+    fake.failNext({ method: "POST", pathIncludes: "/reservation", status: 409, body: { detail: "No table can seat 12 at the requested time" } });
+    await reconcileBooking(OWNER, id);
+    expect((await linksOf(id))[0].state).toBe("failed");
+    await reconcileBooking(OWNER, id);
+    expect(live()).toEqual([]);
+    await reconcileBooking(OWNER, id, { retryRefused: true });
+    expect(live()).toHaveLength(1);
+  });
+
+  it("an area change Now Book It accepts is a PATCH on the same booking", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    const [first] = await linksOf(id);
+    await setEvent(id, { spaceName: "Restaurant" });
+    await reconcileBooking(OWNER, id);
+    const [after] = await linksOf(id);
+    expect(after).toMatchObject({ nbiReservationId: first.nbiReservationId, linkKey: "section:section_main" });
+    expect(fake.writes().filter(w => w.path.endsWith("/cancel"))).toEqual([]);
+  });
+
+  it("more guests is a PATCH of partySize", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    await setEvent(id, { guestCount: 14 });
+    await reconcileBooking(OWNER, id);
+    expect(fake.requests.filter(r => r.method === "PATCH").at(-1)!.body).toMatchObject({ partySize: 14, includeDiaryOnlyTables: true });
+    expect(live()[0].partySize).toBe(14);
+  });
+
+  it("an event in two spaces gets one booking per area, guests split", async () => {
+    const id = await event({ spaceName: "Courtyard, Restaurant", guestCount: 21 });
+    await reconcileBooking(OWNER, id);
+    const parts = live().map(r => [r.requestedSectionId, r.partySize]).sort();
+    expect(parts).toEqual([["section_courtyard", 8], ["section_main", 13]]);
+  });
+
+  it("cancelling the event cancels the booking", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    await setEvent(id, { status: "cancelled" });
+    await reconcileBooking(OWNER, id);
+    expect((await linksOf(id))[0].state).toBe("cancelled");
+    expect(live()).toEqual([]);
+  });
+
+  it("deleting the event cancels the booking", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    await (await db()).delete(bookings).where(eq(bookings.id, id));
+    const r = await reconcileBooking(OWNER, id);
+    expect(r.plan?.kind).toBe("cancel");
+    expect((await linksOf(id))[0].state).toBe("cancelled");
+    expect(live()).toEqual([]);
+  });
+
+  it("a booking cancelled in Now Book It isn't added again until the owner says so, and raises an alert", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    const [link] = await linksOf(id);
+    // Someone cancels it in Now Book It's diary.
+    await fake.fetch(`http://127.0.0.1:5491/api/reservations/venue/1001/reservation/${link.nbiReservationId}/cancel`, { method: "POST", headers: { authorization: `Bearer ${DEMO_KEY}` } });
+    await nbiDailySweep({ ownerId: OWNER });
+    expect((await linksOf(id))[0].state).toBe("nbi_cancelled");
+    expect(await alerts(NBI_ALERT_KINDS.changed)).toHaveLength(1);
+    // The event changes: still not added again.
+    await setEvent(id, { guestCount: 13 });
+    const postsBefore = posts().length;
+    await reconcileBooking(OWNER, id);
+    expect(posts().length).toBe(postsBefore);
+    expect(live()).toEqual([]);
+    // "Send again": the owner releases it.
+    await (await db()).update(nbiLinks).set({ state: "cancelled" }).where(eq(nbiLinks.id, link.id));
+    await reconcileBooking(OWNER, id);
+    expect(live()).toHaveLength(1);
+    expect(live()[0].partySize).toBe(13);
+  });
+
+  it("a create whose answer was lost is found and adopted, never sent twice", async () => {
+    const id = await event();
+    fake.failNext({ method: "POST", pathIncludes: "/reservation", dropAfterHandling: true });
+    const first = await reconcileBooking(OWNER, id);
+    expect(first.outcome).toBe("retry");
+    const [pending] = await linksOf(id);
+    expect(pending).toMatchObject({ state: "pending", nbiReservationId: null });
+    expect(pending.pendingRefToken).toMatch(REF_TOKEN_RE);
+    expect(fake.reservations()).toHaveLength(1); // it was made
+    const second = await reconcileBooking(OWNER, id);
+    expect(second.outcome).toBe("done");
+    const [adopted] = await linksOf(id);
+    expect(adopted).toMatchObject({ state: "live", nbiReservationId: fake.reservations()[0].id, pendingRefToken: null });
+    expect(posts()).toHaveLength(1);
+    expect(fake.reservations()).toHaveLength(1);
+    expect(fake.reservations()[0].status).toBe("C");
+    // And again: still one.
+    await reconcileBooking(OWNER, id);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("a create that never reached Now Book It is sent again after one look", async () => {
+    const id = await event();
+    fake.failNext({ method: "POST", pathIncludes: "/reservation", status: 503, body: { code: "AppError", message: "down", requestId: "req-1" } });
+    expect((await reconcileBooking(OWNER, id)).outcome).toBe("retry");
+    expect(fake.reservations()).toHaveLength(0);
+    await reconcileBooking(OWNER, id);
+    expect(live()).toHaveLength(1);
+    expect(fake.requests.filter(r => r.method === "GET" && /\/venue\/1001$/.test(r.path))).toHaveLength(1); // the one look
+  });
+
+  it("two workers at once create one booking", async () => {
+    const id = await event();
+    const rs = await Promise.all([reconcileBooking(OWNER, id), reconcileBooking(OWNER, id), reconcileBooking(OWNER, id)]);
+    expect(rs.map(r => r.outcome).sort()).toContain("done");
+    expect(posts()).toHaveLength(1);
+    expect((await linksOf(id)).filter(l => l.state === "live")).toHaveLength(1);
+  });
+
+  it("Preview only reads, never writes, and logs what it would do", async () => {
+    await connect("preview");
+    const id = await event();
+    const r = await reconcileBooking(OWNER, id);
+    expect(r.preview).toBe(true);
+    expect(fake.writes()).toEqual([]);
+    expect(await linksOf(id)).toEqual([]);
+    const log = await (await db()).select().from(nbiSyncLog).where(eq(nbiSyncLog.ownerId, OWNER));
+    expect(log.every(l => l.preview)).toBe(true);
+    expect(log.map(l => l.summary).join("\n")).toMatch(/would add 12 guests at 6:00 pm, confirmed/);
+    // The same preview again isn't logged twice.
+    await reconcileBooking(OWNER, id);
+    expect((await (await db()).select().from(nbiSyncLog).where(eq(nbiSyncLog.ownerId, OWNER))).length).toBe(log.length);
+    expect(await alerts()).toEqual([]);
+  });
+
+  it("NBI_WRITES_DISABLED=true stops every write even when sending for real", async () => {
+    vi.stubEnv("NBI_WRITES_DISABLED", "true");
+    try {
+      const id = await event();
+      const r = await reconcileBooking(OWNER, id);
+      expect(r.preview).toBe(true);
+      expect(fake.writes()).toEqual([]);
+      expect(r.lines.map(l => l.summary).join(" ")).toMatch(/paused on this VenueFlow server/);
+    } finally {
+      vi.stubEnv("NBI_WRITES_DISABLED", "");
+    }
+  });
+
+  it("a refused key pauses sending with one alert", async () => {
+    const id = await event();
+    fake.failNext({ method: "GET", status: 403, body: { code: "ForbiddenError", message: "This API key can't be used for this venue", requestId: "req-403" }, times: 5 });
+    const r = await reconcileBooking(OWNER, id);
+    expect(r.outcome).toBe("paused");
+    const [conn] = await (await db()).select().from(nbiConnections).where(eq(nbiConnections.ownerId, OWNER));
+    expect(conn.status).toBe("auth_failed");
+    expect(await alerts(NBI_ALERT_KINDS.auth)).toHaveLength(1);
+    // Nothing more is tried, and no second alert.
+    const before = fake.requests.length;
+    expect((await reconcileBooking(OWNER, id)).outcome).toBe("paused");
+    expect(fake.requests.length).toBe(before);
+    expect(await alerts(NBI_ALERT_KINDS.auth)).toHaveLength(1);
+    expect(fake.writes()).toEqual([]);
+  });
+
+  it("an event the older widget sent is left alone", async () => {
+    const id = await event({ nbiBookingId: "88112" });
+    const r = await reconcileBooking(OWNER, id);
+    expect(r.plan?.reason).toBe("legacy");
+    expect(fake.requests).toEqual([]);
+    await setEvent(id, { guestCount: 30, status: "cancelled" });
+    await reconcileBooking(OWNER, id);
+    expect(fake.requests).toEqual([]);
+  });
+
+  it("a booking imported from Now Book It is never sent back", async () => {
+    const id = await event({ eventType: NBI_IMPORT_EVENT_TYPE, leadId: null, email: "nbi-777@unknown.local" });
+    const r = await reconcileBooking(OWNER, id);
+    expect(r.plan?.reason).toBe("imported");
+    expect(fake.requests).toEqual([]);
+  });
+
+  it("renaming a space never cancels: what was sent stays, with a to-do", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    // Settings → Spaces rename doesn't change events' text.
+    await (await db()).update(eventSpaces).set({ name: "Courtyard Garden" }).where(eq(eventSpaces.id, space["Courtyard"]));
+    await setEvent(id, { guestCount: 13 });
+    await reconcileBooking(OWNER, id);
+    expect((await linksOf(id))[0].state).toBe("live");
+    expect(fake.writes().filter(w => w.path.endsWith("/cancel"))).toEqual([]);
+    expect(live()).toHaveLength(1);
+    expect(await alerts(NBI_ALERT_KINDS.needsMapping)).toHaveLength(1);
+  });
+
+  it("an area no longer used is cancelled only when every space was worked out", async () => {
+    const id = await event({ spaceName: "Courtyard, Restaurant", guestCount: 20 });
+    await reconcileBooking(OWNER, id);
+    expect(live()).toHaveLength(2);
+    await setEvent(id, { spaceName: "Courtyard" });
+    await reconcileBooking(OWNER, id);
+    expect(live().map(r => r.requestedSectionId)).toEqual(["section_courtyard"]);
+  });
+
+  it("Now Book It refusing an event (no table) raises one alert and isn't retried until the event changes", async () => {
+    const id = await event({ guestCount: 40, spaceName: "Courtyard" }); // over the venue's largest party
+    const r = await reconcileBooking(OWNER, id);
+    expect(r.outcome).toBe("done");
+    const [failed] = await linksOf(id);
+    expect(failed.state).toBe("failed");
+    expect(await alerts(NBI_ALERT_KINDS.conflict)).toHaveLength(1);
+    const before = fake.requests.length;
+    await reconcileBooking(OWNER, id);
+    expect(fake.requests.length).toBe(before);
+    expect(await alerts(NBI_ALERT_KINDS.conflict)).toHaveLength(1);
+    // Fewer guests: tried again, and it fits.
+    await setEvent(id, { guestCount: 12 });
+    await reconcileBooking(OWNER, id);
+    expect(live()).toHaveLength(1);
+  });
+
+  it("an event further ahead than Now Book It takes bookings waits, and says from when", async () => {
+    const far = nzDay(120);
+    const id = await event({ eventDate: at(far, "18:00"), eventEndDate: at(far, "21:00") });
+    const r = await reconcileBooking(OWNER, id);
+    expect(r.outcome).toBe("done");
+    expect(posts()).toEqual([]);
+    const [link] = await linksOf(id);
+    expect(link.state).toBe("pending");
+    // The fake venue takes bookings 90 days ahead.
+    const d90 = new Date(`${far}T00:00:00Z`); d90.setUTCDate(d90.getUTCDate() - 90);
+    expect(link.sendFrom).toBe(d90.toISOString().slice(0, 10));
+    expect(r.lines.map(l => l.summary).join(" ")).toMatch(/VenueFlow will send it from/);
+    const [conn] = await (await db()).select().from(nbiConnections).where(eq(nbiConnections.ownerId, OWNER));
+    expect(conn.horizonDays).toBe(90);
+    expect(await alerts(NBI_ALERT_KINDS.conflict)).toEqual([]);
+  });
+
+  it("keep clear: an area guests can still book online raises an alert with what to do", async () => {
+    await (await db()).update(nbiAreaMappings).set({ keepClear: true, setupMinutes: 30, packdownMinutes: 30 }).where(eq(nbiAreaMappings.ownerId, OWNER));
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    const [link] = await linksOf(id);
+    expect(link.areaOpen).toBe(true);
+    const [a] = await alerts(NBI_ALERT_KINDS.areaOpen);
+    expect(a.title).toBe(`Courtyard can still be booked online 5:30–9:30 pm on ${new Date(`${DAY}T00:00:00Z`).toLocaleDateString("en-NZ", { weekday: "short", timeZone: "UTC" })} ${Number(DAY.slice(8))} ${new Date(`${DAY}T00:00:00Z`).toLocaleDateString("en-NZ", { month: "short", timeZone: "UTC" })} (Mere's function). Block it out in Now Book It.`);
+    expect(a.body).toMatch(/What to do: in Now Book It, block out Courtyard/);
+    expect(a.dedupeKey!.length).toBeLessThanOrEqual(160);
+    // The availability check asked for a party of 2 with the normal table rules.
+    const check = fake.requests.filter(r => r.path.endsWith("/availability") && r.query.partySize === "2").at(-1)!;
+    expect(check.query).toMatchObject({ sectionId: "section_courtyard" });
+    expect(check.query.includeDiaryOnlyTables).toBeUndefined();
+  });
+
+  it("keep clear: an area nobody can book online during the event is marked clear, no alert", async () => {
+    // A courtyard with one big table, and long dinner bookings.
+    const v = demoVenue(new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(new Date()));
+    v.sections = v.sections.map(s => s.id === "section_courtyard" ? { ...s, tables: [{ id: "table_cx", capacity: 16 }] } : s);
+    v.services = v.services.map(s => s.id === "service_dinner" ? { ...s, durationMinutes: 300 } : s);
+    fake = createFakeNbi({ venues: [v] });
+    __setNbiTransportForTests(fake.fetch);
+    await (await db()).update(nbiAreaMappings).set({ keepClear: true }).where(eq(nbiAreaMappings.ownerId, OWNER));
+    const id = await event({ eventEndDate: at(DAY, "20:00") });
+    await reconcileBooking(OWNER, id);
+    const [link] = await linksOf(id);
+    expect(link.areaOpen).toBe(false);
+    expect(await alerts(NBI_ALERT_KINDS.areaOpen)).toEqual([]);
+  });
+
+  it("the queue: a change made while an event is being worked on isn't lost", async () => {
+    await connect("preview");
+    const id = await event();
+    const [claimed] = await claimDue(10, new Date(), OWNER);
+    expect(claimed.bookingId).toBe(id);
+    await setEvent(id, { guestCount: 13 }); // arrives mid-run
+    expect(await finishClaim(claimed)).toBe(false);
+    const rows = await (await db()).select().from(nbiQueue).where(eq(nbiQueue.ownerId, OWNER));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].version).toBe(claimed.version + 1);
+    expect(rows[0].nextAttemptAt.getTime()).toBeLessThanOrEqual(Date.now() + 1000);
+    // Worked again, then gone.
+    const out = await processNbiQueue({ ownerId: OWNER });
+    expect(out.done).toBe(1);
+    expect(await (await db()).select().from(nbiQueue).where(eq(nbiQueue.ownerId, OWNER))).toEqual([]);
+  });
+
+  it("the trigger queues every change while the connection isn't Off, and nothing when it is", async () => {
+    const x = await db();
+    const queued = async () => (await x.select().from(nbiQueue).where(eq(nbiQueue.ownerId, OWNER))).map(q => q.bookingId);
+    const id = await event();
+    expect(await queued()).toEqual([id]);
+    await x.delete(nbiQueue).where(eq(nbiQueue.ownerId, OWNER));
+    // A column that doesn't matter: not queued.
+    await setEvent(id, { notes: "Bring the cake stand" });
+    expect(await queued()).toEqual([]);
+    await setEvent(id, { eventDate: at(DAY, "18:30") });
+    expect(await queued()).toEqual([id]);
+    await x.delete(nbiQueue).where(eq(nbiQueue.ownerId, OWNER));
+    await x.delete(bookings).where(eq(bookings.id, id));
+    expect(await queued()).toEqual([id]);
+    await x.delete(nbiQueue).where(eq(nbiQueue.ownerId, OWNER));
+    await connect("live", { mode: "off" });
+    await event();
+    expect(await queued()).toEqual([]);
+  });
+
+  it("alert keys stay within 160 characters, even for long Now Book It ids", async () => {
+    const longId = `section_${"x".repeat(142)}`;
+    const key = nbiDedupeKey(NBI_ALERT_KINDS.areaOpen, 123456789, longId, "2027-03-12");
+    expect(key.length).toBeLessThanOrEqual(160);
+    const r = await raiseNbiAlert(OWNER, { kind: NBI_ALERT_KINDS.conflict, title: "t", body: "b", dedupe: [1, longId, "x".repeat(400)] });
+    expect(r.created).toBe(true);
+    expect((await alerts(NBI_ALERT_KINDS.conflict))[0].dedupeKey).toBe(r.dedupeKey);
+    // Same parts: the same alert, not a second one.
+    expect((await raiseNbiAlert(OWNER, { kind: NBI_ALERT_KINDS.conflict, title: "t", body: "b", dedupe: [1, longId, "x".repeat(400)] })).created).toBe(false);
+  });
+});

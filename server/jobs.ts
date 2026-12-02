@@ -38,6 +38,12 @@ function schedule(job: Job) {
   setInterval(() => { void runJob(job.name); }, job.everyMs);
 }
 
+/** True once background jobs are running in this process (not in tests or
+ *  with DISABLE_BACKGROUND_JOBS=true). */
+export function backgroundJobsRunning(): boolean {
+  return started && process.env.DISABLE_BACKGROUND_JOBS !== "true";
+}
+
 export function startJobs() {
   if (started) return;
   started = true;

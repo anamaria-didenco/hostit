@@ -1,0 +1,1203 @@
+/**
+ * Make Now Book It match what VenueFlow wants for one event.
+ *
+ * planNbi (plan.ts) says what should be there; nbi_links says what was sent.
+ * This works out the smallest set of calls and makes them, or in Preview
+ * only (and whenever NBI_WRITES_DISABLED=true) only reads from Now Book It
+ * and logs each change as "Would …". The client used in Preview is read-only,
+ * so even a mistake here can't write.
+ *
+ * Safety rules (design.md D3-D6, verify-code.md, verify-docs.md):
+ * - A pending link row is written before a create is sent. If the answer is
+ *   lost, the next run lists that day's bookings and adopts the one whose
+ *   notes carry our "VF#" reference before it ever sends another create.
+ *   The partial unique index on (owner, event, area) stops two workers
+ *   creating the same booking.
+ * - A date change PATCHes the booking; Now Book It answers with a new id,
+ *   which is stored (the old one is kept in previousReservationIds). If Now
+ *   Book It refuses the move, the new day is booked first and the old one
+ *   cancelled after (the old day is no longer the event's), with an alert.
+ * - A change of area is a PATCH; if Now Book It refuses, the new area is
+ *   booked first and the old one cancelled only after that worked.
+ * - Every PATCH that re-runs table allocation sends includeDiaryOnlyTables.
+ * - Cancel only when the plan says so (event cancelled or deleted), or for an
+ *   area the event no longer uses when every space was worked out.
+ * - A booking cancelled in Now Book It's diary is never sent again until the
+ *   owner presses "Send again"; one Now Book It refused isn't retried until
+ *   the event changes or the owner presses "Send now".
+ * - 401/403 from the reservation API pauses the connection with one alert.
+ */
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { getDb, getVenueSettings } from "../db";
+import {
+  bookings, contacts, eventSpaces, leads, nbiAreaMappings, nbiLinks, runsheets,
+  type NbiConnection, type NbiLink,
+} from "../../drizzle/schema";
+import {
+  addDaysYmd, chooseSlot, dayLabel, hashFields, localStamp, makeRefToken, notesWithRef, planNbi, rangeLabel, safeTz, timeLabel,
+  type ChosenSlot, type DesiredReservation, type NbiPlan, type PlanBooking, type PlanMapping, type PlanSpace, type SentFields,
+} from "./plan";
+import { isNbiError, nbiWritesDisabled, WRITES_PAUSED_MESSAGE, type NbiError, type PlatformClient } from "./platformClient";
+import type { Reservation, UpdateReservationRequest } from "./types";
+import { clientFor, describeFailure, getConnectionRow, nbiConnectionKey, readApiKey, saveConnection, UNREADABLE_KEY_MESSAGE } from "./connection";
+import { defaultConfirmedStatusId, readCatalog, venueToday, type CatalogService } from "./catalog";
+import { checkAreaOpen, areaOpenTitle, areaOpenWhatToDo } from "./blockoutCheck";
+import { eventName, NBI_ALERT_KINDS, raiseNbiAlert, settleNbiAlert } from "./alerts";
+import { writeSyncLines, type SyncLine } from "./syncLog";
+
+export const SETTINGS_LINK = "/dashboard?tab=settings&sub=integrations";
+const ACTIVE = ["pending", "live"];
+
+// ─── What was sent ───────────────────────────────────────────────────────────
+
+/** `sent` on a link: the fields VenueFlow sent, plus the slot and service
+ *  Now Book It actually booked. */
+export type StoredSent = SentFields & { slotTime: string; actualServiceId: string };
+
+function sentOf(link: Pick<NbiLink, "sent">): StoredSent | null {
+  const s = link.sent as StoredSent | null;
+  return s && typeof s === "object" && typeof s.date === "string" ? s : null;
+}
+
+function fieldsOf(s: StoredSent): SentFields {
+  return {
+    date: s.date, startTime: s.startTime, partySize: s.partySize, sectionId: s.sectionId, serviceId: s.serviceId ?? null,
+    includeDiaryOnlyTables: !!s.includeDiaryOnlyTables, firstName: s.firstName ?? null, lastName: s.lastName ?? null,
+    email: s.email ?? null, mobileNumber: s.mobileNumber ?? null, notesBody: s.notesBody ?? "", tagIds: s.tagIds ?? [], statusId: s.statusId ?? null,
+  };
+}
+
+function observedOf(r: Reservation) {
+  return {
+    status: r.status ?? null, statusId: r.statusId ?? null, bookingDateTime: r.bookingDateTime, partySize: r.partySize,
+    durationMinutes: r.durationMinutes ?? null, tableIds: Array.isArray(r.tableIds) ? r.tableIds : [], requestedSectionId: r.requestedSectionId ?? null,
+    at: new Date().toISOString(),
+  };
+}
+
+// ─── Context ─────────────────────────────────────────────────────────────────
+
+export type NbiContext = {
+  ownerId: number;
+  row: NbiConnection;
+  /** No writes this run: Preview only, or writes paused on this server. */
+  preview: boolean;
+  writesPaused: boolean;
+  client: PlatformClient;
+  connectionKey: string;
+  tz: string;
+  spaces: PlanSpace[];
+  mappings: PlanMapping[];
+  statusId: string | null;
+  functionTagId: string | null;
+  services: CatalogService[];
+  now: Date;
+};
+
+export type NotReady = { outcome: "off" | "paused"; message: string };
+
+export type ContextOptions = { forcePreview?: boolean; now?: Date };
+
+/** The owner's connection, ready to use, or why it isn't. */
+export async function loadContext(ownerId: number, opts: ContextOptions = {}): Promise<NbiContext | NotReady> {
+  const row = await getConnectionRow(ownerId);
+  if (!row || row.mode === "off") return { outcome: "off", message: "The new Now Book It connection is off." };
+  const connectionKey = nbiConnectionKey(row);
+  if (!connectionKey || !row.apiKeyEnc) return { outcome: "paused", message: "Save your Now Book It venue ID and key first." };
+  if (row.status !== "ok") {
+    return { outcome: "paused", message: "The connection to Now Book It isn't working right now, so nothing is worked out or sent. Check it in Settings → Integrations → Now Book It." };
+  }
+  const { key, unreadable } = await readApiKey(row);
+  if (unreadable || !key) {
+    await saveConnection(ownerId, { status: "key_unreadable", statusMessage: UNREADABLE_KEY_MESSAGE });
+    return { outcome: "paused", message: UNREADABLE_KEY_MESSAGE };
+  }
+  const writesPaused = nbiWritesDisabled();
+  const preview = !!opts.forcePreview || row.mode !== "live" || writesPaused;
+  let client: PlatformClient;
+  try {
+    client = clientFor(row, key, { readOnly: preview });
+  } catch (e) {
+    return { outcome: "paused", message: describeFailure(e, row.venueId).message };
+  }
+  const db = (await getDb())!;
+  const [vs, spaces, mappings] = await Promise.all([
+    getVenueSettings(ownerId),
+    db.select({ id: eventSpaces.id, name: eventSpaces.name, maxCapacity: eventSpaces.maxCapacity }).from(eventSpaces).where(eq(eventSpaces.ownerId, ownerId)),
+    db.select().from(nbiAreaMappings).where(eq(nbiAreaMappings.ownerId, ownerId)),
+  ]);
+  const catalog = readCatalog(row.catalog);
+  const chosen = row.confirmedStatusId ? catalog.statuses.find(s => s.id === row.confirmedStatusId) : null;
+  // A chosen status that has gone, or no longer means confirmed, isn't used.
+  const statusId = chosen && chosen.code === "C" ? chosen.id : defaultConfirmedStatusId(catalog.statuses);
+  return {
+    ownerId, row, preview, writesPaused, client, connectionKey,
+    tz: safeTz(vs?.timezone),
+    spaces: spaces.map(s => ({ id: s.id, name: s.name, maxCapacity: s.maxCapacity ?? null })),
+    mappings: mappings.map(m => ({
+      spaceId: m.spaceId, sectionId: m.sectionId, sectionName: m.sectionName, serviceId: m.serviceId, serviceName: m.serviceName,
+      keepClear: m.keepClear, setupMinutes: m.setupMinutes, packdownMinutes: m.packdownMinutes, includeDiaryOnlyTables: m.includeDiaryOnlyTables,
+      current: m.connectionKey === connectionKey,
+    })),
+    statusId,
+    functionTagId: row.functionTagId && catalog.tags.some(t => t.id === row.functionTagId) ? row.functionTagId : null,
+    services: catalog.services,
+    now: opts.now ?? new Date(),
+  };
+}
+
+export type BookingData = {
+  booking: (PlanBooking & { ownerId: number; contactId: number | null }) | null;
+  phone: string | null;
+  runsheetEndTime: string | null;
+  links: NbiLink[];
+};
+
+export async function loadBookingData(ownerId: number, bookingId: number): Promise<BookingData> {
+  const db = (await getDb())!;
+  const [b] = await db.select().from(bookings).where(and(eq(bookings.id, bookingId), eq(bookings.ownerId, ownerId))).limit(1);
+  const links = await db.select().from(nbiLinks).where(and(eq(nbiLinks.ownerId, ownerId), eq(nbiLinks.bookingId, bookingId))).orderBy(asc(nbiLinks.id));
+  if (!b) return { booking: null, phone: null, runsheetEndTime: null, links };
+  let phone: string | null = null;
+  if (b.contactId) {
+    const [c] = await db.select({ phone: contacts.phone }).from(contacts).where(and(eq(contacts.id, b.contactId), eq(contacts.ownerId, ownerId))).limit(1);
+    phone = c?.phone?.trim() || null;
+  }
+  if (!phone && b.leadId) {
+    const [l] = await db.select({ phone: leads.phone }).from(leads).where(and(eq(leads.id, b.leadId), eq(leads.ownerId, ownerId))).limit(1);
+    phone = l?.phone?.trim() || null;
+  }
+  const [rs] = await db.select({ end: runsheets.eventEndTime }).from(runsheets)
+    .where(and(eq(runsheets.ownerId, ownerId), eq(runsheets.bookingId, bookingId))).orderBy(desc(runsheets.id)).limit(1);
+  return {
+    booking: {
+      id: b.id, ownerId: b.ownerId, status: b.status, leadId: b.leadId, contactId: b.contactId, firstName: b.firstName, lastName: b.lastName, email: b.email,
+      eventType: b.eventType, eventDate: b.eventDate, eventEndDate: b.eventEndDate, guestCount: b.guestCount, finalGuestCount: b.finalGuestCount,
+      spaceName: b.spaceName, nbiBookingId: b.nbiBookingId,
+    },
+    phone,
+    runsheetEndTime: rs?.end?.trim() || null,
+    links,
+  };
+}
+
+export function planFor(ctx: NbiContext, data: BookingData, bookingId: number): NbiPlan {
+  const mine = data.links.filter(l => l.connectionKey === ctx.connectionKey);
+  return planNbi({
+    bookingId,
+    booking: data.booking,
+    tz: ctx.tz,
+    now: ctx.now,
+    spaces: ctx.spaces,
+    mappings: ctx.mappings,
+    phone: data.phone,
+    runsheetEndTime: data.runsheetEndTime,
+    statusId: ctx.statusId,
+    functionTagId: ctx.functionTagId,
+    horizonDays: ctx.row.horizonDays ?? null,
+    eventServiceIds: ctx.services.filter(s => s.isEvent).map(s => s.serviceId),
+    hasLinks: mine.length > 0,
+  });
+}
+
+// ─── Running ─────────────────────────────────────────────────────────────────
+
+export type ReconcileOptions = ContextOptions & {
+  /** Read each live booking back from Now Book It (the daily sweep). */
+  checkDrift?: boolean;
+  /** Run the keep-clear check even if nothing was sent. */
+  checkAreas?: boolean;
+  /** "Send now": try again what Now Book It refused before. */
+  retryRefused?: boolean;
+};
+
+export type ReconcileResult = {
+  outcome: "done" | "retry" | "paused" | "off";
+  retryAt?: Date;
+  message?: string;
+  lines: SyncLine[];
+  plan: NbiPlan | null;
+  preview: boolean;
+};
+
+class RetryLater extends Error {
+  constructor(readonly at: Date, readonly why: string) { super(why); }
+}
+class AuthStop extends Error {
+  constructor(readonly err: NbiError) { super(err.message); }
+}
+
+type Run = {
+  ctx: NbiContext;
+  data: BookingData;
+  plan: NbiPlan;
+  opts: ReconcileOptions;
+  lines: SyncLine[];
+  /** Links as this run has left them (by id). */
+  links: Map<number, NbiLink>;
+  /** Areas sent or moved this run (keep-clear check follows). */
+  touched: Set<string>;
+  today: string;
+  who: string;
+};
+
+/** What kind of failure an error is, for what to do next. */
+function failureKind(e: unknown): "auth" | "not_sent" | "maybe_sent" | "refused" {
+  if (!isNbiError(e)) return "maybe_sent";
+  switch (e.kind) {
+    case "auth": return "auth";
+    case "config": return "not_sent";
+    case "rate_limited": return "not_sent"; // our pacing, or a 429 Now Book It didn't act on
+    case "timeout": case "unreachable": case "server": return "maybe_sent";
+    default: return "refused";
+  }
+}
+
+function retryAtFor(e: unknown, run: Run): Date {
+  const seconds = isNbiError(e) && e.retryAfterSeconds ? e.retryAfterSeconds : null;
+  return new Date(run.ctx.now.getTime() + (seconds ? seconds * 1000 + 1000 : 60_000));
+}
+
+/** Throw for what this run can't handle itself (bad key, try later). */
+function rethrow(e: unknown, run: Run): never {
+  const k = failureKind(e);
+  if (k === "auth") throw new AuthStop(e as NbiError);
+  throw new RetryLater(retryAtFor(e, run), isNbiError(e) ? e.message : "Something went wrong");
+}
+
+type Refusal = { code: "horizon" | "notice" | "too_close" | "started" | "already_cancelled" | "options" | "too_big" | "no_table" | "other"; text: string };
+
+function refusal(e: NbiError, d: Pick<DesiredReservation, "partySize" | "sectionName" | "date" | "startTime">): Refusal {
+  const said = `${e.detail ?? ""} ${e.fieldErrors ? Object.values(e.fieldErrors).flat().join(" ") : ""}`;
+  const ref = e.requestId ? ` (Now Book It reference ${e.requestId})` : "";
+  if (/how far ahead|horizon/i.test(said)) return { code: "horizon", text: "Now Book It doesn't take bookings that far ahead yet." };
+  if (/notice period/i.test(said)) return { code: "notice", text: `It's too close to the event for Now Book It to take it now (inside its notice period). Add or change it in Now Book It yourself.${ref}` };
+  if (/stops taking changes/i.test(said)) return { code: "too_close", text: `Now Book It stops taking changes shortly before a booking starts. Make this change in Now Book It yourself.${ref}` };
+  if (/already started/i.test(said)) return { code: "started", text: "The booking has already started in Now Book It." };
+  if (/already cancelled/i.test(said)) return { code: "already_cancelled", text: "The booking is already cancelled in Now Book It." };
+  if (/selectedOptions|perpax|menu/i.test(said)) return { code: "options", text: `That Now Book It service needs a set menu chosen, which VenueFlow can't do. Choose a different service for this area in Settings → Integrations → Now Book It.${ref}` };
+  if (e.kind === "validation" && /partySize|party size|maximum/i.test(said)) return { code: "too_big", text: `Now Book It won't take ${d.partySize} guests in one booking at this venue (more than its largest party). Add it in Now Book It yourself, or split the event across more areas.${ref}` };
+  if (e.kind === "conflict") return { code: "no_table", text: `Now Book It has no table free for ${d.partySize} in ${d.sectionName} near ${timeLabel(d.startTime)} on ${dayLabel(d.date)}.${ref}` };
+  if (e.kind === "not_implemented") return { code: "other", text: `Now Book It doesn't support this yet${e.detail ? `: ${e.detail}` : ""}.${ref}` };
+  return { code: "other", text: `Now Book It refused it${e.detail ? `: ${e.detail}` : ""}.${ref}` };
+}
+
+const say = (d: Pick<DesiredReservation, "date" | "sectionName">) => `${dayLabel(d.date)} · ${d.sectionName}`;
+
+async function updateLinkRow(run: Run, id: number, patch: Partial<NbiLink>): Promise<NbiLink> {
+  const db = (await getDb())!;
+  const [row] = await db.update(nbiLinks).set({ ...patch, updatedAt: new Date() }).where(eq(nbiLinks.id, id)).returning();
+  run.links.set(row.id, row);
+  return row;
+}
+
+// ─── Slots and how far ahead ─────────────────────────────────────────────────
+
+const pad = (n: number) => String(n).padStart(2, "0");
+const hhmmss = (mins: number) => `${pad(Math.floor(mins / 60))}:${pad(mins % 60)}:00`;
+
+/** The time and service to book for `d`, from Now Book It's availability
+ *  around the event's start. */
+async function findSlot(run: Run, d: DesiredReservation): Promise<{ slot: ChosenSlot | null; dayHasServices: boolean }> {
+  const [h, m] = d.startTime.split(":").map(Number);
+  const w = h * 60 + m;
+  const days = await run.ctx.client.getAvailability({
+    startDate: `${d.date}T${hhmmss(Math.max(0, w - 60))}`,
+    endDate: `${d.date}T${hhmmss(Math.min(23 * 60 + 59, w + 60))}`,
+    partySize: d.partySize,
+    sectionId: d.sectionId,
+    includeDiaryOnlyTables: d.includeDiaryOnlyTables,
+  });
+  const slot = chooseSlot(days, { date: d.date, startTime: d.startTime, sectionId: d.sectionId, serviceId: d.serviceId, serviceName: d.serviceName });
+  const dayHasServices = days.some(x => x.date === d.date && (x.availableServices ?? []).length > 0);
+  return { slot, dayHasServices };
+}
+
+/**
+ * How many days ahead Now Book It takes bookings, found by asking for
+ * 14-day windows (a party of 1, any table) further and further out. At most
+ * once a day per connection; about 6 to 8 reads.
+ */
+export async function learnHorizon(ctx: NbiContext): Promise<number | null> {
+  const fresh = ctx.row.horizonCheckedAt && ctx.now.getTime() - new Date(ctx.row.horizonCheckedAt).getTime() < 20 * 3600_000;
+  if (fresh) return ctx.row.horizonDays ?? null;
+  const today = venueToday(ctx.tz, ctx.now);
+  const lastOpenIn = async (k: number): Promise<string | null> => {
+    const start = addDaysYmd(today, 1 + 14 * k);
+    try {
+      const days = await ctx.client.getAvailability({ startDate: start, endDate: addDaysYmd(start, 13), partySize: 1, includeDiaryOnlyTables: true, includeWalkInOnlyTables: true });
+      const open = days.filter(x => (x.availableServices ?? []).some(s => !s.isEvent && (s.availableSections ?? []).length > 0)).map(x => x.date).sort();
+      return open.length ? open[open.length - 1] : null;
+    } catch (e) {
+      if (isNbiError(e) && (e.kind === "validation" || e.kind === "not_found")) return null;
+      throw e;
+    }
+  };
+  let lastDate = await lastOpenIn(0);
+  if (!lastDate) return ctx.row.horizonDays ?? null;
+  let lo = 0;
+  let hi = 1;
+  const MAX = 26; // about a year
+  for (;;) {
+    if (hi > MAX) { hi = MAX + 1; break; }
+    const d = await lastOpenIn(hi);
+    if (!d) break;
+    lo = hi;
+    lastDate = d;
+    hi *= 2;
+  }
+  while (hi - lo > 1 && hi <= MAX) {
+    const mid = Math.floor((lo + hi) / 2);
+    const d = await lastOpenIn(mid);
+    if (d) { lo = mid; lastDate = d; } else hi = mid;
+  }
+  const days = Math.round((Date.parse(`${lastDate}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
+  const row = await saveConnection(ctx.ownerId, { horizonDays: days, horizonCheckedAt: ctx.now });
+  ctx.row = row;
+  return days;
+}
+
+/** If `d` is beyond how far ahead Now Book It takes bookings, the date it
+ *  will be sent from; otherwise null. */
+async function deferredFrom(run: Run, d: DesiredReservation): Promise<string | null> {
+  if (d.sendFrom) return d.sendFrom;
+  // The area scan saw 4 weeks, so nearer than that it's a real refusal.
+  if (d.date <= addDaysYmd(run.today, 28)) return null;
+  const horizon = await learnHorizon(run.ctx);
+  if (horizon === null || d.date <= addDaysYmd(run.today, horizon)) return null;
+  return addDaysYmd(d.date, -horizon);
+}
+
+// ─── Alerts ──────────────────────────────────────────────────────────────────
+
+async function alertRefused(run: Run, d: DesiredReservation, r: Refusal, doing: string) {
+  if (run.ctx.preview) return;
+  const b = run.data.booking;
+  await raiseNbiAlert(run.ctx.ownerId, {
+    kind: NBI_ALERT_KINDS.conflict,
+    title: `Now Book It couldn't ${doing} ${run.who} in ${d.sectionName} (${dayLabel(d.date)})`,
+    body: `${r.text}\n\nVenueFlow won't try this again until the event changes. To try again now, open the event and press "Send now".`,
+    bookingId: b?.id ?? null,
+    dedupe: [run.plan.bookingId, d.sectionId, d.hash, doing],
+  });
+}
+
+async function pauseForAuth(ctx: NbiContext, e: NbiError) {
+  const f = describeFailure(e, ctx.row.venueId);
+  await saveConnection(ctx.ownerId, { status: "auth_failed", statusMessage: f.message, lastTestedAt: new Date() });
+  await raiseNbiAlert(ctx.ownerId, {
+    kind: NBI_ALERT_KINDS.auth,
+    title: "Now Book It refused VenueFlow's key, so nothing is being sent",
+    body: `${f.message}\n\nWhat to do: in Settings → Integrations → Now Book It, paste a new key and press "Test connection". VenueFlow catches up once the key works.`,
+    link: SETTINGS_LINK,
+    dedupe: [ctx.connectionKey, ctx.row.apiKeySetAt ? new Date(ctx.row.apiKeySetAt).getTime() : "none"],
+  });
+}
+
+// ─── Live steps ──────────────────────────────────────────────────────────────
+
+/** A create whose answer was lost: find it by its reference, or forget it. */
+async function resolvePending(run: Run, link: NbiLink): Promise<NbiLink> {
+  if (!link.pendingRefToken || !link.pendingRefDate) return link;
+  let found: Reservation | undefined;
+  try {
+    const list = await run.ctx.client.listReservations({ startDate: link.pendingRefDate, endDate: link.pendingRefDate });
+    found = list.find(r => (r.notes ?? "").includes(link.pendingRefToken!) && r.status !== "X" && r.status !== "NS");
+  } catch (e) { rethrow(e, run); }
+  if (!found) {
+    return updateLinkRow(run, link.id, { pendingRefToken: null, pendingRefDate: null, pendingSent: null });
+  }
+  const old = link.nbiReservationId;
+  const replacing = !!old && old !== found.id;
+  const sent = link.pendingSent as StoredSent | null;
+  const row = await updateLinkRow(run, link.id, {
+    nbiReservationId: found.id,
+    bookingRef: found.bookingRef ?? null,
+    refToken: link.pendingRefToken,
+    pendingRefToken: null, pendingRefDate: null, pendingSent: null,
+    state: "live",
+    ...(sent ? { sent, sentHash: hashFields(fieldsOf(sent)) } : {}),
+    observed: observedOf(found),
+    previousReservationIds: replacing ? [...(link.previousReservationIds ?? []), old!] : link.previousReservationIds,
+    toCancelIds: replacing ? [...(link.toCancelIds ?? []), old!] : link.toCancelIds,
+    sendFrom: null, attempts: 0, lastError: null, lastErrorKind: null, requestId: null,
+  });
+  run.lines.push({ action: "adopt", outcome: "ok", linkId: row.id, summary: `${dayLabel(link.pendingRefDate)} · ${link.sectionName ?? link.sectionId} · found the booking Now Book It made when its answer didn't arrive (ref ${found.bookingRef ?? found.id})` });
+  return row;
+}
+
+/** Cancel replaced bookings a move left behind. */
+async function cancelLeftovers(run: Run, link: NbiLink): Promise<NbiLink> {
+  let left = [...(link.toCancelIds ?? [])];
+  for (const id of [...left]) {
+    try {
+      await run.ctx.client.cancelReservation(id);
+    } catch (e) {
+      const k = failureKind(e);
+      if (k === "auth" || k === "maybe_sent" || k === "not_sent") rethrow(e, run);
+      // Already cancelled, gone, started or can't be cancelled: nothing more VenueFlow can do.
+    }
+    left = left.filter(x => x !== id);
+    link = await updateLinkRow(run, link.id, { toCancelIds: left });
+    run.lines.push({ action: "cancel", outcome: "ok", linkId: link.id, summary: `${link.sectionName ?? link.sectionId} · cancelled the booking it replaced` });
+  }
+  return link;
+}
+
+function createBody(run: Run, d: DesiredReservation, slot: ChosenSlot, ref: string) {
+  return {
+    localBookingDateAndTime: `${d.date}T${slot.time}`,
+    partySize: d.partySize,
+    serviceId: slot.serviceId,
+    sectionId: d.sectionId,
+    ...(d.fields.firstName ? { firstName: d.fields.firstName } : {}),
+    ...(d.fields.lastName ? { lastName: d.fields.lastName } : {}),
+    ...(d.fields.email ? { email: d.fields.email } : {}),
+    ...(d.fields.mobileNumber ? { mobileNumber: d.fields.mobileNumber } : {}),
+    notes: notesWithRef(d.fields.notesBody, ref),
+    ...(d.fields.tagIds.length ? { tagIds: d.fields.tagIds } : {}),
+    includeDiaryOnlyTables: d.includeDiaryOnlyTables,
+  };
+}
+
+/** Set the owner's confirmed status (a new booking starts Unconfirmed). */
+async function patchStatus(run: Run, link: NbiLink, d: DesiredReservation): Promise<NbiLink> {
+  const sent = sentOf(link);
+  if (!sent || !d.fields.statusId || sent.statusId === d.fields.statusId || !link.nbiReservationId) return link;
+  try {
+    const res = await run.ctx.client.updateReservation(link.nbiReservationId, { status: d.fields.statusId });
+    const next = { ...sent, statusId: d.fields.statusId };
+    return updateLinkRow(run, link.id, { sent: next, sentHash: hashFields(fieldsOf(next)), observed: observedOf(res) });
+  } catch (e) {
+    const k = failureKind(e);
+    if (k !== "refused") rethrow(e, run);
+    run.lines.push({ action: "refused", outcome: "failed", linkId: link.id, summary: `${say(d)} · Now Book It wouldn't set the confirmed status, so it shows as Unconfirmed there`, httpStatus: (e as NbiError).status, requestId: (e as NbiError).requestId });
+    const next = { ...sent, statusId: d.fields.statusId };
+    return updateLinkRow(run, link.id, { sent: next, sentHash: hashFields(fieldsOf(next)) });
+  }
+}
+
+/** Send a create for `d` (on `existing`, a pending row, or a new one). */
+async function create(run: Run, d: DesiredReservation, existing: NbiLink | null): Promise<void> {
+  const { ctx } = run;
+  const later = d.sendFrom && d.sendFrom > run.today ? d.sendFrom : null;
+  if (later) {
+    if (existing?.sendFrom === later) return;
+    await waitRow(run, d, existing, later);
+    return;
+  }
+  let found: { slot: ChosenSlot | null; dayHasServices: boolean };
+  try {
+    found = await findSlot(run, d);
+  } catch (e) {
+    if (failureKind(e) !== "refused") rethrow(e, run);
+    const r = refusal(e as NbiError, d);
+    await refuseCreate(run, d, existing, r, e as NbiError);
+    return;
+  }
+  if (!found.slot) {
+    const from = await deferredFrom(run, d);
+    if (from && from > run.today) { await waitRow(run, d, existing, from); return; }
+    await refuseCreate(run, d, existing, { code: "no_table", text: `Now Book It has no table free for ${d.partySize} in ${d.sectionName} within an hour of ${timeLabel(d.startTime)} on ${dayLabel(d.date)}.` }, null);
+    return;
+  }
+  const slot = found.slot;
+  const ref = makeRefToken(run.plan.bookingId);
+  const attempt: StoredSent = { ...d.fields, statusId: null, slotTime: slot.time, actualServiceId: slot.serviceId };
+  const db = (await getDb())!;
+  let link: NbiLink;
+  if (existing) {
+    link = await updateLinkRow(run, existing.id, { refToken: ref, pendingRefToken: ref, pendingRefDate: d.date, pendingSent: attempt, sendFrom: null, sectionName: d.sectionName, serviceId: slot.serviceId });
+  } else {
+    const [row] = await db.insert(nbiLinks).values({
+      ownerId: ctx.ownerId, bookingId: run.plan.bookingId, linkKey: d.linkKey, connectionKey: ctx.connectionKey,
+      sectionId: d.sectionId, sectionName: d.sectionName, serviceId: slot.serviceId, refToken: ref,
+      pendingRefToken: ref, pendingRefDate: d.date, pendingSent: attempt, state: "pending",
+    }).onConflictDoNothing().returning();
+    // Another worker is creating this one right now.
+    if (!row) throw new RetryLater(new Date(ctx.now.getTime() + 60_000), "Another update is sending this booking.");
+    run.links.set(row.id, row);
+    link = row;
+  }
+  let res: Reservation;
+  try {
+    res = await ctx.client.createReservation(createBody(run, d, slot, ref));
+  } catch (e) {
+    const k = failureKind(e);
+    if (k === "auth" || k === "not_sent") {
+      await updateLinkRow(run, link.id, { pendingRefToken: null, pendingRefDate: null, pendingSent: null });
+      rethrow(e, run);
+    }
+    if (k === "maybe_sent") {
+      // The answer was lost: it may exist. Next time it's looked up by its reference first.
+      await updateLinkRow(run, link.id, { attempts: link.attempts + 1, lastError: (e as Error).message?.slice(0, 500) ?? null, lastErrorKind: isNbiError(e) ? e.kind : "error" });
+      run.lines.push({ action: "error", outcome: "failed", linkId: link.id, summary: `${say(d)} · no answer from Now Book It; VenueFlow will check whether it was added before trying again` });
+      rethrow(e, run);
+    }
+    const r = refusal(e as NbiError, d);
+    if (r.code === "horizon") {
+      const from = await deferredFrom(run, { ...d, date: d.date });
+      if (from && from > run.today) {
+        await updateLinkRow(run, link.id, { pendingRefToken: null, pendingRefDate: null, pendingSent: null });
+        await waitRow(run, d, run.links.get(link.id)!, from);
+        return;
+      }
+    }
+    await updateLinkRow(run, link.id, { pendingRefToken: null, pendingRefDate: null, pendingSent: null });
+    await refuseCreate(run, d, run.links.get(link.id)!, r, e as NbiError);
+    return;
+  }
+  link = await updateLinkRow(run, link.id, {
+    nbiReservationId: res.id, bookingRef: res.bookingRef ?? null, state: "live",
+    pendingRefToken: null, pendingRefDate: null, pendingSent: null,
+    sent: attempt, sentHash: hashFields(fieldsOf(attempt)), observed: observedOf(res), refusedHash: null,
+    sendFrom: null, attempts: 0, lastError: null, lastErrorKind: null, requestId: null,
+  });
+  run.touched.add(d.linkKey);
+  const off = slot.time !== d.startTime ? ` (Now Book It's nearest time to ${timeLabel(d.startTime)})` : "";
+  run.lines.push({ action: "create", outcome: "ok", linkId: link.id, summary: `${say(d)} · added ${d.partySize} guests at ${timeLabel(slot.time)}${off} (ref ${res.bookingRef ?? res.id})` });
+  await settleNbiAlert(ctx.ownerId, NBI_ALERT_KINDS.conflict, run.plan.bookingId, d.sectionId, d.hash, "add");
+  await patchStatus(run, link, d);
+}
+
+/** Not sent yet: Now Book It doesn't take bookings that far ahead. */
+async function waitRow(run: Run, d: DesiredReservation, existing: NbiLink | null, from: string) {
+  const db = (await getDb())!;
+  let link: NbiLink | undefined;
+  if (existing) {
+    link = await updateLinkRow(run, existing.id, { sendFrom: from, state: "pending", sectionName: d.sectionName });
+  } else {
+    const [row] = await db.insert(nbiLinks).values({
+      ownerId: run.ctx.ownerId, bookingId: run.plan.bookingId, linkKey: d.linkKey, connectionKey: run.ctx.connectionKey,
+      sectionId: d.sectionId, sectionName: d.sectionName, serviceId: d.serviceId, refToken: makeRefToken(run.plan.bookingId),
+      state: "pending", sendFrom: from,
+    }).onConflictDoNothing().returning();
+    if (!row) throw new RetryLater(new Date(run.ctx.now.getTime() + 60_000), "Another update is sending this booking.");
+    run.links.set(row.id, row);
+    link = row;
+  }
+  run.lines.push({ action: "wait", outcome: "info", linkId: link.id, summary: `${say(d)} · Now Book It doesn't take bookings that far ahead yet; VenueFlow will send it from ${dayLabel(from)}` });
+}
+
+/** Now Book It refused a create: remember it (not retried until the event
+ *  changes) and tell the owner. */
+async function refuseCreate(run: Run, d: DesiredReservation, existing: NbiLink | null, r: Refusal, e: NbiError | null) {
+  const db = (await getDb())!;
+  const patch = {
+    state: "failed", sentHash: d.hash, refusedHash: d.hash, lastError: r.text.slice(0, 500), lastErrorKind: r.code,
+    requestId: e?.requestId ?? null, sendFrom: null, pendingRefToken: null, pendingRefDate: null, pendingSent: null,
+  } as const;
+  let id: number;
+  if (existing) {
+    id = (await updateLinkRow(run, existing.id, patch)).id;
+  } else {
+    const [row] = await db.insert(nbiLinks).values({
+      ownerId: run.ctx.ownerId, bookingId: run.plan.bookingId, linkKey: d.linkKey, connectionKey: run.ctx.connectionKey,
+      sectionId: d.sectionId, sectionName: d.sectionName, serviceId: d.serviceId, refToken: makeRefToken(run.plan.bookingId), ...patch,
+    }).returning();
+    run.links.set(row.id, row);
+    id = row.id;
+  }
+  run.lines.push({ action: "refused", outcome: "failed", linkId: id, summary: `${say(d)} · not added: ${r.text}`, httpStatus: e?.status ?? null, requestId: e?.requestId ?? null });
+  await alertRefused(run, d, r, "add");
+}
+
+/** The booking was cancelled (or vanished) in Now Book It's diary. */
+async function markCancelledInNbi(run: Run, link: NbiLink, how: string) {
+  await updateLinkRow(run, link.id, { state: "nbi_cancelled", driftNote: `It was ${how} in Now Book It.` });
+  run.lines.push({ action: "check", outcome: "info", linkId: link.id, summary: `${link.sectionName ?? link.sectionId} · ${how} in Now Book It; VenueFlow won't add it again unless you press "Send again"` });
+  if (run.ctx.preview) return;
+  const b = run.data.booking;
+  await raiseNbiAlert(run.ctx.ownerId, {
+    kind: NBI_ALERT_KINDS.changed,
+    title: `${run.who}'s Now Book It booking in ${link.sectionName ?? "its area"} was ${how} in Now Book It`,
+    body: `In Now Book It's diary, this booking was ${how}. VenueFlow hasn't changed the event, and won't add the booking again by itself.\n\nWhat to do: if the function is still going ahead as planned, open it and press "Send again" in the Now Book It panel. If the change in Now Book It was right, update the event in VenueFlow to match.`,
+    bookingId: b?.id ?? null,
+    dedupe: [link.id, link.nbiReservationId, how],
+  });
+}
+
+/** Cancel a link's booking(s) in Now Book It. */
+async function cancelLink(run: Run, link: NbiLink, why: string) {
+  if (link.pendingRefToken) link = await resolvePending(run, link);
+  const ids = [link.nbiReservationId, ...(link.toCancelIds ?? [])].filter((x): x is string => !!x);
+  let note: string | null = null;
+  for (const id of ids) {
+    try {
+      await run.ctx.client.cancelReservation(id);
+    } catch (e) {
+      const k = failureKind(e);
+      if (k !== "refused") rethrow(e, run);
+      const ne = e as NbiError;
+      if (ne.kind === "not_implemented") {
+        note = "Now Book It won't cancel a booking with a payment on it. Cancel it in Now Book It yourself.";
+        if (!run.ctx.preview) {
+          await raiseNbiAlert(run.ctx.ownerId, {
+            kind: NBI_ALERT_KINDS.conflict,
+            title: `Cancel ${run.who}'s booking in Now Book It yourself (${link.sectionName ?? "its area"})`,
+            body: `${note}${ne.requestId ? ` (Now Book It reference ${ne.requestId})` : ""}`,
+            bookingId: run.data.booking ? run.data.booking.id : null,
+            dedupe: [link.id, id, "cancel"],
+          });
+        }
+      } else if (/concurrent/i.test(ne.detail ?? "")) {
+        throw new RetryLater(new Date(run.ctx.now.getTime() + 60_000), "Now Book It was changing it at the same moment.");
+      }
+      // Already cancelled, already started or not found: nothing more to do.
+    }
+  }
+  await updateLinkRow(run, link.id, { state: "cancelled", toCancelIds: [], lastError: note, pendingRefToken: null, pendingRefDate: null, pendingSent: null });
+  if (ids.length) run.lines.push({ action: "cancel", outcome: "ok", linkId: link.id, summary: `${link.sectionName ?? link.sectionId} · cancelled in Now Book It (${why})${note ? `. ${note}` : ""}` });
+}
+
+/** What changed between what was sent and what's wanted. */
+function changesFor(sent: StoredSent, d: DesiredReservation) {
+  return {
+    date: sent.date !== d.date,
+    time: sent.startTime !== d.startTime,
+    service: (sent.serviceId ?? null) !== (d.serviceId ?? null),
+    party: sent.partySize !== d.partySize,
+    section: sent.sectionId !== d.sectionId,
+    diary: !!sent.includeDiaryOnlyTables !== d.includeDiaryOnlyTables,
+    guest: (sent.firstName ?? null) !== d.fields.firstName || (sent.lastName ?? null) !== d.fields.lastName
+      || (sent.email ?? null) !== d.fields.email || (sent.mobileNumber ?? null) !== d.fields.mobileNumber,
+    notes: (sent.notesBody ?? "") !== d.fields.notesBody,
+    tags: JSON.stringify([...(sent.tagIds ?? [])].sort()) !== JSON.stringify([...d.fields.tagIds].sort()),
+    status: !!d.fields.statusId && (sent.statusId ?? null) !== d.fields.statusId,
+  };
+}
+
+function describeChanges(c: ReturnType<typeof changesFor>, sent: StoredSent, d: DesiredReservation): string {
+  const out: string[] = [];
+  if (c.date) out.push(`day ${dayLabel(sent.date)} → ${dayLabel(d.date)}`);
+  if (c.time) out.push(`time ${timeLabel(sent.startTime)} → ${timeLabel(d.startTime)}`);
+  if (c.section) out.push(`area → ${d.sectionName}`);
+  if (c.party) out.push(`guests ${sent.partySize} → ${d.partySize}`);
+  if (c.service) out.push("service");
+  if (c.guest) out.push("client's details");
+  if (c.notes) out.push("notes");
+  if (c.tags) out.push("tag");
+  if (c.status) out.push("status");
+  return out.join(", ");
+}
+
+/** Bring a live booking in line with `d` (same area, or a new one for a
+ *  change of area). */
+async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<void> {
+  const sent = sentOf(link);
+  if (!sent || !link.nbiReservationId) return;
+  if (hashFields(fieldsOf(sent)) === d.hash) return;
+  if (link.refusedHash === d.hash && !run.opts.retryRefused) return;
+  const c = changesFor(sent, d);
+  const reallocate = c.date || c.time || c.service || c.party || c.section;
+  // The event moved further ahead than Now Book It takes bookings: the old
+  // day is wrong, and the new one can't be booked yet.
+  const later = d.sendFrom && d.sendFrom > run.today ? d.sendFrom : null;
+  if (c.date && later) {
+    await moveFailed(run, link, d, `${dayLabel(d.date)} is further ahead than Now Book It takes bookings. VenueFlow will add it from ${dayLabel(later)}.`, later);
+    return;
+  }
+  const body: UpdateReservationRequest = {};
+  let slot: ChosenSlot | null = null;
+  // Only the time moved, on the same day and area: ask for the event's own
+  // start first. Availability counts this booking's own tables as taken, so
+  // it would push the booking later than it needs to be; Now Book It's
+  // PATCH re-allocates without them.
+  const timeOnly = c.time && !c.date && !c.service && !c.section;
+  if (timeOnly) {
+    slot = { serviceId: sent.actualServiceId, serviceName: "", time: d.startTime, isEvent: false };
+    body.localBookingDateAndTime = `${d.date}T${d.startTime}`;
+  } else if (c.date || c.time || c.service || c.section) {
+    let found: { slot: ChosenSlot | null; dayHasServices: boolean };
+    try {
+      found = await findSlot(run, d);
+    } catch (e) {
+      if (failureKind(e) !== "refused") rethrow(e, run);
+      await refuseUpdate(run, link, d, refusal(e as NbiError, d), e as NbiError, c);
+      return;
+    }
+    slot = found.slot;
+    if (!slot) {
+      if (c.date) {
+        const from = await deferredFrom(run, d);
+        if (from && from > run.today) {
+          await moveFailed(run, link, d, `${dayLabel(d.date)} is further ahead than Now Book It takes bookings. VenueFlow will add it from ${dayLabel(from)}.`, from);
+          return;
+        }
+        // The old day is wrong either way: cancel it, and say so.
+        await moveFailed(run, link, d, `Now Book It has no table free for ${d.partySize} in ${d.sectionName} within an hour of ${timeLabel(d.startTime)} on ${dayLabel(d.date)}.`, null);
+        return;
+      }
+      // A different area that can't seat them: the booking stays where it is.
+      await refuseUpdate(run, link, d, { code: "no_table", text: `Now Book It has no table free for ${d.partySize} in ${d.sectionName} within an hour of ${timeLabel(d.startTime)} on ${dayLabel(d.date)}.` }, null, c);
+      return;
+    }
+    body.localBookingDateAndTime = `${d.date}T${slot.time}`;
+    if (slot.serviceId !== sent.actualServiceId) body.serviceId = slot.serviceId;
+  }
+  if (c.section) body.sectionId = d.sectionId;
+  if (c.party) body.partySize = d.partySize;
+  if (reallocate) body.includeDiaryOnlyTables = d.includeDiaryOnlyTables;
+  if (c.guest) {
+    if (d.fields.firstName && d.fields.firstName !== sent.firstName) body.firstName = d.fields.firstName;
+    if (d.fields.lastName && d.fields.lastName !== sent.lastName) body.lastName = d.fields.lastName;
+    if (d.fields.email && d.fields.email !== sent.email) body.email = d.fields.email;
+    if (d.fields.mobileNumber && d.fields.mobileNumber !== sent.mobileNumber) body.mobileNumber = d.fields.mobileNumber;
+  }
+  if (c.notes) body.notes = notesWithRef(d.fields.notesBody, link.refToken);
+  if (c.tags) body.tagIds = d.fields.tagIds;
+  if (c.status && d.fields.statusId) body.status = d.fields.statusId;
+  const next: StoredSent = { ...d.fields, statusId: c.status || !d.fields.statusId ? d.fields.statusId : sent.statusId, slotTime: slot?.time ?? sent.slotTime, actualServiceId: slot?.serviceId ?? sent.actualServiceId };
+  if (Object.keys(body).length === 0) {
+    // Only something Now Book It can't change (a cleared phone number).
+    await updateLinkRow(run, link.id, { sent: next, sentHash: hashFields(fieldsOf(next)) });
+    return;
+  }
+  const what = describeChanges(c, sent, d);
+  const resId = link.nbiReservationId;
+  let notesRefused = false;
+  /** One PATCH; if Now Book It can't change notes or tags yet (the docs
+   *  disagree), the rest is sent without them. Null: nothing left to send. */
+  const patch = async (b: UpdateReservationRequest): Promise<Reservation | null> => {
+    try {
+      return await run.ctx.client.updateReservation(resId, b);
+    } catch (e) {
+      const ne = e as NbiError;
+      if (failureKind(e) === "refused" && ne.kind === "not_implemented" && (b.notes !== undefined || b.tagIds !== undefined)) {
+        const { notes: _n, tagIds: _t, ...rest } = b;
+        void _n; void _t;
+        notesRefused = true;
+        return Object.keys(rest).length ? run.ctx.client.updateReservation(resId, rest) : null;
+      }
+      throw e;
+    }
+  };
+  let res: Reservation | null;
+  try {
+    res = await patch(body);
+  } catch (e) {
+    if (failureKind(e) !== "refused") rethrow(e, run);
+    let ne = e as NbiError;
+    const r = refusal(ne, d);
+    // The exact start wasn't bookable: take Now Book It's nearest time.
+    if (timeOnly && (r.code === "no_table" || r.code === "other")) {
+      let found: { slot: ChosenSlot | null } = { slot: null };
+      try { found = await findSlot(run, d); } catch (e2) { if (failureKind(e2) !== "refused") rethrow(e2, run); }
+      if (found.slot && found.slot.time !== d.startTime) {
+        slot = found.slot;
+        body.localBookingDateAndTime = `${d.date}T${slot.time}`;
+        if (slot.serviceId !== sent.actualServiceId) body.serviceId = slot.serviceId;
+        next.slotTime = slot.time;
+        next.actualServiceId = slot.serviceId;
+        try {
+          res = await patch(body);
+        } catch (e3) {
+          if (failureKind(e3) !== "refused") rethrow(e3, run);
+          ne = e3 as NbiError;
+          await afterRefusedUpdate(run, link, d, ne, c);
+          return;
+        }
+      } else {
+        await afterRefusedUpdate(run, link, d, ne, c);
+        return;
+      }
+    } else {
+      await afterRefusedUpdate(run, link, d, ne, c);
+      return;
+    }
+  }
+  if (notesRefused) run.lines.push({ action: "update", outcome: "info", linkId: link.id, summary: `${say(d)} · Now Book It doesn't take changes to notes or tags yet, so those stay as first sent` });
+  if (!res) {
+    await updateLinkRow(run, link.id, { sent: next, sentHash: hashFields(fieldsOf(next)) });
+    return;
+  }
+  const moved = res.id && res.id !== link.nbiReservationId;
+  const row = await updateLinkRow(run, link.id, {
+    ...(moved ? { nbiReservationId: res.id, bookingRef: res.bookingRef ?? link.bookingRef, previousReservationIds: [...(link.previousReservationIds ?? []), link.nbiReservationId] } : {}),
+    linkKey: d.linkKey, sectionId: d.sectionId, sectionName: d.sectionName, serviceId: next.actualServiceId,
+    sent: next, sentHash: hashFields(fieldsOf(next)), observed: observedOf(res), refusedHash: null, driftNote: null,
+    lastError: null, lastErrorKind: null, requestId: null, attempts: 0,
+  });
+  if (reallocate) run.touched.add(d.linkKey);
+  run.lines.push({ action: c.date || c.section ? "move" : "update", outcome: "ok", linkId: row.id, summary: `${say(d)} · changed ${what}${moved ? ` (Now Book It gave it a new reference: ${res.bookingRef ?? res.id})` : ""}` });
+  await settleNbiAlert(run.ctx.ownerId, NBI_ALERT_KINDS.conflict, run.plan.bookingId, d.sectionId, d.hash, "change");
+}
+
+async function afterRefusedUpdate(run: Run, link: NbiLink, d: DesiredReservation, e: NbiError, c: ReturnType<typeof changesFor>) {
+  const r = refusal(e, d);
+  if (r.code === "already_cancelled") { await markCancelledInNbi(run, link, "cancelled (or moved to another day)"); return; }
+  if (r.code === "started") return;
+  if (/concurrent/i.test(e.detail ?? "")) throw new RetryLater(new Date(run.ctx.now.getTime() + 60_000), "Now Book It was changing it at the same moment.");
+  if ((c.date || c.section) && (r.code === "no_table" || r.code === "other" || r.code === "options" || r.code === "too_big")) {
+    await makeBeforeBreak(run, link, d, r, e, c);
+    return;
+  }
+  await refuseUpdate(run, link, d, r, e, c);
+}
+
+/** Now Book It refused a change: remember it and tell the owner. */
+async function refuseUpdate(run: Run, link: NbiLink, d: DesiredReservation, r: Refusal, e: NbiError | null, c: ReturnType<typeof changesFor>) {
+  const sent = sentOf(link)!;
+  await updateLinkRow(run, link.id, { refusedHash: d.hash, lastError: r.text.slice(0, 500), lastErrorKind: r.code, requestId: e?.requestId ?? null });
+  run.lines.push({ action: "refused", outcome: "failed", linkId: link.id, summary: `${say(d)} · not changed (${describeChanges(c, sent, d)}): ${r.text}`, httpStatus: e?.status ?? null, requestId: e?.requestId ?? null });
+  await alertRefused(run, d, r, "change");
+}
+
+/** A move Now Book It refused: book the new day or area first, then cancel
+ *  the old one. */
+async function makeBeforeBreak(run: Run, link: NbiLink, d: DesiredReservation, r: Refusal, e: NbiError, c: ReturnType<typeof changesFor>) {
+  const sent = sentOf(link)!;
+  let found: { slot: ChosenSlot | null } = { slot: null };
+  try { found = await findSlot(run, d); } catch (err) { if (failureKind(err) !== "refused") rethrow(err, run); }
+  const slot = found.slot;
+  if (!slot) {
+    if (c.date) await moveFailed(run, link, d, r.text, null);
+    else await refuseUpdate(run, link, d, r, e, c);
+    return;
+  }
+  const ref = makeRefToken(run.plan.bookingId);
+  const attempt: StoredSent = { ...d.fields, statusId: null, slotTime: slot.time, actualServiceId: slot.serviceId };
+  link = await updateLinkRow(run, link.id, { pendingRefToken: ref, pendingRefDate: d.date, pendingSent: attempt });
+  let res: Reservation;
+  try {
+    res = await run.ctx.client.createReservation(createBody(run, d, slot, ref));
+  } catch (err) {
+    const k = failureKind(err);
+    if (k === "auth" || k === "not_sent") { await updateLinkRow(run, link.id, { pendingRefToken: null, pendingRefDate: null, pendingSent: null }); rethrow(err, run); }
+    if (k === "maybe_sent") rethrow(err, run);
+    await updateLinkRow(run, link.id, { pendingRefToken: null, pendingRefDate: null, pendingSent: null });
+    const r2 = refusal(err as NbiError, d);
+    if (c.date) await moveFailed(run, link, d, r2.text, null);
+    else await refuseUpdate(run, run.links.get(link.id)!, d, r2, err as NbiError, c);
+    return;
+  }
+  const old = link.nbiReservationId!;
+  link = await updateLinkRow(run, link.id, {
+    nbiReservationId: res.id, bookingRef: res.bookingRef ?? null, refToken: ref, linkKey: d.linkKey, sectionId: d.sectionId, sectionName: d.sectionName,
+    serviceId: slot.serviceId, pendingRefToken: null, pendingRefDate: null, pendingSent: null,
+    previousReservationIds: [...(link.previousReservationIds ?? []), old], toCancelIds: [...(link.toCancelIds ?? []), old],
+    sent: attempt, sentHash: hashFields(fieldsOf(attempt)), observed: observedOf(res), refusedHash: null, driftNote: null, lastError: null, lastErrorKind: null,
+  });
+  run.touched.add(d.linkKey);
+  run.lines.push({ action: "move", outcome: "ok", linkId: link.id, summary: `${say(d)} · Now Book It wouldn't move the booking (${describeChanges(c, sent, d)}), so VenueFlow added a new one (ref ${res.bookingRef ?? res.id}) and cancelled the old one` });
+  link = await cancelLeftovers(run, link);
+  await patchStatus(run, link, d);
+}
+
+/** The event moved to a day Now Book It won't take it on: the old booking is
+ *  on a day the event no longer uses, so it is cancelled, and the owner told. */
+async function moveFailed(run: Run, link: NbiLink, d: DesiredReservation, why: string, sendFrom: string | null) {
+  const sent = sentOf(link)!;
+  await cancelLink(run, link, "the event moved to another day");
+  if (sendFrom) {
+    await waitRow(run, d, null, sendFrom);
+  } else {
+    // Shown on the event; not tried again until the event changes.
+    const db = (await getDb())!;
+    const [row] = await db.insert(nbiLinks).values({
+      ownerId: run.ctx.ownerId, bookingId: run.plan.bookingId, linkKey: d.linkKey, connectionKey: run.ctx.connectionKey,
+      sectionId: d.sectionId, sectionName: d.sectionName, serviceId: d.serviceId, refToken: makeRefToken(run.plan.bookingId),
+      state: "failed", sentHash: d.hash, refusedHash: d.hash, lastError: why.slice(0, 500), lastErrorKind: "move_failed",
+    }).returning();
+    run.links.set(row.id, row);
+    run.lines.push({ action: "refused", outcome: "failed", linkId: row.id, summary: `${say(d)} · couldn't move the booking here: ${why}` });
+  }
+  if (run.ctx.preview) return;
+  const b = run.data.booking;
+  await raiseNbiAlert(run.ctx.ownerId, {
+    kind: NBI_ALERT_KINDS.moveFailed,
+    title: `${run.who} moved to ${dayLabel(d.date)}, but its Now Book It booking couldn't move`,
+    body: `${why}\n\nVenueFlow cancelled the booking on ${dayLabel(sent.date)} in ${link.sectionName ?? "its area"}, because the event isn't on that day any more.${sendFrom ? "" : ` What to do: add the booking for ${dayLabel(d.date)} in Now Book It yourself, or change the event and VenueFlow will try again.`}`,
+    bookingId: b?.id ?? null,
+    dedupe: [run.plan.bookingId, d.sectionId, sent.date, d.date],
+  });
+}
+
+// ─── Checks (reads only) ─────────────────────────────────────────────────────
+
+async function checkDrift(run: Run, link: NbiLink): Promise<NbiLink | null> {
+  if (link.state !== "live" || !link.nbiReservationId) return link;
+  let r: Reservation;
+  try {
+    r = await run.ctx.client.getReservation(link.nbiReservationId);
+  } catch (e) {
+    if (isNbiError(e) && e.kind === "not_found") { await markCancelledInNbi(run, link, "removed"); return null; }
+    rethrow(e, run);
+  }
+  if (r.status === "X") { await markCancelledInNbi(run, link, "cancelled (or moved to another day)"); return null; }
+  if (r.status === "NS") { await markCancelledInNbi(run, link, "marked as a no-show"); return null; }
+  const sent = sentOf(link);
+  const diffs: string[] = [];
+  const had: string[] = [];
+  if (sent) {
+    const expected = `${sent.date}T${sent.slotTime}`;
+    if (r.bookingDateTime && r.bookingDateTime !== expected) {
+      const sameDay = r.bookingDateTime.slice(0, 10) === sent.date;
+      diffs.push(sameDay ? timeLabel(r.bookingDateTime.slice(11, 16)) : `${dayLabel(r.bookingDateTime.slice(0, 10))} at ${timeLabel(r.bookingDateTime.slice(11, 16))}`);
+      had.push(sameDay ? timeLabel(sent.slotTime) : `${dayLabel(sent.date)} at ${timeLabel(sent.slotTime)}`);
+    }
+    if (typeof r.partySize === "number" && r.partySize !== sent.partySize) { diffs.push(`${r.partySize} guests`); had.push(`${sent.partySize} guests`); }
+  }
+  const driftNote = diffs.length ? `Changed in Now Book It: now ${diffs.join(", ")}. VenueFlow sent ${had.join(", ")}.` : null;
+  const row = await updateLinkRow(run, link.id, { observed: observedOf(r), driftNote });
+  if (driftNote && driftNote !== link.driftNote) {
+    run.lines.push({ action: "check", outcome: "info", linkId: link.id, summary: `${link.sectionName ?? link.sectionId} · ${driftNote}` });
+    if (!run.ctx.preview) {
+      await raiseNbiAlert(run.ctx.ownerId, {
+        kind: NBI_ALERT_KINDS.changed,
+        title: `${run.who}'s booking was changed in Now Book It (${link.sectionName ?? "its area"})`,
+        body: `${driftNote}\n\nVenueFlow hasn't changed the event. What to do: if Now Book It is right, update the event in VenueFlow. If VenueFlow is right, open the event and press "Send now" to put VenueFlow's version back.`,
+        bookingId: run.data.booking?.id ?? null,
+        dedupe: [link.id, r.bookingDateTime, r.partySize],
+      });
+    }
+  }
+  return row;
+}
+
+async function checkArea(run: Run, d: DesiredReservation, link: NbiLink | null) {
+  let result;
+  try {
+    result = await checkAreaOpen(run.ctx.client, d);
+  } catch (e) {
+    if (failureKind(e) === "refused") return; // e.g. the window is already in the past
+    rethrow(e, run);
+  }
+  const title = areaOpenTitle(d, run.who);
+  if (link) await updateLinkRow(run, link.id, { areaOpen: result.open, areaCheckedAt: new Date(), areaNote: result.open ? title.slice(0, 300) : null });
+  if (result.open) {
+    run.lines.push({ action: "check", outcome: "info", linkId: link?.id ?? null, summary: `${say(d)} · can still be booked online ${rangeLabel(d.clearFrom, d.clearTo)}: block it out in Now Book It` });
+    if (!run.ctx.preview && link) {
+      await raiseNbiAlert(run.ctx.ownerId, {
+        kind: NBI_ALERT_KINDS.areaOpen,
+        title,
+        body: areaOpenWhatToDo(d, result.times),
+        bookingId: run.plan.bookingId,
+        dedupe: [run.plan.bookingId, d.sectionId, d.date],
+      });
+    }
+  } else {
+    run.lines.push({ action: "check", outcome: "info", linkId: link?.id ?? null, summary: `${say(d)} · closed to online bookings during the function` });
+    if (link) await settleNbiAlert(run.ctx.ownerId, NBI_ALERT_KINDS.areaOpen, run.plan.bookingId, d.sectionId, d.date);
+  }
+}
+
+// ─── Plans with something to fix ─────────────────────────────────────────────
+
+async function raiseProblems(run: Run) {
+  const { plan } = run;
+  if (run.ctx.preview || plan.problems.length === 0 || !run.data.booking) return;
+  const day = plan.reservations[0]?.date;
+  await raiseNbiAlert(run.ctx.ownerId, {
+    kind: NBI_ALERT_KINDS.needsMapping,
+    title: `${run.who}${day ? ` (${dayLabel(day)})` : ""} needs a fix before Now Book It can be kept up to date`,
+    body: `${plan.problems.map(p => p.message).join("\n\n")}\n\nVenueFlow hasn't cancelled or changed anything in Now Book It because of this.`,
+    bookingId: run.data.booking.id,
+    dedupe: [plan.bookingId, ...plan.problems.map(p => p.message)],
+  });
+}
+
+// ─── Live run ────────────────────────────────────────────────────────────────
+
+async function liveRun(run: Run) {
+  const { plan, ctx } = run;
+  const active = () => [...run.links.values()].filter(l => l.connectionKey === ctx.connectionKey && ACTIVE.includes(l.state));
+
+  // Unfinished business first: lost answers, and bookings a move replaced.
+  for (const l of active()) {
+    let link = l;
+    if (link.pendingRefToken) link = await resolvePending(run, link);
+    if ((link.toCancelIds ?? []).length) link = await cancelLeftovers(run, link);
+  }
+  if (run.opts.checkDrift) for (const l of active()) await checkDrift(run, l);
+
+  if (plan.kind === "cancel") {
+    for (const l of active()) await cancelLink(run, l, plan.reason === "deleted" ? "the event was deleted" : "the event was cancelled");
+    for (const l of [...run.links.values()].filter(x => x.connectionKey === ctx.connectionKey && x.state === "failed")) {
+      await updateLinkRow(run, l.id, { state: "cancelled" });
+    }
+    return;
+  }
+  if (plan.kind === "leave") {
+    if (active().length) await raiseProblems(run);
+    return;
+  }
+  // "Send now": what Now Book It refused before is tried again.
+  if (run.opts.retryRefused) {
+    for (const l of [...run.links.values()].filter(x => x.connectionKey === ctx.connectionKey && x.state === "failed")) {
+      await updateLinkRow(run, l.id, { state: "cancelled" });
+    }
+  }
+  const wanted = new Map(plan.reservations.map(d => [d.linkKey, d]));
+  const byKey = new Map(active().map(l => [l.linkKey, l]));
+  const missing = plan.reservations.filter(d => !byKey.has(d.linkKey));
+  const extra = active().filter(l => !wanted.has(l.linkKey));
+  // A different area for the event: move the booking rather than cancel and
+  // re-add (only when every space was worked out).
+  const pairs: [NbiLink, DesiredReservation][] = [];
+  if (!plan.freeze) {
+    for (const l of extra.filter(x => x.state === "live" && x.nbiReservationId)) {
+      const d = missing.find(m => !pairs.some(p => p[1] === m) && !blockedKey(run, m.linkKey));
+      if (d) pairs.push([l, d]);
+    }
+  }
+  for (const [l, d] of pairs) await update(run, l, d);
+
+  for (const d of plan.reservations) {
+    if (pairs.some(p => p[1] === d)) continue;
+    const link = byKey.get(d.linkKey);
+    if (link && link.state === "live" && link.nbiReservationId) { await update(run, link, d); await patchStatus(run, run.links.get(link.id)!, d); continue; }
+    if (link && link.state === "pending" && !link.nbiReservationId) { await create(run, d, link); continue; }
+    if (link) continue;
+    const blocked = blockedKey(run, d.linkKey);
+    if (blocked === "nbi_cancelled") {
+      run.lines.push({ action: "skip", outcome: "info", summary: `${say(d)} · cancelled in Now Book It, so not added again. Press "Send again" on the event if it should be.` });
+      continue;
+    }
+    if (blocked === "refused" && !run.opts.retryRefused) {
+      const failed = latestFailed(run, d.linkKey);
+      if (failed?.refusedHash === d.hash) continue;
+      if (failed) await updateLinkRow(run, failed.id, { state: "cancelled" });
+    }
+    await create(run, d, null);
+  }
+  if (!plan.freeze) {
+    for (const l of extra) {
+      if (pairs.some(p => p[0] === l)) continue;
+      await cancelLink(run, run.links.get(l.id)!, "the event no longer uses this area");
+    }
+  }
+  await raiseProblems(run);
+
+  // Keep-clear areas: check after anything was sent or moved, or when asked.
+  for (const d of plan.reservations.filter(x => x.keepClear)) {
+    const link = active().find(l => l.linkKey === d.linkKey && l.state === "live");
+    if (!link) continue;
+    if (run.touched.has(d.linkKey) || run.opts.checkAreas) await checkArea(run, d, link);
+  }
+}
+
+function latestFailed(run: Run, key: string): NbiLink | undefined {
+  return [...run.links.values()].filter(l => l.connectionKey === run.ctx.connectionKey && l.linkKey === key && l.state === "failed").sort((a, b) => b.id - a.id)[0];
+}
+
+/** Why a missing area isn't simply added: cancelled in Now Book It (until
+ *  "Send again"), or refused before. */
+function blockedKey(run: Run, key: string): "nbi_cancelled" | "refused" | null {
+  const rows = [...run.links.values()].filter(l => l.connectionKey === run.ctx.connectionKey && l.linkKey === key).sort((a, b) => b.id - a.id);
+  const latest = rows[0];
+  if (!latest) return null;
+  if (latest.state === "nbi_cancelled") return "nbi_cancelled";
+  if (latest.state === "failed") return "refused";
+  return null;
+}
+
+// ─── Preview run ─────────────────────────────────────────────────────────────
+
+async function previewRun(run: Run) {
+  const { plan, ctx } = run;
+  const paused = ctx.writesPaused && ctx.row.mode === "live" ? ` (${WRITES_PAUSED_MESSAGE})` : "";
+  const would = (summary: string, action: SyncLine["action"] = "create") => run.lines.push({ action, outcome: "would", summary: `${summary}${paused}` });
+  const active = [...run.links.values()].filter(l => l.connectionKey === ctx.connectionKey && ACTIVE.includes(l.state));
+  if (run.opts.checkDrift) for (const l of active) await checkDrift(run, l);
+  if (plan.kind === "cancel") {
+    for (const l of active) would(`${l.sectionName ?? l.sectionId} · would cancel the booking in Now Book It (${plan.reason === "deleted" ? "the event was deleted" : "the event was cancelled"})`, "cancel");
+    return;
+  }
+  if (plan.kind === "leave") {
+    run.lines.push({ action: "skip", outcome: "info", summary: plan.message });
+    return;
+  }
+  const byKey = new Map(active.map(l => [l.linkKey, l]));
+  for (const d of plan.reservations) {
+    const link = byKey.get(d.linkKey);
+    const sent = link ? sentOf(link) : null;
+    if (sent && link?.nbiReservationId) {
+      if (hashFields(fieldsOf(sent)) === d.hash) continue;
+      would(`${say(d)} · would change ${describeChanges(changesFor(sent, d), sent, d)}`, "update");
+      continue;
+    }
+    if (blockedKey(run, d.linkKey) === "nbi_cancelled") { run.lines.push({ action: "skip", outcome: "info", summary: `${say(d)} · cancelled in Now Book It, so not added again` }); continue; }
+    if (d.sendFrom && d.sendFrom > run.today) { would(`${say(d)} · would send it from ${dayLabel(d.sendFrom)} (Now Book It doesn't take bookings that far ahead yet)`, "wait"); continue; }
+    let found: { slot: ChosenSlot | null; dayHasServices: boolean };
+    try {
+      found = await findSlot(run, d);
+    } catch (e) {
+      if (failureKind(e) !== "refused") rethrow(e, run);
+      run.lines.push({ action: "refused", outcome: "would", summary: `${say(d)} · wouldn't be added: ${refusal(e as NbiError, d).text}` });
+      continue;
+    }
+    if (!found.slot) {
+      const from = await deferredFrom(run, d);
+      if (from && from > run.today) { would(`${say(d)} · would send it from ${dayLabel(from)} (Now Book It doesn't take bookings that far ahead yet)`, "wait"); continue; }
+      run.lines.push({ action: "refused", outcome: "would", summary: `${say(d)} · wouldn't fit: Now Book It has no table free for ${d.partySize} within an hour of ${timeLabel(d.startTime)}` });
+      continue;
+    }
+    const off = found.slot.time !== d.startTime ? ` (Now Book It's nearest time to ${timeLabel(d.startTime)})` : "";
+    would(`${say(d)} · would add ${d.partySize} guests at ${timeLabel(found.slot.time)}${off}${d.fields.statusId ? ", confirmed" : ""}`);
+    if (d.keepClear) await checkArea(run, d, null);
+  }
+  for (const l of active.filter(x => !plan.reservations.some(d => d.linkKey === x.linkKey))) {
+    if (plan.freeze) continue;
+    would(`${l.sectionName ?? l.sectionId} · would cancel the booking (the event no longer uses this area)`, "cancel");
+  }
+  if (run.opts.checkAreas) {
+    for (const d of plan.reservations.filter(x => x.keepClear)) {
+      const link = active.find(l => l.linkKey === d.linkKey && l.state === "live");
+      if (link) await checkArea(run, d, link);
+    }
+  }
+}
+
+// ─── Entry point ─────────────────────────────────────────────────────────────
+
+/** Work out and (unless Preview only) send what Now Book It should have for
+ *  one event. Never throws for Now Book It failures: the result says what to
+ *  do next (retry at a time, or paused). Callers serialise per event. */
+export async function reconcileBooking(ownerId: number, bookingId: number, opts: ReconcileOptions = {}): Promise<ReconcileResult> {
+  const ctx = await loadContext(ownerId, opts);
+  if (!("client" in ctx)) return { outcome: ctx.outcome, message: ctx.message, lines: [], plan: null, preview: true };
+  const data = await loadBookingData(ownerId, bookingId);
+  const plan = planFor(ctx, data, bookingId);
+  const run: Run = {
+    ctx, data, plan, opts, lines: [], links: new Map(data.links.map(l => [l.id, l])), touched: new Set(),
+    today: localStamp(ctx.now, ctx.tz).slice(0, 10), who: eventName(data.booking?.firstName),
+  };
+  let result: ReconcileResult = { outcome: "done", lines: run.lines, plan, preview: ctx.preview };
+  try {
+    if (ctx.preview) await previewRun(run); else await liveRun(run);
+  } catch (e) {
+    if (e instanceof AuthStop) {
+      await pauseForAuth(ctx, e.err);
+      run.lines.push({ action: "error", outcome: "failed", summary: "Now Book It refused the key, so sending is paused until a new key is tested", httpStatus: e.err.status, requestId: e.err.requestId });
+      result = { outcome: "paused", message: describeFailure(e.err, ctx.row.venueId).message, lines: run.lines, plan, preview: ctx.preview };
+    } else if (e instanceof RetryLater) {
+      result = { outcome: "retry", retryAt: e.at, message: e.why, lines: run.lines, plan, preview: ctx.preview };
+    } else {
+      throw e;
+    }
+  } finally {
+    try {
+      await writeSyncLines(ownerId, bookingId, run.lines, { preview: ctx.preview });
+    } catch (err) {
+      console.error(`[nbi] couldn't write the sync log for owner ${ownerId} (non-fatal):`, err);
+    }
+  }
+  return result;
+}
+
+/** Links for one event, for the event panel. */
+export async function linksFor(ownerId: number, bookingId: number): Promise<NbiLink[]> {
+  const db = await getDb();
+  if (!db) return [];
+  return db.select().from(nbiLinks).where(and(eq(nbiLinks.ownerId, ownerId), eq(nbiLinks.bookingId, bookingId))).orderBy(asc(nbiLinks.id));
+}
+
+/** Bookings with something sent to (or waiting for) the current connection. */
+export async function bookingIdsWithActiveLinks(ownerId: number, connectionKey: string): Promise<number[]> {
+  const db = await getDb();
+  if (!db) return [];
+  const rows = await db.selectDistinct({ bookingId: nbiLinks.bookingId }).from(nbiLinks)
+    .where(and(eq(nbiLinks.ownerId, ownerId), eq(nbiLinks.connectionKey, connectionKey), inArray(nbiLinks.state, ACTIVE)));
+  return rows.map(r => r.bookingId);
+}
