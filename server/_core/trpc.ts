@@ -37,6 +37,8 @@ export function isDatabaseError(error: { message: string; cause?: unknown }): bo
 const FIELD_LABELS: Record<string, string> = {
   firstName: "First name", lastName: "Last name", email: "Email", phone: "Phone",
   company: "Company", message: "Message", guestCount: "Guest count", eventDate: "Event date",
+  // Settings → Integrations → Now Book It.
+  apiKey: "API key", venueId: "Venue ID",
   ...ENQUIRY_FIELD_LABELS,
 };
 
@@ -120,6 +122,7 @@ const STAFF_BLOCKED_READ_PREFIXES = [
   "apiTokens.",      // API tokens act as the owner
   "portal.",         // client portal links show the client's money
   "tasks.searchLinks", // client names + emails, only needed to create/edit tasks
+  "nbi.",            // Now Book It connection: venue id, key status, sync settings
 ];
 /** Mutations a staff login MAY perform (none today — read-only by choice). */
 const STAFF_ALLOWED_MUTATIONS: string[] = [];

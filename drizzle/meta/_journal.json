@@ -728,6 +728,13 @@
       "when": 1793200000000,
       "tag": "0107_lead_last_reply_at",
       "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1793300000000,
+      "tag": "0108_nbi_platform",
+      "breakpoints": true
     }
   ]
 }

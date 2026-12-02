@@ -51,6 +51,7 @@ import EnquiryFilterBar from "@/components/EnquiryFilterBar";
 import EnquiryDrawerExtras from "@/components/EnquiryDrawerExtras";
 import { type UpcomingEventRow } from "@/components/TodayPanel";
 import XeroSettingsCard from "@/components/XeroSettingsCard";
+import NowBookItConnection from "@/components/NowBookItConnection";
 import FloorPlanEditor, { type CanvasData } from "@/components/FloorPlanEditor";
 import EventSpendSection from "@/components/EventSpendSection";
 import XeroPushModal from "@/components/XeroPushModal";
@@ -8192,8 +8193,19 @@ export default function Dashboard() {
                   {/* ── Claude / MCP ── (API tokens act as the owner) */}
                   {!isTeamMember && <ApiTokensSection />}
 
-                  {/* ── NowBookIt ── */}
-                  <div className="dante-card overflow-hidden">
+                  {/* ── Now Book It: new connection (platform API, owner only) ── */}
+                  <NowBookItConnection widgetVenueId={(venueSettings as any)?.nbiVenueId ?? null} />
+
+                  {/* ── NowBookIt: older connection (public booking widget), kept as it was ── */}
+                  <details className="group" id="nbi-older-connection">
+                    <summary className="dante-card list-none [&::-webkit-details-marker]:hidden cursor-pointer min-h-[44px] px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-cormorant font-semibold text-base text-ink">Older connection (booking widget)</span>
+                      <span className="flex items-center gap-2 font-dm text-[12px] text-ink/70">
+                        {nbiConnected ? (nbiEnabled ? "On: confirmed bookings go through the booking widget" : "Paused") : "Not set up"}
+                        <ChevronDown className="w-4 h-4 transition-transform group-open:rotate-180" aria-hidden="true" />
+                      </span>
+                    </summary>
+                  <div className="dante-card overflow-hidden mt-2">
                     <div className="p-4 flex items-center justify-between">
                       <div className="flex items-center gap-3">
                         <div className="w-10 h-10 rounded bg-[#e8f0fb] flex items-center justify-center flex-shrink-0">
@@ -8450,6 +8462,7 @@ export default function Dashboard() {
                       )}
                     </div>
                   </div>
+                  </details>
 
                   {/* ── Xero (live) ── */}
                   <XeroSettingsCard />

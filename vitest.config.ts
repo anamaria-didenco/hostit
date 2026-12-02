@@ -15,5 +15,8 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["server/**/*.test.ts", "server/**/*.spec.ts"],
+    // No test may reach a real NowBookIt server (fetch, http and https all
+    // throw for *.nowbookit.com). See server/nbiGuard.test.ts.
+    setupFiles: ["server/test/blockRealNbi.ts"],
   },
 });
