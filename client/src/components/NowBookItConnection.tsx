@@ -154,6 +154,12 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
             <span>This VenueFlow server talks to a local test copy of Now Book It, not the real one.</span>
           </p>
         )}
+        {!conn.localTestServer && !conn.canReachNbi && (
+          <p className="font-dm text-[12px] text-amber-950 bg-amber-50 border border-amber-300 rounded px-3 py-2 flex gap-2">
+            <Info className="w-4 h-4 flex-shrink-0 mt-0.5" aria-hidden="true" />
+            <span>This copy of VenueFlow can't contact Now Book It, so a connection test here won't reach it. Only the live VenueFlow server can.</span>
+          </p>
+        )}
         {!conn.canStoreKeys && (
           <p role="alert" className="font-dm text-[13px] text-red-800 bg-red-50 border border-red-300 rounded px-3 py-2">
             VenueFlow's server isn't set up to store keys safely yet, so a key can't be saved. Ask whoever runs VenueFlow to check APP_SECRETS_KEY.

@@ -19,7 +19,7 @@ import {
   catalogStatuses, catalogTags, defaultConfirmedStatusId, readCatalog, scanCatalog, venueToday, type NbiCatalog,
 } from "./catalog";
 import {
-  apiKeyContext, clientFor, describeFailure, describeWebhooks, getConnectionRow, parseBufferMinutes, readApiKey, saveConnection,
+  apiKeyContext, canReachNbi, clientFor, describeFailure, describeWebhooks, getConnectionRow, parseBufferMinutes, readApiKey, saveConnection,
   sealApiKey, UNREADABLE_KEY_MESSAGE, usingLocalTestServer, type NbiMode, type NbiStatus,
 } from "./connection";
 
@@ -69,6 +69,9 @@ function connectionView(row: NbiConnection | null) {
     catalogFetchedAt: row?.catalogFetchedAt ?? null,
     /** Requests go to a local test copy of Now Book It (NBI_PLATFORM_BASE_URL). */
     localTestServer: usingLocalTestServer(),
+    /** False on a copy of VenueFlow that may not contact Now Book It at all
+     *  (not the hosted server, and no local test copy). */
+    canReachNbi: canReachNbi(),
     /** False when APP_SECRETS_KEY is set but not valid. */
     canStoreKeys: canStoreKeys(),
   };

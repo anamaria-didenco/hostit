@@ -7,9 +7,13 @@
  * {origin} is https://platform.nowbookit.com, or https://platform.uat.nowbookit.com
  * for Now Book It's test system. NBI_PLATFORM_BASE_URL may replace it, but only
  * with an address on this computer (a local fake for tests and try-outs).
- * The live system is refused outside a production server unless
- * NBI_ALLOW_PROD_FROM_DEV=true, so a developer's laptop can't write into a
- * real diary by accident.
+ *
+ * Both real hosts are refused unless this is the hosted VenueFlow server
+ * (Render sets RENDER=true) or NBI_ALLOW_REAL_HOSTS=true, so a local or test
+ * copy of VenueFlow never calls Now Book It, even with NODE_ENV=production.
+ * On top of that, the live system is refused outside a production server
+ * unless NBI_ALLOW_PROD_FROM_DEV=true, so a developer's laptop can't write
+ * into a real diary by accident.
  *
  * Every request is paced (per key and overall), has a timeout, honours a 429's
  * Retry-After, and failures come back as an NbiError with a kind. The key is
@@ -67,15 +71,22 @@ export type OriginOptions = {
   nodeEnv?: string;
   /** NBI_ALLOW_PROD_FROM_DEV === "true". */
   allowProdFromDev?: boolean;
+  /** RENDER === "true" (the hosted server) or NBI_ALLOW_REAL_HOSTS === "true".
+   *  Without it neither real Now Book It host is used. */
+  allowRealHosts?: boolean;
 };
 
-function originOptionsFromEnv(): Required<OriginOptions> {
+export function originOptionsFromEnv(): Required<OriginOptions> {
   return {
     override: process.env.NBI_PLATFORM_BASE_URL ?? "",
     nodeEnv: process.env.NODE_ENV ?? "",
     allowProdFromDev: process.env.NBI_ALLOW_PROD_FROM_DEV === "true",
+    allowRealHosts: process.env.RENDER === "true" || process.env.NBI_ALLOW_REAL_HOSTS === "true",
   };
 }
+
+export const REAL_HOSTS_REFUSED_MESSAGE =
+  "This copy of VenueFlow isn't allowed to contact Now Book It. Only the live VenueFlow server can. (For a local test copy of Now Book It, set NBI_PLATFORM_BASE_URL.)";
 
 /** The origin requests go to, or an NbiError("config") when not allowed. */
 export function resolveNbiOrigin(env: NbiEnv, opts: OriginOptions = originOptionsFromEnv()): { origin: string; local: boolean } {
@@ -92,6 +103,7 @@ export function resolveNbiOrigin(env: NbiEnv, opts: OriginOptions = originOption
     return { origin: u.origin, local: true };
   }
   if (env !== "production" && env !== "uat") throw new NbiError("config", "Unknown Now Book It system.");
+  if (!opts.allowRealHosts) throw new NbiError("config", REAL_HOSTS_REFUSED_MESSAGE);
   if (env === "production" && opts.nodeEnv !== "production" && !opts.allowProdFromDev) {
     throw new NbiError("config", "The live Now Book It system can only be used from the live VenueFlow server. Use Now Book It's test system, or a local test copy.");
   }

@@ -7,7 +7,7 @@ import { getDb } from "../db";
 import { nbiConnections, type NbiConnection } from "../../drizzle/schema";
 import { open, seal, UNREADABLE_KEY_MESSAGE } from "./secretBox";
 import {
-  createPlatformClient, defaultNbiLimiter, NbiError, type NbiRateLimiter, type NbiTransport, type PlatformClient, type WebhooksProbe,
+  createPlatformClient, defaultNbiLimiter, NbiError, resolveNbiOrigin, type NbiRateLimiter, type NbiTransport, type PlatformClient, type WebhooksProbe,
 } from "./platformClient";
 import type { NbiEnv } from "./types";
 
@@ -75,9 +75,16 @@ export function clientFor(row: Pick<NbiConnection, "env" | "venueId">, apiKey: s
   });
 }
 
-/** True when NBI_PLATFORM_BASE_URL points requests at a local test copy. */
+/** True when a valid NBI_PLATFORM_BASE_URL points requests at a local test
+ *  copy. An override that isn't allowed doesn't count: every call fails. */
 export function usingLocalTestServer(): boolean {
-  return !!(process.env.NBI_PLATFORM_BASE_URL ?? "").trim();
+  try { return resolveNbiOrigin("uat").local; } catch { return false; }
+}
+
+/** False when this server may not contact Now Book It at all: no local test
+ *  copy, and the real hosts are refused (not the hosted server). */
+export function canReachNbi(): boolean {
+  try { resolveNbiOrigin("uat"); return true; } catch { return false; }
 }
 
 // ─── Words for the owner ─────────────────────────────────────────────────────

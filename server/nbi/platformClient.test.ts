@@ -38,8 +38,36 @@ beforeEach(() => {
 
 describe("where requests go", () => {
   it("uses the documented hosts for each system", () => {
-    expect(resolveNbiOrigin("production", { nodeEnv: "production" })).toEqual({ origin: "https://platform.nowbookit.com", local: false });
-    expect(resolveNbiOrigin("uat", { nodeEnv: "development" })).toEqual({ origin: "https://platform.uat.nowbookit.com", local: false });
+    expect(resolveNbiOrigin("production", { nodeEnv: "production", allowRealHosts: true })).toEqual({ origin: "https://platform.nowbookit.com", local: false });
+    expect(resolveNbiOrigin("uat", { nodeEnv: "development", allowRealHosts: true })).toEqual({ origin: "https://platform.uat.nowbookit.com", local: false });
+  });
+
+  it("neither real host is used unless this is the hosted server (RENDER) or it is explicitly allowed", () => {
+    // A local or test copy started with NODE_ENV=production and no override.
+    for (const env of ["production", "uat"] as const) {
+      expect(() => resolveNbiOrigin(env, { nodeEnv: "production" }), env).toThrow(/isn't allowed to contact Now Book It/);
+      expect(() => resolveNbiOrigin(env, { nodeEnv: "production", allowRealHosts: false }), env).toThrow(NbiError);
+    }
+    // The settings read from the environment: RENDER=true is the hosted server.
+    const saved = { RENDER: process.env.RENDER, NBI_ALLOW_REAL_HOSTS: process.env.NBI_ALLOW_REAL_HOSTS, NBI_PLATFORM_BASE_URL: process.env.NBI_PLATFORM_BASE_URL, NODE_ENV: process.env.NODE_ENV };
+    try {
+      delete process.env.NBI_PLATFORM_BASE_URL;
+      process.env.NODE_ENV = "production";
+      delete process.env.RENDER; delete process.env.NBI_ALLOW_REAL_HOSTS;
+      expect(() => resolveNbiOrigin("production")).toThrow(/isn't allowed to contact Now Book It/);
+      expect(() => resolveNbiOrigin("uat")).toThrow(/isn't allowed to contact Now Book It/);
+      expect(() => createPlatformClient({ env: "uat", venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, limiter: null })).toThrow(/isn't allowed to contact Now Book It/);
+      process.env.RENDER = "true";
+      expect(resolveNbiOrigin("production").origin).toBe("https://platform.nowbookit.com");
+      delete process.env.RENDER;
+      process.env.NBI_ALLOW_REAL_HOSTS = "true";
+      expect(resolveNbiOrigin("uat").origin).toBe("https://platform.uat.nowbookit.com");
+      // The live-system rule still applies on top.
+      process.env.NODE_ENV = "development";
+      expect(() => resolveNbiOrigin("production")).toThrow(/live Now Book It system/);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    }
   });
 
   it("an override may only point at this computer", () => {
@@ -55,9 +83,11 @@ describe("where requests go", () => {
   });
 
   it("the live system is refused outside a production server unless explicitly allowed", () => {
-    expect(() => resolveNbiOrigin("production", { nodeEnv: "development" })).toThrow(/live Now Book It system/);
-    expect(() => resolveNbiOrigin("production", { nodeEnv: "test" })).toThrow(NbiError);
-    expect(resolveNbiOrigin("production", { nodeEnv: "development", allowProdFromDev: true }).origin).toBe("https://platform.nowbookit.com");
+    expect(() => resolveNbiOrigin("production", { nodeEnv: "development", allowRealHosts: true })).toThrow(/live Now Book It system/);
+    expect(() => resolveNbiOrigin("production", { nodeEnv: "test", allowRealHosts: true })).toThrow(NbiError);
+    expect(resolveNbiOrigin("production", { nodeEnv: "development", allowProdFromDev: true, allowRealHosts: true }).origin).toBe("https://platform.nowbookit.com");
+    // allowProdFromDev alone doesn't open the real hosts.
+    expect(() => resolveNbiOrigin("production", { nodeEnv: "development", allowProdFromDev: true })).toThrow(/isn't allowed to contact Now Book It/);
   });
 
   it("only the two platform hosts (https) and this computer are allowed", () => {
