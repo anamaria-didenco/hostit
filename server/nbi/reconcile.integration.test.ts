@@ -475,6 +475,25 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect(await alerts(NBI_ALERT_KINDS.conflict)).toEqual([]);
   });
 
+  it("the daily sweep sends a waiting event once Now Book It takes it, however far ahead the event is", async () => {
+    const far = nzDay(120);
+    const id = await event({ eventDate: at(far, "18:00"), eventEndDate: at(far, "21:00") });
+    await reconcileBooking(OWNER, id);
+    const [waiting] = await linksOf(id);
+    expect(waiting.state).toBe("pending");
+    // Not due yet: the sweep leaves it.
+    await nbiDailySweep({ ownerId: OWNER });
+    expect(posts()).toEqual([]);
+    // The day it can be sent (both clocks moved on to it, at 10 am).
+    const day = at(waiting.sendFrom!, "10:00");
+    fake = createFakeNbi({ now: () => day });
+    __setNbiTransportForTests(fake.fetch);
+    await nbiDailySweep({ ownerId: OWNER, now: day });
+    expect(live()).toHaveLength(1);
+    expect(live()[0].bookingDateTime).toBe(`${far}T18:00:00`);
+    expect((await linksOf(id))[0]).toMatchObject({ state: "live", sendFrom: null });
+  });
+
   it("keep clear: an area guests can still book online raises an alert with what to do", async () => {
     await (await db()).update(nbiAreaMappings).set({ keepClear: true, setupMinutes: 30, packdownMinutes: 30 }).where(eq(nbiAreaMappings.ownerId, OWNER));
     const id = await event();

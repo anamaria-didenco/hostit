@@ -32,8 +32,9 @@ import { loadBookingData, loadContext, linksFor, bookingIdsWithActiveLinks, plan
 import { reconcileLocked } from "./jobs";
 import { clearQueue, enqueueBookings } from "./queue";
 import { bookingSyncLog, recentSyncLog } from "./syncLog";
-import { dayLabel, timeLabel } from "./plan";
-import { gte, lte, ne, asc } from "drizzle-orm";
+import { dayLabel, rangeLabel, timeLabel } from "./plan";
+import { areaOpenWhatToDo } from "./blockoutCheck";
+import { gte, asc } from "drizzle-orm";
 import { currentKeyId, open, SecretBoxConfigError } from "./secretBox";
 import { NBI_VENUE_ID_RE, probeWebhooks } from "./platformClient";
 import {
@@ -471,9 +472,10 @@ export const nbiRouter = router({
     return rows.map(r => ({ id: r.id, at: r.at, bookingId: r.bookingId, action: r.action, outcome: r.outcome, preview: r.preview, summary: r.summary, requestId: r.requestId }));
   }),
 
-  /** Confirmed events in the next 90 days and where each stands, for
-   *  "Send existing events". Worked out here only; nothing is asked of Now
-   *  Book It until the owner checks or sends. */
+  /** Confirmed events still to come and where each stands, for "Send
+   *  existing events". Worked out here only; nothing is asked of Now Book It
+   *  until the owner checks or sends. One further ahead than Now Book It
+   *  takes bookings is sent later, by itself. */
   existingEvents: ownerProcedure.query(async ({ ctx }) => {
     const ownerId = ctx.user.id;
     const ready = await loadContext(ownerId, { forcePreview: true });
@@ -481,7 +483,7 @@ export const nbiRouter = router({
     const db = (await getDb())!;
     const now = new Date();
     const rows = await db.select({ id: bookings.id, leadId: bookings.leadId, eventType: bookings.eventType, email: bookings.email }).from(bookings).where(and(
-      eq(bookings.ownerId, ownerId), eq(bookings.status, "confirmed"), gte(bookings.eventDate, now), lte(bookings.eventDate, new Date(now.getTime() + 90 * 86_400_000)),
+      eq(bookings.ownerId, ownerId), eq(bookings.status, "confirmed"), gte(bookings.eventDate, now),
     )).orderBy(asc(bookings.eventDate)).limit(200);
     const events = [];
     for (const r of rows.filter(x => !isImportedBooking(x))) {
@@ -559,6 +561,10 @@ export const nbiRouter = router({
           areas: p.reservations.map(d => ({
             linkKey: d.linkKey, sectionName: d.sectionName, partySize: d.partySize, day: dayLabel(d.date), time: timeLabel(d.startTime),
             keepClear: d.keepClear, sendFrom: d.sendFrom ? dayLabel(d.sendFrom) : null,
+            /** The keep-clear window in words ("5–11 pm"), and what to do
+             *  when online guests can still book it. */
+            clearWindow: rangeLabel(d.clearFrom, d.clearTo),
+            whatToDo: d.keepClear ? areaOpenWhatToDo(d, []) : null,
           })),
         };
       } else if (!(await ownsBooking(ownerId, input.bookingId))) {
