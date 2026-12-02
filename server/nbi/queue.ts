@@ -14,7 +14,7 @@ import { nbiConnections, nbiQueue } from "../../drizzle/schema";
 
 export const LEASE_MS = 5 * 60_000;
 
-export type Claimed = { id: number; ownerId: number; bookingId: number; version: number; attempts: number; reason: string | null };
+export type Claimed = { id: number; ownerId: number; bookingId: number; version: number; attempts: number; reason: string | null; requestedAt: Date | null };
 
 /** Queue events for the owner, if the new connection isn't Off. */
 export async function enqueueBookings(ownerId: number, bookingIds: number[], reason: string): Promise<number> {
@@ -54,7 +54,7 @@ export async function claimDue(limit = 20, now = new Date(), ownerId?: number): 
   const rows = await db.update(nbiQueue)
     .set({ leaseUntil: lease, nextAttemptAt: lease })
     .where(inArray(nbiQueue.id, due))
-    .returning({ id: nbiQueue.id, ownerId: nbiQueue.ownerId, bookingId: nbiQueue.bookingId, version: nbiQueue.version, attempts: nbiQueue.attempts, reason: nbiQueue.reason });
+    .returning({ id: nbiQueue.id, ownerId: nbiQueue.ownerId, bookingId: nbiQueue.bookingId, version: nbiQueue.version, attempts: nbiQueue.attempts, reason: nbiQueue.reason, requestedAt: nbiQueue.requestedAt });
   return rows;
 }
 
@@ -70,12 +70,13 @@ export async function finishClaim(c: Claimed): Promise<boolean> {
   return gone.length > 0;
 }
 
-/** Try again at `at` (a newer change keeps its own, sooner, time). */
-export async function retryClaim(c: Claimed, at: Date): Promise<void> {
+/** Try again at `at` (a newer change keeps its own, sooner, time).
+ *  `countTry: false` for waiting that isn't a failure (sending paused). */
+export async function retryClaim(c: Claimed, at: Date, opts: { countTry?: boolean } = {}): Promise<void> {
   const db = await getDb();
   if (!db) return;
   await db.update(nbiQueue)
-    .set({ nextAttemptAt: at, leaseUntil: null, attempts: sql`${nbiQueue.attempts} + 1` })
+    .set({ nextAttemptAt: at, leaseUntil: null, attempts: opts.countTry === false ? sql`${nbiQueue.attempts}` : sql`${nbiQueue.attempts} + 1` })
     .where(and(eq(nbiQueue.id, c.id), eq(nbiQueue.version, c.version)));
   await db.update(nbiQueue).set({ leaseUntil: null }).where(eq(nbiQueue.id, c.id));
 }

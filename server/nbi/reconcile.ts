@@ -249,6 +249,11 @@ export type ReconcileResult = {
   /** Sending for real, but NBI_WRITES_DISABLED stopped every write: the
    *  event must stay queued so it goes out once writes are allowed again. */
   writesPaused?: boolean;
+  /** "Mere's function", for alerts about this run. */
+  who?: string;
+  /** Its bookings in Now Book It before this run, in words ("Fri 18 Dec at
+   *  6:00 pm in Courtyard"), or null. */
+  where?: string | null;
 };
 
 class RetryLater extends Error {
@@ -1282,6 +1287,14 @@ export function midSentence(who: string): string {
   return /^A [a-z]/.test(who) ? `a${who.slice(1)}` : who;
 }
 
+function bookingsInWords(run: Run): string | null {
+  const out = run.data.links
+    .filter(l => l.connectionKey === run.ctx.connectionKey && ACTIVE.includes(l.state))
+    .map(l => { const s = sentOf(l); return s ? `${dayLabel(s.date)} at ${timeLabel(s.slotTime)} in ${l.sectionName ?? l.sectionId}` : null; })
+    .filter((x): x is string => !!x);
+  return out.length ? [...new Set(out)].join("; ") : null;
+}
+
 /** Work out and (unless Preview only) send what Now Book It should have for
  *  one event. Never throws for Now Book It failures: the result says what to
  *  do next (retry at a time, or paused). Callers serialise per event. */
@@ -1295,16 +1308,17 @@ export async function reconcileBooking(ownerId: number, bookingId: number, opts:
     today: localStamp(ctx.now, ctx.tz).slice(0, 10), who: data.booking ? eventName(data.booking.firstName) : "A deleted function",
   };
   const writesPaused = ctx.writesPaused && ctx.row.mode === "live" && !opts.forcePreview;
-  let result: ReconcileResult = { outcome: "done", lines: run.lines, plan, preview: ctx.preview, writesPaused };
+  const where = bookingsInWords(run);
+  let result: ReconcileResult = { outcome: "done", lines: run.lines, plan, preview: ctx.preview, writesPaused, who: run.who, where };
   try {
     if (ctx.preview) await previewRun(run); else await liveRun(run);
   } catch (e) {
     if (e instanceof AuthStop) {
       await pauseForAuth(ctx, e.err);
       run.lines.push({ action: "error", outcome: "failed", summary: "Now Book It refused the key, so sending is paused until a new key is tested", httpStatus: e.err.status, requestId: e.err.requestId });
-      result = { outcome: "paused", message: describeFailure(e.err, ctx.row.venueId).message, lines: run.lines, plan, preview: ctx.preview };
+      result = { outcome: "paused", message: describeFailure(e.err, ctx.row.venueId).message, lines: run.lines, plan, preview: ctx.preview, who: run.who, where };
     } else if (e instanceof RetryLater) {
-      result = { outcome: "retry", retryAt: e.at, message: e.why, lines: run.lines, plan, preview: ctx.preview };
+      result = { outcome: "retry", retryAt: e.at, message: e.why, lines: run.lines, plan, preview: ctx.preview, who: run.who, where };
     } else {
       throw e;
     }

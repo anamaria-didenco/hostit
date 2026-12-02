@@ -517,6 +517,32 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect((await getNeedsAttention(OWNER)).alerts.items.find(x => x.title === a.title)).toBeUndefined();
   });
 
+  it("an event Now Book It keeps failing on stays queued, is tried once a day, and the owner hears once", async () => {
+    const id = await event();
+    fake.failNext({ status: 503, pathIncludes: "/availability", times: 100, body: { detail: "down" } });
+    let now = Date.now() + 1000;
+    const pass = async () => { const out = await processNbiQueue({ ownerId: OWNER, now: new Date(now) }); return out; };
+    for (let i = 0; i < 5; i++) { expect((await pass()).retried).toBe(1); now += 7 * 3600_000; }
+    expect(await pass()).toMatchObject({ daily: 1 });
+    const [row] = await (await db()).select().from(nbiQueue).where(eq(nbiQueue.ownerId, OWNER));
+    expect(row.bookingId).toBe(id);
+    expect(row.nextAttemptAt.getTime()).toBeGreaterThanOrEqual(now + 86_400_000 - 1000);
+    const [a] = await alerts("nbi_conflict");
+    expect(a.title).toBe("VenueFlow couldn't update Now Book It for Mere's function after several tries");
+    expect(a.body).toMatch(/keeps trying once a day/);
+    // A day later, still down: tried again, and no second alert.
+    now += 25 * 3600_000;
+    expect(await pass()).toMatchObject({ daily: 1 });
+    expect(await alerts("nbi_conflict")).toHaveLength(1);
+    // Back up: it goes through, and the alert is settled.
+    fake.clearFaults();
+    now += 25 * 3600_000;
+    expect(await pass()).toMatchObject({ done: 1 });
+    expect(live()).toHaveLength(1);
+    expect(await (await db()).select().from(nbiQueue).where(eq(nbiQueue.ownerId, OWNER))).toEqual([]);
+    expect((await alerts("nbi_conflict"))[0].readAt).not.toBeNull();
+  });
+
   it("a booking imported from Now Book It is never sent back", async () => {
     const id = await event({ eventType: NBI_IMPORT_EVENT_TYPE, leadId: null, email: "nbi-777@unknown.local" });
     const r = await reconcileBooking(OWNER, id);
