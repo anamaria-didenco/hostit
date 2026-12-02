@@ -1130,6 +1130,36 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect(live().map(r => r.bookingDateTime)).toEqual([`${DAY}T18:30:00`]);
   });
 
+  describe("a space never linked to an area, or typed but not in Settings, doesn't stop a move for good", () => {
+    for (const [what, other] of [["never linked to an area", "Garden"], ["not in Settings at all", "Kitchen Bar"]] as const) {
+      it(`a move to another area and day goes through when the other space is ${what}`, async () => {
+        const id = await event({ spaceName: `Courtyard, ${other}`, guestCount: 10 });
+        await reconcileBooking(OWNER, id);
+        const [first] = live();
+        expect([first.requestedSectionId, first.partySize, first.bookingDateTime]).toEqual(["section_courtyard", 10, `${DAY}T18:00:00`]);
+        await setEvent(id, { spaceName: `Restaurant, ${other}`, eventDate: at(DAY2, "18:00"), eventEndDate: at(DAY2, "21:00") });
+        await reconcileBooking(OWNER, id);
+        expect(live().map(r => [r.requestedSectionId, r.partySize, r.bookingDateTime])).toEqual([["section_main", 10, `${DAY2}T18:00:00`]]);
+        expect(posts()).toHaveLength(1); // moved, not cancelled and added again
+        const [todo] = await alerts(NBI_ALERT_KINDS.needsMapping);
+        expect(todo.body).toMatch(/keeps the event's other areas up to date/);
+      });
+    }
+
+    it("a booking sent before its spaces were recorded is never taken as left: held, and the to-do says what", async () => {
+      const id = await event({ spaceName: "Courtyard, Garden", guestCount: 10 });
+      await reconcileBooking(OWNER, id);
+      await (await db()).update(nbiLinks).set({ spaceIds: [], spaceNames: [] }).where(eq(nbiLinks.bookingId, id));
+      const before = fake.writes().length;
+      await setEvent(id, { spaceName: "Restaurant, Garden", eventDate: at(DAY2, "18:00"), eventEndDate: at(DAY2, "21:00") });
+      await reconcileBooking(OWNER, id);
+      expect(fake.writes().length).toBe(before);
+      const [todo] = await alerts(NBI_ALERT_KINDS.needsMapping);
+      expect(todo.body).toContain(`Held back until then: Main Dining on ${dayLabel(DAY2)} at 6:00 pm for 10 guests isn't added; Courtyard on ${dayLabel(DAY)} isn't moved or cancelled.`);
+      expect(todo.body).toMatch(/hasn't cancelled or changed anything/);
+    });
+  });
+
   it("an area no longer used is cancelled only when every space was worked out", async () => {
     const id = await event({ spaceName: "Courtyard, Restaurant", guestCount: 20 });
     await reconcileBooking(OWNER, id);

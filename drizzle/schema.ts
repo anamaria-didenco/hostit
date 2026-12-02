@@ -1707,6 +1707,11 @@ export const nbiLinks = pgTable("nbi_links", {
   sectionName: varchar("sectionName", { length: 255 }),
   serviceId: varchar("serviceId", { length: 150 }),
   nbiReservationId: varchar("nbiReservationId", { length: 150 }),
+  // The event's spaces this booking was sent for, and their names then: an
+  // area the event left is told apart from a space renamed, deleted or
+  // unlinked in Settings (which holds the event's changes back).
+  spaceIds: jsonb("spaceIds").$type<number[]>().default(sql`'[]'::jsonb`).notNull(),
+  spaceNames: jsonb("spaceNames").$type<string[]>().default(sql`'[]'::jsonb`).notNull(),
   // Ids this booking had before a date move (Now Book It gives a new id).
   previousReservationIds: jsonb("previousReservationIds").$type<string[]>().default(sql`'[]'::jsonb`).notNull(),
   // Replaced reservations VenueFlow still has to cancel (a move that had to

@@ -129,6 +129,10 @@ describe("planNbi: spaces that can't be worked out never cancel anything", () =>
     expect(p.reservations.map(r => r.sectionId)).toEqual(["section_courtyard"]);
     expect(p.problems.map(x => x.code)).toEqual(["unmatched_space"]);
     expect(p.problems[0].message).toContain('"Garden"'); // as the event has it
+    // What the reconcile engine tells a renamed space from an area left by.
+    expect(p.unmatchedNames).toEqual(["garden"]);
+    expect(p.spaceIds).toEqual([1]);
+    expect(p.reservations[0]).toMatchObject({ spaceIds: [1], spaceNames: ["Courtyard"] });
   });
 
   it("a renamed space (only unknown names left) leaves what was sent alone", () => {

@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS "nbi_links" (
   "sectionName" varchar(255),
   "serviceId" varchar(150),
   "nbiReservationId" varchar(150),
+  "spaceIds" jsonb DEFAULT '[]'::jsonb NOT NULL,
+  "spaceNames" jsonb DEFAULT '[]'::jsonb NOT NULL,
   "previousReservationIds" jsonb DEFAULT '[]'::jsonb NOT NULL,
   "toCancelIds" jsonb DEFAULT '[]'::jsonb NOT NULL,
   "bookingRef" varchar(50),
@@ -49,6 +51,11 @@ CREATE TABLE IF NOT EXISTS "nbi_links" (
 CREATE UNIQUE INDEX IF NOT EXISTS "nbi_links_active_uq" ON "nbi_links" ("ownerId", "bookingId", "linkKey") WHERE "state" IN ('pending', 'live');--> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "nbi_links_booking_idx" ON "nbi_links" ("ownerId", "bookingId");--> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "nbi_links_reservation_idx" ON "nbi_links" ("ownerId", "nbiReservationId");--> statement-breakpoint
+-- The spaces each booking was sent for came after some development
+-- databases had run this file; the migration runner runs it again when it
+-- changes, so the columns are added to a table made without them.
+ALTER TABLE "nbi_links" ADD COLUMN IF NOT EXISTS "spaceIds" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
+ALTER TABLE "nbi_links" ADD COLUMN IF NOT EXISTS "spaceNames" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
 -- Events waiting to be worked out again. One row per event; a change while
 -- it is being worked on bumps "version", so finishing deletes the row only
 -- if nothing changed meanwhile (the change is then worked out again).

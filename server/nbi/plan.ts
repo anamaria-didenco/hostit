@@ -153,6 +153,7 @@ export type DesiredReservation = {
   packdownMinutes: number;
   /** VenueFlow spaces that go to this area. */
   spaceNames: string[];
+  spaceIds: number[];
   date: string;
   startTime: string;
   /** Venue-local "YYYY-MM-DDTHH:mm:ss". */
@@ -198,6 +199,10 @@ export type NbiPlan = {
   warnings: string[];
   /** Guest count used, and where it came from. */
   guests: { count: number; from: "planning" | "final" } | null;
+  /** (send) Every space of the event found in Settings, linked or not. */
+  spaceIds?: number[];
+  /** (send) The event's space names not found in Settings, lower case. */
+  unmatchedNames?: string[];
 };
 
 // ─── Time (venue-local wall clock) ───────────────────────────────────────────
@@ -492,10 +497,12 @@ export function planNbi(input: PlanInput): NbiPlan {
   const warnings: string[] = [];
   let freeze = false;
   const matched: PlanSpace[] = [];
+  const unmatchedNames: string[] = [];
   for (const [i, name] of names.entries()) {
     const found = input.spaces.filter(s => s.name.trim().toLowerCase() === name);
     if (found.length === 0) {
       freeze = true;
+      unmatchedNames.push(name);
       problems.push({ code: "unmatched_space", message: `The event's space "${asTyped[i] ?? name}" isn't in Settings → Spaces (renamed or deleted?), so VenueFlow can't tell which Now Book It area it goes in. Pick the space again on the event.` });
       continue;
     }
@@ -609,6 +616,7 @@ export function planNbi(input: PlanInput): NbiPlan {
       setupMinutes: Math.max(0, ...g.mappings.filter(m => m.keepClear).map(m => m.setupMinutes)),
       packdownMinutes: Math.max(0, ...g.mappings.filter(m => m.keepClear).map(m => m.packdownMinutes)),
       spaceNames: g.spaces.map(s => s.name),
+      spaceIds: g.spaces.map(s => s.id),
       weight: g.spaces.reduce((n, s) => n + (s.maxCapacity ?? 0), 0),
     };
     return merged;
@@ -663,6 +671,7 @@ export function planNbi(input: PlanInput): NbiPlan {
       setupMinutes: s.setupMinutes,
       packdownMinutes: s.packdownMinutes,
       spaceNames: s.spaceNames,
+      spaceIds: s.spaceIds,
       date,
       startTime,
       startLocal,
@@ -682,7 +691,10 @@ export function planNbi(input: PlanInput): NbiPlan {
     ? `Now Book It doesn't take bookings that far ahead yet. VenueFlow will send it from ${dayLabel(deferred[0].sendFrom!)}.`
     : `${reservations.length === 1 ? "One booking" : `${reservations.length} bookings`} in Now Book It: ${reservations.map(r => `${r.partySize} in ${r.sectionName}`).join(", ")}, ${dayLabel(date)} from ${timeLabel(startTime)}.`;
   // To-dos only matter when something is being held back.
-  return { bookingId, kind: "send", reason: "ok", message, reservations, freeze, problems, warnings, guests };
+  return {
+    bookingId, kind: "send", reason: "ok", message, reservations, freeze, problems, warnings, guests,
+    spaceIds: [...new Set(matched.map(s => s.id))], unmatchedNames,
+  };
 }
 
 /** Days between two venue-local dates (b − a). */

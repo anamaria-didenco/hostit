@@ -86,6 +86,9 @@ function sentOf(link: Pick<NbiLink, "sent">): StoredSent | null {
   return s && typeof s === "object" && typeof s.date === "string" ? s : null;
 }
 
+/** The event's spaces a booking for `d` is sent for (see heldBack). */
+const spacesOf = (d: Pick<DesiredReservation, "spaceIds" | "spaceNames">) => ({ spaceIds: d.spaceIds, spaceNames: d.spaceNames });
+
 function fieldsOf(s: StoredSent): SentFields {
   return {
     date: s.date, startTime: s.startTime, partySize: s.partySize, sectionId: s.sectionId, serviceId: s.serviceId ?? null,
@@ -746,11 +749,11 @@ async function create(run: Run, d: DesiredReservation, existing: NbiLink | null)
   const db = (await getDb())!;
   let link: NbiLink;
   if (existing) {
-    link = await updateLinkRow(run, existing.id, { refToken: ref, pendingRefToken: ref, pendingRefDate: d.date, pendingSent: attempt, sendFrom: null, sectionName: d.sectionName, serviceId: slot.serviceId });
+    link = await updateLinkRow(run, existing.id, { refToken: ref, pendingRefToken: ref, pendingRefDate: d.date, pendingSent: attempt, sendFrom: null, sectionName: d.sectionName, serviceId: slot.serviceId, ...spacesOf(d) });
   } else {
     const [row] = await db.insert(nbiLinks).values({
       ownerId: ctx.ownerId, bookingId: run.plan.bookingId, linkKey: d.linkKey, connectionKey: ctx.connectionKey,
-      sectionId: d.sectionId, sectionName: d.sectionName, serviceId: slot.serviceId, refToken: ref,
+      sectionId: d.sectionId, sectionName: d.sectionName, serviceId: slot.serviceId, refToken: ref, ...spacesOf(d),
       pendingRefToken: ref, pendingRefDate: d.date, pendingSent: attempt, state: "pending",
     }).onConflictDoNothing().returning();
     // Another worker is creating this one right now.
@@ -804,11 +807,11 @@ async function waitRow(run: Run, d: DesiredReservation, existing: NbiLink | null
   const db = (await getDb())!;
   let link: NbiLink | undefined;
   if (existing) {
-    link = await updateLinkRow(run, existing.id, { sendFrom: from, state: "pending", sectionName: d.sectionName });
+    link = await updateLinkRow(run, existing.id, { sendFrom: from, state: "pending", sectionName: d.sectionName, ...spacesOf(d) });
   } else {
     const [row] = await db.insert(nbiLinks).values({
       ownerId: run.ctx.ownerId, bookingId: run.plan.bookingId, linkKey: d.linkKey, connectionKey: run.ctx.connectionKey,
-      sectionId: d.sectionId, sectionName: d.sectionName, serviceId: d.serviceId, refToken: makeRefToken(run.plan.bookingId),
+      sectionId: d.sectionId, sectionName: d.sectionName, serviceId: d.serviceId, refToken: makeRefToken(run.plan.bookingId), ...spacesOf(d),
       state: "pending", sendFrom: from,
     }).onConflictDoNothing().returning();
     if (!row) throw new RetryLater(new Date(run.ctx.now.getTime() + 60_000), "Another update is sending this booking.");
@@ -832,7 +835,7 @@ async function refuseCreate(run: Run, d: DesiredReservation, existing: NbiLink |
   } else {
     const [row] = await db.insert(nbiLinks).values({
       ownerId: run.ctx.ownerId, bookingId: run.plan.bookingId, linkKey: d.linkKey, connectionKey: run.ctx.connectionKey,
-      sectionId: d.sectionId, sectionName: d.sectionName, serviceId: d.serviceId, refToken: makeRefToken(run.plan.bookingId), ...patch,
+      sectionId: d.sectionId, sectionName: d.sectionName, serviceId: d.serviceId, refToken: makeRefToken(run.plan.bookingId), ...spacesOf(d), ...patch,
     }).returning();
     run.links.set(row.id, row);
     id = row.id;
@@ -1126,7 +1129,7 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
   const moved = res.id && res.id !== link.nbiReservationId;
   const row = await updateLinkRow(run, link.id, {
     ...(moved ? { nbiReservationId: res.id, bookingRef: res.bookingRef ?? link.bookingRef, previousReservationIds: [...(link.previousReservationIds ?? []), link.nbiReservationId!] } : {}),
-    linkKey: d.linkKey, sectionId: d.sectionId, sectionName: d.sectionName, serviceId: next.actualServiceId,
+    linkKey: d.linkKey, sectionId: d.sectionId, sectionName: d.sectionName, serviceId: next.actualServiceId, ...spacesOf(d),
     sent: next, sentHash: hashFields(fieldsOf(next)), observed: observedOf(res), refusedHash: null,
     // What Now Book It answered is what it now has: any difference left is
     // still worth showing.
@@ -1220,7 +1223,7 @@ async function makeBeforeBreak(run: Run, link: NbiLink, d: DesiredReservation, r
   const old = link.nbiReservationId!;
   link = await updateLinkRow(run, link.id, {
     nbiReservationId: res.id, bookingRef: res.bookingRef ?? null, refToken: ref, linkKey: d.linkKey, sectionId: d.sectionId, sectionName: d.sectionName,
-    serviceId: slot.serviceId, pendingRefToken: null, pendingRefDate: null, pendingSent: null,
+    serviceId: slot.serviceId, ...spacesOf(d), pendingRefToken: null, pendingRefDate: null, pendingSent: null,
     previousReservationIds: [...(link.previousReservationIds ?? []), old], toCancelIds: [...(link.toCancelIds ?? []), old],
     sent: attempt, sentHash: hashFields(fieldsOf(attempt)), observed: observedOf(res), refusedHash: null, driftNote: null, lastError: null, lastErrorKind: null,
   });
@@ -1251,7 +1254,7 @@ async function moveFailed(run: Run, link: NbiLink, d: DesiredReservation, why: s
     const db = (await getDb())!;
     const [row] = await db.insert(nbiLinks).values({
       ownerId: run.ctx.ownerId, bookingId: run.plan.bookingId, linkKey: d.linkKey, connectionKey: run.ctx.connectionKey,
-      sectionId: d.sectionId, sectionName: d.sectionName, serviceId: d.serviceId, refToken: makeRefToken(run.plan.bookingId),
+      sectionId: d.sectionId, sectionName: d.sectionName, serviceId: d.serviceId, refToken: makeRefToken(run.plan.bookingId), ...spacesOf(d),
       state: "failed", sentHash: d.hash, refusedHash: d.hash, lastError: why.slice(0, 500), lastErrorKind: "move_failed",
     }).returning();
     run.links.set(row.id, row);
@@ -1370,17 +1373,24 @@ async function checkArea(run: Run, d: DesiredReservation, link: NbiLink | null) 
 
 // ─── Plans with something to fix ─────────────────────────────────────────────
 
-async function raiseProblems(run: Run) {
+/** The to-do for an event with something to fix. `heldFrom`: the event's
+ *  bookings, when its changes are held back (what is held is said, and kept
+ *  up to date as the event changes). */
+async function raiseProblems(run: Run, heldFrom: NbiLink[] | null = null) {
   const { plan } = run;
   if (run.ctx.preview || plan.problems.length === 0 || !run.data.booking) return;
   const day = plan.reservations[0]?.date;
+  const what = heldFrom ? heldWords(run, heldFrom) : "";
+  const tail = heldFrom || plan.kind !== "send"
+    ? `${what ? `Held back until then: ${what}.\n\n` : ""}VenueFlow hasn't cancelled or changed anything in Now Book It because of this.`
+    : "Meanwhile VenueFlow keeps the event's other areas up to date in Now Book It.";
   const { dedupeKey } = await raiseNbiAlert(run.ctx.ownerId, {
     kind: NBI_ALERT_KINDS.needsMapping,
     title: `${run.who}${day ? ` (${dayLabel(day)})` : ""} needs a fix before Now Book It can be kept up to date`,
-    body: `${plan.problems.map(p => p.message).join("\n\n")}\n\nVenueFlow hasn't cancelled or changed anything in Now Book It because of this.`,
+    body: `${plan.problems.map(p => p.message).join("\n\n")}\n\n${tail}`,
     bookingId: run.data.booking.id,
     dedupe: [plan.bookingId, ...plan.problems.map(p => p.message)],
-  });
+  }, { refresh: true });
   // An older to-do for this event about something else is out of date.
   await settleBookingAlerts(run.ctx.ownerId, run.data.booking.id, [NBI_ALERT_KINDS.needsMapping], dedupeKey);
 }
@@ -1469,14 +1479,15 @@ async function liveRun(run: Run) {
   // A space of the event can't be worked out (renamed, deleted or unlinked in
   // Settings) and its area was sent: the guests can't be split right, so
   // nothing is changed, added or cancelled until it is put right (the to-do
-  // says so). A space that was never sent doesn't hold the others back.
+  // says so). A space that was never sent, or an area the event left,
+  // doesn't hold the others back (see heldBack).
   const held = heldBack(run, active());
   // A different area for the event: move the booking rather than cancel and
-  // re-add (only when every space was worked out). An area Now Book It
-  // refused before is a move too, so the old booking stays if it is refused
-  // again; one cancelled in Now Book It isn't (see replacedCancels).
+  // re-add. An area Now Book It refused before is a move too, so the old
+  // booking stays if it is refused again; one cancelled in Now Book It isn't
+  // (see replacedCancels).
   const pairs: [NbiLink, DesiredReservation][] = [];
-  if (!plan.freeze) {
+  if (!held) {
     for (const l of extra.filter(x => x.state === "live" && x.nbiReservationId)) {
       const d = missing.find(m => !pairs.some(p => p[1] === m) && blockedKey(run, m.linkKey) !== "nbi_cancelled");
       if (d) pairs.push([l, d]);
@@ -1495,7 +1506,14 @@ async function liveRun(run: Run) {
   for (const d of held ? [] : plan.reservations) {
     if (pairs.some(p => p[1] === d)) continue;
     const link = byKey.get(d.linkKey);
-    if (link && link.state === "live" && link.nbiReservationId) { await update(run, link, d); await patchStatus(run, run.links.get(link.id)!, d); continue; }
+    if (link && link.state === "live" && link.nbiReservationId) {
+      // The same area for other spaces (sharing it) changes nothing in Now
+      // Book It, but is kept: a space later renamed or unlinked is told by it.
+      if (JSON.stringify(link.spaceIds ?? []) !== JSON.stringify(d.spaceIds)) await updateLinkRow(run, link.id, spacesOf(d));
+      await update(run, run.links.get(link.id)!, d);
+      await patchStatus(run, run.links.get(link.id)!, d);
+      continue;
+    }
     if (link && link.state === "pending" && !link.nbiReservationId) { await create(run, d, link); continue; }
     if (link) continue;
     const blocked = blockedKey(run, d.linkKey);
@@ -1515,13 +1533,13 @@ async function liveRun(run: Run) {
     }
     await create(run, d, null);
   }
-  if (!plan.freeze) {
+  if (!held) {
     for (const l of extra) {
       if (pairs.some(p => p[0] === l)) continue;
       await cancelLink(run, run.links.get(l.id)!, "the event no longer uses this area");
     }
   }
-  await raiseProblems(run);
+  await raiseProblems(run, held ? active() : null);
 
   // Keep-clear areas: check after anything was sent or moved, or when asked.
   for (const d of plan.reservations.filter(x => x.keepClear)) {
@@ -1532,10 +1550,39 @@ async function liveRun(run: Run) {
   await settleAfterRun(run);
 }
 
-/** A space can't be worked out while an area the event had is still in Now
- *  Book It (or waiting to be sent): its changes are held back. */
+/** A space of the event can't be worked out while a booking it had for an
+ *  area it no longer plans is still in Now Book It (or waiting to be sent):
+ *  that booking may be the space's, so the event's changes are held back.
+ *  Not when the event plainly left that area: none of the spaces it was sent
+ *  for is still on the event, and none of the event's space names Settings
+ *  doesn't know was one of them (it could be a renamed space). A booking
+ *  sent before its spaces were recorded is never taken as left. */
 function heldBack(run: Run, active: NbiLink[]): boolean {
-  return run.plan.freeze && active.some(l => !run.plan.reservations.some(d => d.linkKey === l.linkKey));
+  const { plan } = run;
+  if (!plan.freeze) return false;
+  const onEvent = new Set(plan.spaceIds ?? []);
+  const unknown = new Set(plan.unmatchedNames ?? []);
+  const left = (l: NbiLink) => {
+    const ids = l.spaceIds ?? [];
+    return ids.length > 0 && !ids.some(id => onEvent.has(id)) && !(l.spaceNames ?? []).some(n => unknown.has(n.trim().toLowerCase()));
+  };
+  return active.some(l => !plan.reservations.some(d => d.linkKey === l.linkKey) && !left(l));
+}
+
+/** What a held event leaves undone, in words ("" when nothing). */
+function heldWords(run: Run, active: NbiLink[]): string {
+  const parts: string[] = [];
+  for (const d of run.plan.reservations) {
+    const l = active.find(x => x.linkKey === d.linkKey);
+    const sent = l ? sentOf(l) : null;
+    if (!l) parts.push(`${d.sectionName} on ${dayLabel(d.date)} at ${timeLabel(d.startTime)} for ${d.partySize} guests isn't added`);
+    else if (sent && hashFields(fieldsOf(sent)) !== d.hash) parts.push(`${d.sectionName} isn't changed (${describeChanges(changesFor(sent, d), sent, d)})`);
+  }
+  for (const l of active.filter(x => !run.plan.reservations.some(d => d.linkKey === x.linkKey))) {
+    const sent = sentOf(l);
+    parts.push(`${l.sectionName ?? l.sectionId}${sent ? ` on ${dayLabel(sent.date)}` : ""} isn't moved or cancelled`);
+  }
+  return parts.join("; ");
 }
 
 function latestFailed(run: Run, key: string): NbiLink | undefined {
@@ -1616,7 +1663,7 @@ async function previewRun(run: Run) {
     if (d.keepClear) await checkArea(run, d, null);
   }
   for (const l of active.filter(x => !plan.reservations.some(d => d.linkKey === x.linkKey))) {
-    if (plan.freeze) continue;
+    if (held) continue;
     would(`${l.sectionName ?? l.sectionId} · would cancel the booking (the event no longer uses this area)`, "cancel");
   }
   if (run.opts.checkAreas) {
@@ -1642,7 +1689,7 @@ async function keepForLater(run: Run) {
     if (active.has(d.linkKey) || blockedKey(run, d.linkKey) === "nbi_cancelled") continue;
     const [row] = await db.insert(nbiLinks).values({
       ownerId: run.ctx.ownerId, bookingId: run.plan.bookingId, linkKey: d.linkKey, connectionKey: run.ctx.connectionKey,
-      sectionId: d.sectionId, sectionName: d.sectionName, serviceId: d.serviceId, refToken: makeRefToken(run.plan.bookingId),
+      sectionId: d.sectionId, sectionName: d.sectionName, serviceId: d.serviceId, refToken: makeRefToken(run.plan.bookingId), ...spacesOf(d),
       state: "pending", sendFrom: d.sendFrom,
     }).onConflictDoNothing().returning();
     if (row) run.links.set(row.id, row);
