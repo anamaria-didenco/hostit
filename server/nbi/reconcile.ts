@@ -1120,15 +1120,15 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
         } catch (e3) {
           if (failureKind(e3) !== "refused") rethrow(e3, run);
           ne = e3 as NbiError;
-          await afterRefusedUpdate(run, link, d, ne, c, next);
+          await afterRefusedUpdate(run, link, d, ne, c);
           return;
         }
       } else {
-        await afterRefusedUpdate(run, link, d, ne, c, next);
+        await afterRefusedUpdate(run, link, d, ne, c);
         return;
       }
     } else {
-      await afterRefusedUpdate(run, link, d, ne, c, next);
+      await afterRefusedUpdate(run, link, d, ne, c);
       return;
     }
   }
@@ -1188,7 +1188,7 @@ async function keepStaffEdits(run: Run, link: NbiLink, sent: StoredSent, d: Desi
   }
 }
 
-async function afterRefusedUpdate(run: Run, link: NbiLink, d: DesiredReservation, e: NbiError, c: ReturnType<typeof changesFor>, attempted: StoredSent) {
+async function afterRefusedUpdate(run: Run, link: NbiLink, d: DesiredReservation, e: NbiError, c: ReturnType<typeof changesFor>) {
   const r = refusal(e, d);
   if (r.code === "already_cancelled") {
     // Moving to another day cancels the old booking: if Now Book It moved it
@@ -1197,12 +1197,8 @@ async function afterRefusedUpdate(run: Run, link: NbiLink, d: DesiredReservation
       run.followed.add(link.id);
       const found = await findMoved(run, link, d.date);
       if (found) {
-        // The move VenueFlow was sending: done already.
-        if (c.date && found.bookingDateTime?.slice(0, 10) === d.date) {
-          await adoptMoved(run, link, found, attempted, d, "Now Book It had already moved the booking to this day");
-          return;
-        }
-        // Moved somewhere else: the change goes to the moved booking.
+        // Follow it (moved to the event's day, that much is done), and send
+        // the moved booking what is still different (the area, guests, time).
         await update(run, await followMoved(run, link, found, d), d);
         return;
       }

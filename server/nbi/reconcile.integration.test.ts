@@ -461,7 +461,22 @@ d("Now Book It: reconcile against the fake (DB)", () => {
       });
       await toMain(id, DAY2);
       const r = await reconcileBooking(OWNER, id);
-      expect(r.lines.map(l => l.summary).join("\n")).toMatch(/had already moved the booking/);
+      expect(r.lines.map(l => l.summary).join("\n")).toMatch(/followed the booking moved to/);
+      await filedUnderMain(id);
+    });
+
+    it("a booking staff moved to that day only: it is moved to the new area too, not just filed there", async () => {
+      const id = await event({ guestCount: 4 });
+      await reconcileBooking(OWNER, id);
+      const [orig] = live();
+      await fake.fetch(`http://127.0.0.1:5491/api/reservations/venue/${DEMO_VENUE_ID}/reservation/${orig.id}`, {
+        method: "PATCH", headers: { authorization: `Bearer ${DEMO_KEY}`, "content-type": "application/json" },
+        body: JSON.stringify({ localBookingDateAndTime: `${DAY2}T18:00:00`, includeDiaryOnlyTables: true }),
+      });
+      await toMain(id, DAY2);
+      await reconcileBooking(OWNER, id);
+      expect(live()[0].tableIds.every(t => !t.startsWith("table_c"))).toBe(true);
+      expect((await linksOf(id))[0].sent).toMatchObject({ date: DAY2, sectionId: "section_main" });
       await filedUnderMain(id);
     });
 
