@@ -44,6 +44,8 @@ import TasksPage from "@/pages/Tasks";
 import ReportsPage from "@/pages/Reports";
 import PaymentsBoard from "@/pages/PaymentsBoard";
 import NeedsYouToday from "@/components/NeedsYouToday";
+// Kept off the OverviewParts import line further down, which other branches edit.
+import { OverviewTasks } from "@/components/OverviewParts";
 import EnquiryListC from "@/components/EnquiryListC";
 import EnquiryFilterBar from "@/components/EnquiryFilterBar";
 import EnquiryDrawerExtras from "@/components/EnquiryDrawerExtras";
@@ -3785,6 +3787,12 @@ export default function Dashboard() {
   const replyBadge = (cap: number) => replyCount === null
     ? <span aria-hidden="true">–</span>
     : <>{replyCount > cap ? `${cap}+` : replyCount}<span className="sr-only"> waiting on a reply</span></>;
+  // The Tasks badge: overdue tasks, the Overdue Tasks tile's number and the
+  // Tasks tab's Overdue filter (dashboard.stats). Shown only when there are
+  // some; staff logins can't read the stats, so they get none.
+  const navOverdueTasks = stats?.overdueTasks ?? 0;
+  const tasksBadge = (cap: number) =>
+    <>{navOverdueTasks > cap ? `${cap}+` : navOverdueTasks}<span className="sr-only"> overdue task{navOverdueTasks === 1 ? "" : "s"}</span></>;
   // How many the list shows with the current view, filters and search.
   const listShownCount = React.useMemo(
     () => viewCounts(enquiryRows, listState.filters, listState.q, listCtx)[effectiveView(listState)],
@@ -3800,12 +3808,16 @@ export default function Dashboard() {
   // refetched on every focus, and the card shares it (one fetch).
   const needsTodayShown = !!user && !isStaff && (tab === 'overview' || (tab === 'calendar' && showCalendarNeeds));
   const { data: needsAttention, isError: needsAttentionError, refetch: refetchNeedsAttention } = trpc.dashboard.needsAttention.useQuery(undefined, { enabled: needsTodayShown, staleTime: 15_000, refetchOnWindowFocus: true });
+  // On the Overview an enquiry's follow-up shows once: as its "Follow up
+  // with …" task in the Tasks card, not again here. The Calendar's panel
+  // lists the tasks itself, so it keeps both.
+  const followUpsAsTasks = tab === 'overview';
   const needsEnquiries = React.useMemo(
     () => (needsTodayShown && allLeads && needsAttention ? needsTodayEnquiries(enquiryRows, listCtx, {
       overdueIds: new Set(needsAttention.enquiries.replyOverdueIds),
       pendingIds: new Set(needsAttention.enquiries.replyPendingIds),
-    }) : undefined),
-    [needsTodayShown, allLeads, needsAttention, enquiryRows, listCtx],
+    }, followUpsAsTasks ? new Set(needsAttention.tasks.followUpTaskLeadIds) : undefined) : undefined),
+    [needsTodayShown, allLeads, needsAttention, enquiryRows, listCtx, followUpsAsTasks],
   );
   // Either query failed: the card says so where the enquiry rows would be.
   const needsEnquiriesError = !needsEnquiries && (!!leadsError || needsAttentionError);
@@ -4180,6 +4192,11 @@ export default function Dashboard() {
                   {replyBadge(99)}
                 </span>
               )}
+              {item.id === "tasks" && navOverdueTasks > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 bg-red-700 text-white text-[11px] font-bold rounded-full flex items-center justify-center px-1 leading-none">
+                  {tasksBadge(99)}
+                </span>
+              )}
             </button>
           ))}
           {/* Settings */}
@@ -4291,6 +4308,11 @@ export default function Dashboard() {
                   {replyBadge(99)}
                 </span>
               )}
+              {item.id === "tasks" && navOverdueTasks > 0 && (
+                <span className="absolute top-1.5 right-[calc(50%-14px)] min-w-[16px] h-4 bg-red-700 text-white text-[11px] font-bold rounded-full flex items-center justify-center px-1 leading-none">
+                  {tasksBadge(99)}
+                </span>
+              )}
             </button>
           );
         })}
@@ -4344,6 +4366,10 @@ export default function Dashboard() {
                 <span className="flex-1 text-left">{item.label}</span>
                 {item.id === "enquiries" && replyCount !== 0 && (
                   <span className="text-[12px] font-bold px-1.5 py-px rounded-[3px] text-white" style={{ background: "rgba(0,0,0,0.22)" }}>{replyBadge(99)}</span>
+                )}
+                {/* Overdue is late: red (white on red-700 is 6:1). */}
+                {item.id === "tasks" && navOverdueTasks > 0 && (
+                  <span className="text-[12px] font-bold px-1.5 py-px rounded-[3px] text-white bg-red-700">{tasksBadge(99)}</span>
                 )}
               </button>
             );
@@ -4431,6 +4457,30 @@ export default function Dashboard() {
               { key: 'notifications', label: 'Where should new enquiries be sent?', sub: 'Venue → notification email', go: () => { setTab('settings'); setSettingsSubTab('venue'); setVenueSettingsSection('details'); } },
             ];
             const setupTodo = setupStatus ? setupSteps.filter(st => !(setupStatus as any)[st.key]) : [];
+            // The Performance row (the vanity numbers, collapsed). Wider
+            // screens have it under the summary strip; a phone has it under
+            // the Tasks card, so the card starts on the first screen. Both are
+            // rendered and CSS shows one, so the Tasks card itself has one
+            // place and keeps its state when the window or phone turns.
+            const perfRow = (where: string) => perfStats.length > 0 && (
+              <details className={`group -mt-2 ${where}`}>
+                <summary className="cursor-pointer select-none list-none inline-flex items-center gap-1.5 min-h-[40px] font-sans text-[11px] font-extrabold uppercase tracking-[0.16em] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+                  <ChevronRight className="w-3.5 h-3.5 transition-transform group-open:rotate-90" aria-hidden /> Performance
+                  <span className="font-semibold normal-case tracking-normal tabular-nums">{perfStats.map(s => `${s.label} ${s.value}`).join(' · ')}</span>
+                </summary>
+                <div className="mt-1">
+                  <OverviewSummaryStrip label="Performance" tiles={perfStats.map(toTile)} onTile={tileAction} />
+                </div>
+              </details>
+            );
+            const overviewTasksCard = isStaff ? null : (
+              <OverviewTasks
+                onOpenLead={(id) => { void openAlertLink(`/dashboard?tab=enquiries&leadId=${id}`); }}
+                onOpenBooking={openBookingById}
+                onAllTasks={() => setTab('tasks')}
+                onOverdueTasks={() => tileAction('overdue_tasks')}
+              />
+            );
             return (
             <div className="px-4 md:px-8 pt-5 md:pt-7 pb-10 flex flex-col gap-5">
               {/* Greeting header */}
@@ -4478,24 +4528,23 @@ export default function Dashboard() {
               {/* Summary strip — action counts first; each opens exactly the
                   records it counted. The vanity numbers wait in a collapsed row. */}
               <OverviewSummaryStrip tiles={actionStats.map(toTile)} onTile={tileAction} />
-              {perfStats.length > 0 && (
-                <details className="group -mt-2">
-                  <summary className="cursor-pointer select-none list-none inline-flex items-center gap-1.5 min-h-[40px] font-sans text-[11px] font-extrabold uppercase tracking-[0.16em] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-                    <ChevronRight className="w-3.5 h-3.5 transition-transform group-open:rotate-90" aria-hidden /> Performance
-                    <span className="font-semibold normal-case tracking-normal tabular-nums">{perfStats.map(s => `${s.label} ${s.value}`).join(' · ')}</span>
-                  </summary>
-                  <div className="mt-1">
-                    <OverviewSummaryStrip label="Performance" tiles={perfStats.map(toTile)} onTile={tileAction} />
-                  </div>
-                </details>
-              )}
+              {perfRow('hidden md:block')}
 
               <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-6 items-start">
                 <div className="flex flex-col gap-7 min-w-0">
-                  {/* Needs you today — clashes, overdue tasks and replies,
-                      deposits, missing run sheets, start times to check. */}
+                  {/* Tasks first, straight under the summary strip and above
+                      any calendar: every overdue task and today's, each with
+                      Mark done. It can't be hidden. (On a phone the
+                      Performance row comes after it, so it starts on the
+                      first screen.) */}
+                  {overviewTasksCard}
+                  {perfRow('md:hidden')}
+                  {/* Needs you today — clashes, replies and follow-ups,
+                      deposits, missing run sheets, start times to check. Its
+                      overdue tasks are in the Tasks card above. */}
                   {!isStaff && (
                     <OverviewNeedsToday
+                      showTasks={false}
                       onOpenBooking={openBookingById}
                       onOpenLead={(id) => { void openAlertLink(`/dashboard?tab=enquiries&leadId=${id}`); }}
                       onOpenLink={(link) => { void openAlertLink(link); }}

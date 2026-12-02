@@ -36,6 +36,10 @@ export const DEPOSIT_WINDOW_DAYS = 21;
 export const RUNSHEET_WINDOW_DAYS = 7;
 /** Rows shown per group in the card; the rest become "+N more". */
 export const NEEDS_GROUP_CAP = 5;
+/** Overdue tasks (and, separately, today's) the Overview's Tasks card is sent; the heading counts all of them. */
+export const TASKS_LIST_CAP = 50;
+/** Rows the Tasks card shows before "Show N more". */
+export const TASKS_CARD_ROWS = 6;
 
 /** Status "new": the Board's New Enquiry column and the server's stats. */
 export function isNewEnquiry(status: string | null | undefined): boolean {
@@ -134,12 +138,23 @@ export function needLane(n: EnquiryNeed): Lane {
  * shows red come first, so the five-per-group cap never hides a red row
  * behind an amber one. Every row is in the tab its group's "+N more" link
  * opens.
+ *
+ * `listedAsTask` (the Overview only): enquiries whose follow-up date is
+ * already a row in the Overview's Tasks card, as its "Follow up with …" task
+ * (dashboard.needsAttention tasks.followUpTaskLeadIds). A row listed here only
+ * because that follow-up date has arrived is left out, so each follow-up shows
+ * once. A row with more to say (a date clash or a passed date, a reply
+ * overdue, a client who wrote back, gone quiet) stays. The Follow-up due tab
+ * and the "Needs follow-up" tile still count them all.
  */
-export function needsTodayEnquiries(rows: readonly ListRow[], ctx: ListCtx, reply?: ReplyHoursRule): EnquiryNeeds {
+export function needsTodayEnquiries(rows: readonly ListRow[], ctx: ListCtx, reply?: ReplyHoursRule, listedAsTask?: ReadonlySet<number>): EnquiryNeeds {
   const pick = (view: "reply" | "followup"): EnquiryNeed[] => {
     const needs = listRows(rows, { view, filters: EMPTY_FILTERS, q: "", sort: viewDefaultSort(view) }, ctx).rows.flatMap((row): EnquiryNeed[] => {
       const l = row.lead;
       const lane = rowLane(row, ctx);
+      const asTask = !!listedAsTask?.has(Number(l.id));
+      // The list's own follow-up row, with nothing in front of its words.
+      if (asTask && view === "followup" && row.signal.kind === "followup_overdue" && !lane.sub) return [];
       let due: EnquiryNeed["due"];
       let replyOverdue = false;
       if (view === "reply" && leadNeedsReply(l)) {
@@ -152,6 +167,8 @@ export function needsTodayEnquiries(rows: readonly ListRow[], ctx: ListCtx, repl
           due = { lane: "red", text: "Reply overdue", sub: `Waiting ${formatWaitMs(leadReplyWaitMs(l, ctx.nowMs) ?? 0)}` };
         } else {
           if (leadFollowUpState(l, ctx.nowMs).reason !== "overdue") return [];
+          // Listed for its follow-up date alone, and the Tasks card has it.
+          if (asTask && lane.lane !== "red") return [];
           const f = followUpDue(new Date(l.followUpDate as any).getTime(), ctx.nowMs);
           due = { lane: f.days >= 1 ? "red" : "amber", text: f.text, sub: lane.text };
         }

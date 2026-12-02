@@ -1,13 +1,15 @@
-import React, { useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { toast } from "sonner";
 import { ArrowRight, Check } from "lucide-react";
 import { trpc } from "@/lib/trpc";
-import { daysAwayLabel, UPCOMING_DAYS, NEEDS_GROUP_CAP, needLane, type EnquiryNeeds } from "@shared/needsToday";
+import { daysAwayLabel, UPCOMING_DAYS, NEEDS_GROUP_CAP, TASKS_CARD_ROWS, needLane, type EnquiryNeeds } from "@shared/needsToday";
 import { LANE_INK, LANE_MARK, type Lane } from "@shared/enquiryLane";
 import { statusPalette } from "@shared/statusPalette";
 import { dayLabel, hhmmLabel } from "@/lib/overviewDates";
 import { rowOf, type UpcomingEventRow } from "@/components/TodayPanel";
+import { FOLLOW_UP_CHANGED_EVENT } from "@/components/taskParts";
+import { useFocusKeeper } from "@/hooks/useFocusKeeper";
 
 /**
  * The redesigned Overview: a summary strip, one "Needs you today" list of
@@ -89,7 +91,11 @@ export interface SummaryTile {
 const SPAN2 = ["col-span-2", "col-span-1"];
 const SPAN3 = ["md:col-span-3", "md:col-span-2", "md:col-span-1"];
 
-/** One bordered row of tiles; the last is inverted (primary). Each opens what it counted. */
+/**
+ * One bordered row of tiles; the last is inverted (primary). Each opens what it
+ * counted. A little tighter on a phone, so the Tasks card under it starts on
+ * the first screen.
+ */
 export function OverviewSummaryStrip({ tiles, onTile, label = "Summary" }: { tiles: SummaryTile[]; onTile: (id: string) => void; label?: string }) {
   if (tiles.length === 0) return null;
   const n = tiles.length;
@@ -102,15 +108,290 @@ export function OverviewSummaryStrip({ tiles, onTile, label = "Summary" }: { til
         return (
           // Named by what it shows (label, number, note), so the name is the visible words.
           <button key={t.id} type="button" onClick={() => onTile(t.id)}
-            className={`text-left px-4 md:px-[18px] py-3.5 flex flex-col gap-1 min-w-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-3px] focus-visible:outline-primary ${span} ${inv ? "bg-primary text-primary-foreground hover:brightness-110 focus-visible:outline-white" : "bg-card text-foreground hover:bg-accent/60"}`}>
+            className={`text-left px-4 md:px-[18px] py-2 md:py-3.5 flex flex-col gap-0.5 md:gap-1 min-w-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-3px] focus-visible:outline-primary ${span} ${inv ? "bg-primary text-primary-foreground hover:brightness-110 focus-visible:outline-white" : "bg-card text-foreground hover:bg-accent/60"}`}>
             <span className={`font-sans text-[10px] font-extrabold uppercase tracking-[0.16em] ${inv ? "text-primary-foreground/80" : "text-muted-foreground"}`}>{t.label}<span className="sr-only">:</span></span>
-            <span className="font-sans text-[26px] leading-tight font-semibold tabular-nums">{t.value}<span className="sr-only">,</span></span>
+            <span className="font-sans text-[22px] md:text-[26px] leading-tight font-semibold tabular-nums">{t.value}<span className="sr-only">,</span></span>
             <span className={`font-sans text-[12px] font-semibold ${inv ? "text-primary-foreground/80" : ""}`}
               style={inv ? undefined : { color: t.noteTone ? FG[t.noteTone] : "var(--muted-foreground)" }}>{t.note}</span>
           </button>
         );
       })}
     </section>
+  );
+}
+
+// ── Tasks ────────────────────────────────────────────────────────────────────
+
+export interface OverviewTasksProps {
+  onOpenLead: (leadId: number) => void;
+  onOpenBooking: (bookingId: number) => void;
+  /** The Tasks tab. */
+  onAllTasks: () => void;
+  /** The Tasks tab's Overdue filter (past the 50 this card is sent). */
+  onOverdueTasks: () => void;
+}
+
+/**
+ * A second Mark done this soon after one is taken for the same press: the row
+ * that was ticked has gone and the next one has slid under the pointer (a
+ * double-click, a double tap, a held Enter). A deliberate next tick waits a
+ * moment longer.
+ */
+const TICK_GAP_MS = 500;
+
+// The rows switch from the narrow layout (what and when, then Done on the
+// right) to four columns (signal | task | date | Mark done) by the card's own
+// width (@min-[600px], a container query), not the screen's: beside the Today
+// panel on a 1024-1200px screen the card is narrower than on a big phone.
+// Needs you today does the same. (Literal class names: Tailwind can't see
+// computed ones.)
+
+/**
+ * The Overview's Tasks card: every overdue task, most overdue first, then the
+ * ones due today, each with who it is for, who it's assigned to and Mark done.
+ * Its overdue count is the Overdue Tasks tile's and the Tasks tab's Overdue
+ * filter's (one test: shared/taskFields.ts isTaskOverdue). It sits first in
+ * the Overview's main column, straight under the summary strip, and can't be
+ * hidden.
+ */
+export function OverviewTasks(p: OverviewTasksProps) {
+  const utils = trpc.useUtils();
+  // Refetched on every visit and focus, as dashboard.stats (the tile and the
+  // Tasks badge) is, so the heading doesn't lag behind them.
+  const { data, isError, isFetching, dataUpdatedAt, refetch } = trpc.dashboard.needsAttention.useQuery(undefined, { staleTime: 0, refetchOnWindowFocus: true });
+  // Ticked off here: null while it saves, then the time the server said done.
+  // It stays hidden until a fetch made after that (one that started before the
+  // tick can't bring it back); from then the server's list decides, so a task
+  // re-opened somewhere else comes back.
+  const [ticked, setTicked] = useState<ReadonlyMap<number, number | null>>(() => new Map());
+  const [expanded, setExpanded] = useState(false);
+  const sectionRef = useRef<HTMLElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const allRef = useRef<HTMLButtonElement>(null);
+  const lastTickAt = useRef(-Infinity);
+  useFocusKeeper(listRef, allRef);
+
+  type Item = NonNullable<typeof data>["tasks"]["overdue"][number];
+  const byId = useRef(new Map<number, Item>());
+  const tick = (id: number, at: number | null | undefined) => setTicked(prev => {
+    const n = new Map(prev);
+    if (at === undefined) n.delete(id); else n.set(id, at);
+    return n;
+  });
+  const isTicked = (id: number) => {
+    const at = ticked.get(id);
+    return at !== undefined && (at === null || dataUpdatedAt <= at);
+  };
+  // Forget the ticks a later fetch has settled.
+  useEffect(() => {
+    setTicked(prev => {
+      const n = new Map(prev);
+      for (const [id, at] of prev) if (at !== null && dataUpdatedAt > at) n.delete(id);
+      return n.size === prev.size ? prev : n;
+    });
+  }, [dataUpdatedAt]);
+
+  // Everything that counts or lists tasks: this card, the tile and the Tasks
+  // badge (dashboard.stats), the Tasks tab, and the enquiries (a follow-up
+  // task is its enquiry's follow-up date).
+  const refresh = () => {
+    void utils.dashboard.needsAttention.invalidate();
+    void utils.dashboard.stats.invalidate();
+    void utils.tasks.list.invalidate();
+    void utils.leads.list.invalidate();
+  };
+  const complete = trpc.tasks.complete.useMutation({
+    onSuccess: (_r, vars) => {
+      // Before the refetch below, so that fetch is the one that settles it.
+      tick(vars.id, vars.completed ? Date.now() : undefined);
+      refresh();
+      const t = byId.current.get(vars.id);
+      if (t?.source === "follow_up" && t.leadId != null) {
+        window.dispatchEvent(new CustomEvent(FOLLOW_UP_CHANGED_EVENT, {
+          detail: { leadId: t.leadId, followUpDate: vars.completed ? null : t.dueDate },
+        }));
+      }
+      if (vars.completed) {
+        toast.success("Task done", {
+          description: t?.title, duration: 8000,
+          action: { label: "Undo", onClick: () => complete.mutate({ id: vars.id, completed: false }) },
+        });
+      } else {
+        toast.success("Task re-opened");
+      }
+    },
+    onError: (e, vars) => {
+      if (vars.completed) tick(vars.id, undefined);
+      toast.error(e.message || "Couldn't update the task — please try again.");
+    },
+  });
+  const markDone = (t: Item) => {
+    const now = performance.now();
+    if (now - lastTickAt.current < TICK_GAP_MS) return;
+    lastTickAt.current = now;
+    tick(t.id, null);
+    complete.mutate({ id: t.id, completed: true });
+  };
+
+  // Try again: the button goes once the tasks load, so focus moves to the
+  // card's heading rather than dropping to the top of the page.
+  const retried = useRef<{ el: HTMLElement; fetching: boolean } | null>(null);
+  const retry = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (isFetching) return;
+    retried.current = { el: e.currentTarget, fetching: false };
+    void refetch();
+  };
+  useLayoutEffect(() => {
+    const r = retried.current;
+    if (!r) return;
+    if (isFetching) { r.fetching = true; return; }
+    if (!r.fetching) return;
+    retried.current = null;
+    if (r.el.isConnected) return; // still failing: focus stays on Try again
+    const a = document.activeElement;
+    if (a && a !== document.body) return;
+    const h = sectionRef.current?.querySelector<HTMLElement>("h2");
+    if (h) { h.tabIndex = -1; h.focus(); }
+  });
+
+  const overdue = (data?.tasks.overdue ?? []).filter(t => !isTicked(t.id));
+  const today = (data?.tasks.today ?? []).filter(t => !isTicked(t.id));
+  for (const t of [...overdue, ...today]) byId.current.set(t.id, t);
+  // The counts drop at once with a tick, as the rows do.
+  const overdueCount = data ? Math.max(0, data.tasks.total - (data.tasks.overdue.length - overdue.length)) : 0;
+  const todayCount = data ? Math.max(0, data.tasks.todayTotal - (data.tasks.today.length - today.length)) : 0;
+  const rows = [...overdue.map(t => ({ t, late: true })), ...today.map(t => ({ t, late: false }))];
+  const shown = expanded ? rows : rows.slice(0, TASKS_CARD_ROWS);
+  const hidden = rows.length - shown.length;
+  // Past the 50 of each the card is sent: they live on the Tasks tab.
+  const unsentOverdue = data ? Math.max(0, overdueCount - overdue.length) : 0;
+  const unsentToday = data ? Math.max(0, todayCount - today.length) : 0;
+
+  const meta = data && (overdueCount > 0 || todayCount > 0) ? (
+    <>
+      {overdueCount > 0 && <span style={{ color: FG.red }} className="font-bold">{overdueCount} overdue</span>}
+      {overdueCount > 0 && todayCount > 0 && " · "}
+      {todayCount > 0 && <span style={{ color: FG.amber }} className="font-bold">{todayCount} due today</span>}
+    </>
+  ) : undefined;
+
+  const tryAgain = (
+    // Not `disabled` while it loads: that would drop focus to the page.
+    <button type="button" className={`${linkBtn} aria-disabled:opacity-60`} aria-disabled={isFetching || undefined} onClick={retry}>Try again</button>
+  );
+  const links = (hidden > 0 || (expanded && rows.length > TASKS_CARD_ROWS) || unsentOverdue > 0 || unsentToday > 0) ? (
+    <div className="flex flex-wrap gap-x-4 gap-y-1">
+      {(hidden > 0 || (expanded && rows.length > TASKS_CARD_ROWS)) && (
+        <button type="button" aria-expanded={expanded} aria-controls="ov-tasks-list" onClick={() => setExpanded(v => !v)} className={linkBtn}>
+          {expanded ? "Show fewer" : `Show ${hidden} more`}
+        </button>
+      )}
+      {unsentOverdue > 0 && (
+        <button type="button" onClick={p.onOverdueTasks} className={linkBtn}>+{unsentOverdue} more overdue in Tasks<ArrowRight className="w-3.5 h-3.5" aria-hidden /></button>
+      )}
+      {unsentToday > 0 && (
+        <button type="button" onClick={p.onAllTasks} className={linkBtn}>+{unsentToday} more due today in Tasks<ArrowRight className="w-3.5 h-3.5" aria-hidden /></button>
+      )}
+    </div>
+  ) : null;
+
+  return (
+    <section ref={sectionRef} aria-label="Tasks" className="@container flex flex-col gap-2 min-w-0">
+      <OvHead title="Tasks" meta={meta}
+        // 44px to tap on a touch screen, without making the heading 44px tall.
+        action={<button ref={allRef} type="button" onClick={p.onAllTasks} className={`${linkBtn} whitespace-nowrap pointer-coarse:-my-2.5`}>All tasks</button>} />
+      {!data ? (
+        isError ? (
+          <p role="status" className="font-sans text-[13px] text-muted-foreground m-0 py-1 flex flex-wrap items-center gap-x-2">
+            Couldn't load your tasks.{tryAgain}
+          </p>
+        ) : (
+          <p className="font-sans text-[13px] text-muted-foreground m-0 py-2">Loading…</p>
+        )
+      ) : rows.length === 0 && !links ? (
+        <div className="rounded-[8px] border-[1.5px] border-border bg-card px-4 py-3.5">
+          <p className="font-sans text-[13px] text-muted-foreground m-0">No tasks due today.</p>
+        </div>
+      ) : (<>
+        {rows.length > 0 && (
+          <ul ref={listRef} id="ov-tasks-list" className="flex flex-col gap-2 m-0 p-0 list-none">
+            {shown.map(({ t, late }) => <OverviewTaskRow key={t.id} t={t} late={late} todayKey={data.todayKey} onOpenLead={p.onOpenLead} onOpenBooking={p.onOpenBooking} onDone={() => markDone(t)} />)}
+          </ul>
+        )}
+        {links}
+      </>)}
+      {data && isError && (
+        <p role="status" className="font-sans text-[12px] text-muted-foreground m-0 flex flex-wrap items-center gap-x-2">
+          Couldn't refresh your tasks.{tryAgain}
+        </p>
+      )}
+    </section>
+  );
+}
+
+type TaskRowItem = {
+  id: number; title: string; daysOverdue: number; dueDay: string; dueTime: string | null;
+  priority: string; assignedTo: string | null; leadId: number | null; bookingId: number | null; linkedName: string | null;
+};
+
+// An inline link in a line of text: 44px to tap on a touch screen without
+// making the line taller (the padding reaches over the lines around it).
+const inlineLink = "underline underline-offset-2 hover:text-foreground focus-visible:text-foreground text-left [overflow-wrap:anywhere] pointer-coarse:py-[14px] pointer-coarse:-my-[14px]";
+
+function OverviewTaskRow({ t, late, todayKey, onOpenLead, onOpenBooking, onDone }: {
+  t: TaskRowItem; late: boolean; todayKey: string;
+  onOpenLead: (leadId: number) => void; onOpenBooking: (bookingId: number) => void; onDone: () => void;
+}) {
+  const time = t.dueTime ? hhmmLabel(t.dueTime) : "";
+  const open = t.linkedName && (t.bookingId != null || t.leadId != null)
+    ? () => (t.bookingId != null ? onOpenBooking(t.bookingId) : onOpenLead(t.leadId!)) : null;
+  // "Follow up with Kiri Testwell", "Reply to enquiry — Kiri Testwell": the
+  // name in the title is the link, so it isn't said twice. Otherwise "For …".
+  const at = open ? t.title.toLowerCase().lastIndexOf(t.linkedName!.toLowerCase()) : -1;
+  const link = (label: string) => <button type="button" onClick={open!} className={inlineLink}>{label}</button>;
+  const title = at >= 0
+    ? <>{t.title.slice(0, at)}{link(t.title.slice(at, at + t.linkedName!.length))}{t.title.slice(at + t.linkedName!.length)}</>
+    : t.title;
+  const bits = [
+    open && at < 0 ? <>For {link(t.linkedName!)}</> : null,
+    t.assignedTo ? <>Assigned to {t.assignedTo}</> : null,
+    t.priority === "high" ? <>High priority</> : null,
+  ].filter(Boolean);
+  const day = dayLabel(t.dueDay, todayKey);
+  return (
+    // Narrow: what and when on the left, Done on the right. Wide: signal |
+    // task | date | Mark done, as Needs you today.
+    <li className="rounded-[8px] border-[1.5px] border-border bg-card px-4 py-1.5 grid items-center gap-x-3 gap-y-0.5 grid-cols-[minmax(0,1fr)_auto] @min-[600px]:py-[11px] @min-[600px]:gap-x-3.5 @min-[600px]:gap-y-0 @min-[600px]:grid-cols-[150px_minmax(0,1fr)_96px_auto]">
+      <div className="col-start-1 row-start-1 @min-[600px]:col-auto @min-[600px]:row-auto flex flex-wrap @min-[600px]:flex-col gap-x-2 gap-y-[3px] min-w-0 items-baseline @min-[600px]:items-start">
+        <Sig tone={late ? "red" : "amber"}>{late ? "Overdue" : "Due today"}</Sig>
+        {(late || time) && (
+          <span className="font-sans text-[12px] text-muted-foreground tabular-nums">
+            {late ? `${t.daysOverdue} day${t.daysOverdue !== 1 ? "s" : ""}` : time}
+            {late && <span className="@min-[600px]:hidden"> · {day}</span>}
+          </span>
+        )}
+      </div>
+      <div className="col-start-1 row-start-2 @min-[600px]:col-auto @min-[600px]:row-auto min-w-0">
+        <span className="block font-sans text-[14.5px] leading-snug font-semibold text-foreground break-words">{title}</span>
+        {bits.length > 0 && (
+          <div className="font-sans text-[12px] leading-4 text-muted-foreground flex flex-wrap items-center gap-x-1.5 min-w-0">
+            {bits.map((b, i) => <span key={i} className="inline-flex items-center gap-x-1.5 min-w-0"><span className="min-w-0">{b}</span>{i < bits.length - 1 && <span aria-hidden>·</span>}</span>)}
+          </div>
+        )}
+      </div>
+      <span className="hidden @min-[600px]:block font-sans text-[13.5px] font-semibold text-foreground tabular-nums">
+        {late ? day : "Today"}
+      </span>
+      <div className="col-start-2 row-start-1 row-span-2 @min-[600px]:col-auto @min-[600px]:row-auto @min-[600px]:row-span-1 flex justify-end">
+        {/* data-refocus: after a tick, the keyboard lands on the next row's Mark done. */}
+        <button type="button" data-refocus aria-label={`Mark done: ${t.title}`} onClick={onDone}
+          // A held Enter would tick the row that slides into its place.
+          onKeyDown={(e) => { if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault(); }}
+          className={late ? btnPrimary : btnOutline}>
+          <Check className="w-3.5 h-3.5" aria-hidden /><span className="@min-[600px]:hidden">Done</span><span className="hidden @min-[600px]:inline">Mark done</span>
+        </button>
+      </div>
+    </li>
   );
 }
 
@@ -131,6 +412,12 @@ export interface OverviewNeedsTodayProps {
   onGoTasksOverdue: () => void;
   onGoEnquiries: (view: "reply" | "followup") => void;
   onGoDeposits: () => void;
+  /**
+   * List the overdue tasks (the five most overdue, then "+N more overdue
+   * tasks"). The Overview passes false: its Tasks card lists them all, right
+   * above. The Calendar's panel keeps them. Default true.
+   */
+  showTasks?: boolean;
   /**
    * Enquiries waiting on you: the Enquiries list's own Needs reply and
    * Follow-up due rows (shared/needsToday.ts needsTodayEnquiries; a brand-new
@@ -172,7 +459,8 @@ const TONE_RANK: Record<Tone, number> = { red: 0, amber: 1, blue: 2, green: 3, m
 
 /**
  * "Needs you today": every thing waiting on the venue in one list, most urgent
- * first (red, then amber), each row with the one action that moves it on.
+ * first (red, then amber), each row with the one action that moves it on. On
+ * the Overview its tasks are in the Tasks card instead (showTasks false).
  */
 export function OverviewNeedsToday(p: OverviewNeedsTodayProps) {
   const [, setLocation] = useLocation();
@@ -220,7 +508,8 @@ export function OverviewNeedsToday(p: OverviewNeedsTodayProps) {
     });
   }
 
-  if (data) {
+  const showTasks = p.showTasks !== false;
+  if (data && showTasks) {
     const { tasks } = data;
     // Overdue tasks — red.
     for (const t of tasks.items.filter(t => !doneIds.has(t.id))) {
@@ -231,7 +520,7 @@ export function OverviewNeedsToday(p: OverviewNeedsTodayProps) {
         sub: t.linkedName ? <>For <button type="button"
           onClick={() => (t.bookingId ? p.onOpenBooking(t.bookingId) : t.leadId ? p.onOpenLead(t.leadId) : undefined)}
           className="underline hover:text-foreground">{t.linkedName}</button></> : undefined,
-        when: new Date(t.dueDate).toLocaleDateString("en-NZ", { weekday: "short", day: "numeric", month: "short" }),
+        when: dayLabel(t.dueDay, data.todayKey),
         action: (
           <button type="button" aria-label={`Mark done: ${t.title}`} disabled={complete.isPending}
             onClick={() => { setDoneIds(prev => new Set(prev).add(t.id)); complete.mutate({ id: t.id, completed: true }); }}
@@ -358,7 +647,8 @@ export function OverviewNeedsToday(p: OverviewNeedsTodayProps) {
   // What's past the five-per-group cap, and where it lives.
   const more: { n: number; label: string; go?: () => void }[] = [];
   if (p.enquiries) {
-    // The same counts as the list's Needs reply and Follow-up due tabs.
+    // The list's Needs reply and Follow-up due rows, less (on the Overview)
+    // the follow-ups the Tasks card lists as their tasks.
     more.push(
       { n: p.enquiries.reply.length - shownReply.length, label: "waiting on a reply", go: () => p.onGoEnquiries("reply") },
       { n: p.enquiries.followup.length - shownFollowup.length, label: "follow-ups due", go: () => p.onGoEnquiries("followup") },
@@ -369,7 +659,7 @@ export function OverviewNeedsToday(p: OverviewNeedsTodayProps) {
     more.push(
       // Events today past the cap aren't checked for a run sheet here.
       { n: tonight.total - tonight.items.length, label: "events today", go: p.onGoCalendarList },
-      { n: tasks.total - tasks.items.length, label: "overdue tasks", go: p.onGoTasksOverdue },
+      { n: showTasks ? tasks.total - tasks.items.length : 0, label: "overdue tasks", go: p.onGoTasksOverdue },
       { n: deposits.total - deposits.items.length, label: "deposits due", go: p.onGoDeposits },
       { n: runsheets.total - runsheets.items.length, label: "events without a run sheet", go: p.onGoCalendarList },
       { n: alerts.total - alerts.items.length, label: "in the alerts bell" },
@@ -382,6 +672,8 @@ export function OverviewNeedsToday(p: OverviewNeedsTodayProps) {
   const listFailed = isError && !data;
   const enquiriesFailed = !p.enquiries && !!p.enquiriesError;
   const loading = sorted.length === 0 && ((!data && !listFailed) || (!p.enquiries && !enquiriesFailed));
+  // Tasks not listed here (the Overview's Tasks card has them) that are overdue or due today.
+  const tasksElsewhere = !showTasks && !!data && data.tasks.total + data.tasks.todayTotal > 0;
   const failed = listFailed || enquiriesFailed ? (
     <p role="status" className="font-sans text-[13px] text-muted-foreground m-0 py-1 flex flex-wrap items-center gap-x-2">
       {listFailed ? "Couldn't load this list." : "Couldn't load the enquiries for this list."}
@@ -390,21 +682,29 @@ export function OverviewNeedsToday(p: OverviewNeedsTodayProps) {
   ) : null;
 
   return (
-    <section aria-label="Needs you today" className="flex flex-col gap-2.5 min-w-0">
+    <section aria-label="Needs you today" className="@container flex flex-col gap-2.5 min-w-0">
       <OvHead title="Needs you today" meta={sorted.length ? (urgent ? `${urgent} urgent · most urgent first` : "Most urgent first") : undefined} />
       {loading ? (
         <p className="font-sans text-[13px] text-muted-foreground m-0 py-2">Loading…</p>
-      ) : sorted.length === 0 ? (failed ??
+      ) : sorted.length === 0 ? (failed ?? (tasksElsewhere ? (
+        // The Tasks card above still lists overdue or due-today tasks: not "All clear".
+        <div className="rounded-[8px] border-[1.5px] border-border bg-card px-4 py-3.5">
+          <p className="font-sans text-[13px] text-muted-foreground m-0">Nothing else needs you today.</p>
+        </div>
+      ) : (
         <div className="rounded-[8px] border-[1.5px] border-border bg-card px-4 py-3.5">
           <Sig tone="green">All clear</Sig>
           <p className="font-sans text-[13px] text-muted-foreground m-0 mt-1">Nothing is waiting on you right now.</p>
         </div>
+      ))
       ) : (<>
         <ul className="flex flex-col gap-2 m-0 p-0 list-none">
           {sorted.map(r => (
+            // Four columns once the card is wide enough (its width, not the
+            // screen's: see the Tasks card's rows).
             <li key={r.key}
-              className="rounded-[8px] border-[1.5px] border-border bg-card px-4 py-[11px] flex flex-col gap-2 md:grid md:items-center md:gap-3.5 md:grid-cols-[150px_minmax(0,1fr)_96px_auto]">
-              <div className="flex md:flex-col gap-x-2 gap-y-[3px] min-w-0 items-baseline md:items-start">
+              className="rounded-[8px] border-[1.5px] border-border bg-card px-4 py-[11px] flex flex-col gap-2 @min-[600px]:grid @min-[600px]:items-center @min-[600px]:gap-3.5 @min-[600px]:grid-cols-[150px_minmax(0,1fr)_96px_auto]">
+              <div className="flex @min-[600px]:flex-col gap-x-2 gap-y-[3px] min-w-0 items-baseline @min-[600px]:items-start">
                 <Sig tone={r.tone}>{r.signal}</Sig>
                 {r.signalSub && <span className="font-sans text-[12px] text-muted-foreground truncate tabular-nums">{r.signalSub}</span>}
               </div>
@@ -412,11 +712,11 @@ export function OverviewNeedsToday(p: OverviewNeedsTodayProps) {
                 <span aria-hidden className="hidden sm:flex w-8 h-8 rounded-full bg-accent text-primary font-sans text-[12px] font-bold items-center justify-center flex-shrink-0">{r.initials}</span>
                 <div className="min-w-0 flex-1">
                   {r.name}
-                  {r.sub && <div className="font-sans text-[12px] text-muted-foreground break-words md:truncate">{r.sub}</div>}
+                  {r.sub && <div className="font-sans text-[12px] text-muted-foreground break-words @min-[600px]:truncate">{r.sub}</div>}
                 </div>
               </div>
               <span className="font-sans text-[13.5px] font-semibold text-foreground whitespace-nowrap tabular-nums">{r.when ?? ""}</span>
-              <div className="flex md:justify-end">{r.action}</div>
+              <div className="flex @min-[600px]:justify-end">{r.action}</div>
             </li>
           ))}
         </ul>

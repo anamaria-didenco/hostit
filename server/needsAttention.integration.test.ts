@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { appRouter } from "./routers";
 import type { TrpcContext } from "./_core/context";
@@ -6,6 +6,10 @@ import { getDb } from "./db";
 import { leads, bookings, runsheets, tasks, venueNotifications, venueSettings, proposals } from "../drizzle/schema";
 import { zonedWallTimeToDate } from "@shared/eventDate";
 import { zonedYmd } from "./availability";
+import { getDashboardStats } from "./db";
+import { needsTodayEnquiries } from "@shared/needsToday";
+import { enrichRows, type LeadLike, type ListCtx } from "@shared/enquiryFilters";
+import { DEFAULT_STATUSES } from "@shared/enquiryStatuses";
 
 /**
  * The Overview's "Needs you today" query and the Today / Upcoming panels,
@@ -153,12 +157,14 @@ d("needs-attention query (DB)", () => {
     expect(r.tonight.items.map(i => i.bookingId)).not.toContain(ids["A:Soon"]);
   });
 
-  it("(b) names overdue tasks, most overdue first, and caps the group", async () => {
+  it("(b) names overdue tasks, most overdue first, and caps the Calendar panel's group", async () => {
     const r = await caller.dashboard.needsAttention();
     expect(r.tasks.total).toBe(7);
     expect(r.tasks.items).toHaveLength(5);
     expect(r.tasks.items[0].title).toBe("Overdue 7");
-    const titles = r.tasks.items.map(t => t.title);
+    // The Overview's Tasks card gets all of them, in the same order.
+    expect(r.tasks.overdue.map(t => t.title)).toEqual([7, 6, 5, 4, 3, 2, 1].map(i => `Overdue ${i}`));
+    const titles = [...r.tasks.overdue, ...r.tasks.today].map(t => t.title);
     for (const hidden of ["Done", "Later", "Undated"]) expect(titles).not.toContain(hidden);
   });
 
@@ -268,5 +274,165 @@ d("needs-attention query (DB)", () => {
     const stats = await caller.dashboard.stats();
     // TonightBare, Soon, Mid and Far: confirmed, today or later, required, unpaid.
     expect(stats.depositsDue).toBe(4);
+  });
+});
+
+// ── The Overview's Tasks card ───────────────────────────────────────────────
+// Clock frozen at Tue 1 Dec 2026, 09:15 in Auckland, as in the bug report's
+// repro: 11 overdue tasks (some long ago, two yesterday), one due at 8 am
+// today (already past, still "Due today"), one due tomorrow. Every name is
+// invented.
+d("needs-attention: the Tasks card (DB, frozen clock)", () => {
+  const NOW = Date.UTC(2026, 10, 30, 20, 15);
+  const OWNER3 = 970000 + Math.floor(Math.random() * 9000);
+  const OWNER4 = OWNER3 + 9500;
+  /** Noon in Auckland, `n` days from Tue 1 Dec 2026 (NZDT, UTC+13). */
+  const nzNoon = (n: number) => Date.UTC(2026, 11, 1 + n, -1);
+  const caller3 = appRouter.createCaller(ctxFor(OWNER3));
+  const caller4 = appRouter.createCaller(ctxFor(OWNER4));
+  const id: Record<string, number> = {};
+
+  beforeAll(async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+    const db = (await getDb())!;
+    const ts = NOW;
+    for (const [owner, tag] of [[OWNER3, "C"], [OWNER4, "D"]] as const) {
+      await db.insert(venueSettings).values({ ownerId: owner, name: `Tasks ${tag}`, slug: `tasks-${owner}`, timezone: TZ } as any);
+    }
+    const mkLead = async (key: string, first: string, last: string, v: Record<string, unknown>) => {
+      const [l] = await db.insert(leads).values({
+        ownerId: OWNER3, firstName: first, lastName: last, email: `${first.toLowerCase()}@example.test`, status: "contacted", source: "form", ...v,
+      } as any).returning();
+      id[key] = l.id;
+    };
+    await mkLead("ana", "Ana", "Testfollow", { followUpDate: new Date(nzNoon(-2)) });
+    await mkLead("mere", "Mere", "Testtoday", { followUpDate: new Date(nzNoon(0)) });
+    await mkLead("kiri", "Kiri", "Testwell", { status: "new" });
+    const [b] = await db.insert(bookings).values({
+      ownerId: OWNER3, firstName: "Lena", lastName: "Testevent", email: "lena@example.test", status: "confirmed", eventDate: new Date(nzNoon(20)),
+    } as any).returning();
+    id.booking = b.id;
+    const task = (title: string, dueDate: number | null, v: Record<string, unknown> = {}) =>
+      ({ ownerId: OWNER3, title, dueDate, completed: false, createdAt: ts, updatedAt: ts, ...v });
+    await db.insert(tasks).values([
+      task("Order flowers", nzNoon(-10)),
+      task("Book the projector", nzNoon(-9)),
+      task("Count the chairs", nzNoon(-8)),
+      task("Ice order", nzNoon(-7)),
+      // Linked to an enquiry that no longer exists: listed, but no "For …" link.
+      task("Ring the linen supplier", nzNoon(-6), { linkedLeadId: 2_000_000_000 }),
+      task("Wine delivery", nzNoon(-5)),
+      task("Florist call back", nzNoon(-4)),
+      task("Print the menus", nzNoon(-3)),
+      task("Follow up with Ana Testfollow", nzNoon(-2), { linkedLeadId: id.ana, source: "follow_up" }),
+      task("Call Kiri about the canapé menu", nzNoon(-2) + 3 * 3_600_000, { linkedLeadId: id.kiri, priority: "high", assignedTo: "Hemi Testassign" }),
+      task("Fix the cool-room door seal", Date.UTC(2026, 10, 30, 10, 30), { linkedBookingId: id.booking }), // 23:30 yesterday
+      task("Call the linen supplier", Date.UTC(2026, 10, 30, 19)), // 8 am today, already past
+      task("Follow up with Mere Testtoday", nzNoon(0), { linkedLeadId: id.mere, source: "follow_up" }),
+      task("Tomorrow's job", nzNoon(1)),
+      task("Done already", nzNoon(-3), { completed: true, completedAt: ts }),
+      task("No date", null),
+      // A stored 0 is no date on every task screen, so it is in no count.
+      task("Zero date", 0),
+    ] as any);
+    // Another venue with 60 overdue tasks: the card is sent 50, the count is all 60.
+    await db.insert(tasks).values(Array.from({ length: 60 }, (_, i) =>
+      ({ ownerId: OWNER4, title: `Old job ${i + 1}`, dueDate: nzNoon(-1 - i), completed: false, createdAt: ts, updatedAt: ts })) as any);
+  });
+
+  afterAll(async () => {
+    vi.useRealTimers();
+    const db = (await getDb())!;
+    for (const owner of [OWNER3, OWNER4]) {
+      await db.delete(tasks).where(eq(tasks.ownerId, owner));
+      await db.delete(bookings).where(eq(bookings.ownerId, owner));
+      await db.delete(leads).where(eq(leads.ownerId, owner));
+      await db.delete(venueSettings).where(eq(venueSettings.ownerId, owner));
+    }
+  });
+
+  it("returns all 11 overdue tasks, most overdue first, high priority first on the same day", async () => {
+    const r = await caller3.dashboard.needsAttention();
+    expect(r.tasks.total).toBe(11);
+    expect(r.tasks.overdue.map(t => t.title)).toEqual([
+      "Order flowers", "Book the projector", "Count the chairs", "Ice order", "Ring the linen supplier", "Wine delivery",
+      "Florist call back", "Print the menus", "Call Kiri about the canapé menu", "Follow up with Ana Testfollow", "Fix the cool-room door seal",
+    ]);
+    expect(r.tasks.overdue.map(t => t.daysOverdue)).toEqual([10, 9, 8, 7, 6, 5, 4, 3, 2, 2, 1]);
+    // The Calendar panel's "Needs you today" still shows the five most overdue.
+    expect(r.tasks.items.map(t => t.title)).toEqual(r.tasks.overdue.slice(0, 5).map(t => t.title));
+  });
+
+  it("lists the 8 am task as due today, not overdue, and leaves out tomorrow's, the done one and the undated one", async () => {
+    const r = await caller3.dashboard.needsAttention();
+    expect(r.tasks.todayTotal).toBe(2);
+    expect(r.tasks.today.map(t => [t.title, t.dueTime, t.daysOverdue])).toEqual([
+      ["Call the linen supplier", "08:00", 0],
+      ["Follow up with Mere Testtoday", null, 0],
+    ]);
+    const all = [...r.tasks.overdue, ...r.tasks.today].map(t => t.title);
+    for (const t of ["Tomorrow's job", "Done already", "No date", "Zero date"]) expect(all).not.toContain(t);
+  });
+
+  it("carries who it is for, who it's assigned to and its priority", async () => {
+    const r = await caller3.dashboard.needsAttention();
+    const by = (title: string) => [...r.tasks.overdue, ...r.tasks.today].find(t => t.title === title)!;
+    expect(by("Call Kiri about the canapé menu")).toMatchObject({
+      leadId: id.kiri, bookingId: null, linkedName: "Kiri Testwell", assignedTo: "Hemi Testassign", priority: "high",
+    });
+    expect(by("Fix the cool-room door seal")).toMatchObject({ bookingId: id.booking, linkedName: "Lena Testevent", assignedTo: null, priority: "normal", dueDay: "2026-11-30" });
+    expect(by("Order flowers").dueDay).toBe("2026-11-21");
+    expect(by("Ring the linen supplier")).toMatchObject({ leadId: null, bookingId: null, linkedName: null });
+  });
+
+  it("its overdue count is the Overdue Tasks tile's and the Tasks tab's Overdue filter's", async () => {
+    const r = await caller3.dashboard.needsAttention();
+    expect((await getDashboardStats(OWNER3)).overdueTasks).toBe(r.tasks.total);
+    expect((await caller3.dashboard.stats()).overdueTasks).toBe(r.tasks.total);
+    expect((await caller3.tasks.list({ filter: "overdue" })).length).toBe(r.tasks.total);
+    // One test (isTaskOverdue), so the zero-date task is in none of them.
+    expect((await caller3.tasks.list({ filter: "overdue" })).map(t => t.title)).not.toContain("Zero date");
+  });
+
+  it("names the enquiries whose follow-up it lists as a task", async () => {
+    const r = await caller3.dashboard.needsAttention();
+    expect([...r.tasks.followUpTaskLeadIds].sort((a, b) => a - b)).toEqual([id.ana, id.mere].sort((a, b) => a - b));
+    // Kiri's task isn't her follow-up date.
+    expect(r.tasks.followUpTaskLeadIds).not.toContain(id.kiri);
+  });
+
+  it("so the Overview's Needs you today shows those follow-ups once, as the task (the Follow-up due tab keeps them)", async () => {
+    const r = await caller3.dashboard.needsAttention();
+    const db = (await getDb())!;
+    const rows = await db.select().from(leads).where(eq(leads.ownerId, OWNER3));
+    const ctx: ListCtx = { nowMs: NOW, tz: TZ, statusOrder: DEFAULT_STATUSES.map(st => st.key) };
+    const listRows = enrichRows(rows as unknown as LeadLike[], { ...ctx, replyStatus: new Map(), clashMap: {}, isPartial: () => false });
+    const rule = { overdueIds: new Set(r.enquiries.replyOverdueIds), pendingIds: new Set(r.enquiries.replyPendingIds) };
+    const before = needsTodayEnquiries(listRows, ctx, rule);
+    // Mere's follow-up is at noon: the Follow-up due tab waits for it, as before.
+    expect(before.followup.map(n => n.leadId)).toEqual([id.ana]);
+    const after = needsTodayEnquiries(listRows, ctx, rule, new Set(r.tasks.followUpTaskLeadIds));
+    expect(after.followup).toEqual([]);
+  });
+
+  it("completing one takes it off the card and the counts at once", async () => {
+    const before = await caller3.dashboard.needsAttention();
+    const kiri = before.tasks.overdue.find(t => t.title.startsWith("Call Kiri"))!;
+    await caller3.tasks.complete({ id: kiri.id, completed: true });
+    const after = await caller3.dashboard.needsAttention();
+    expect(after.tasks.total).toBe(10);
+    expect(after.tasks.overdue.map(t => t.id)).not.toContain(kiri.id);
+    expect((await caller3.dashboard.stats()).overdueTasks).toBe(10);
+  });
+
+  it("sends at most 50 overdue tasks but counts every one, and never another venue's", async () => {
+    const r = await caller4.dashboard.needsAttention();
+    expect(r.tasks.total).toBe(60);
+    expect(r.tasks.overdue).toHaveLength(50);
+    expect(r.tasks.overdue[0].title).toBe("Old job 60");
+    expect((await caller4.dashboard.stats()).overdueTasks).toBe(60);
+    expect(r.tasks.overdue.every(t => t.title.startsWith("Old job"))).toBe(true);
+    const c = await caller3.dashboard.needsAttention();
+    expect(c.tasks.overdue.some(t => t.title.startsWith("Old job"))).toBe(false);
   });
 });

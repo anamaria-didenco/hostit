@@ -220,3 +220,78 @@ describe("needsTodayEnquiries: brand-new enquiries the reply hours don't cover",
     for (const n of needs.reply) expect(tab).toContain(n.leadId);
   });
 });
+
+// ── One row per follow-up on the Overview (its Tasks card lists the task) ──
+describe("needsTodayEnquiries: follow-ups the Tasks card already lists", () => {
+  const brandNew = { status: "new", respondedAt: null };
+  const rows = rowsOf([
+    { lead: { firstName: "Jamal", lastName: "Testor", status: "proposal_sent", followUpDate: ago(2 * DAY + HOUR) } },   // 1 follow-up 2 days late
+    { lead: { firstName: "Rangi", lastName: "Testtoday", status: "contacted", followUpDate: ago(HOUR) } },              // 2 follow-up earlier today
+    { lead: { firstName: "Sione", lastName: "Testfa", lastActivityAt: ago(12 * DAY) } },                               // 3 gone quiet
+    { lead: { firstName: "Hemi", lastName: "Testclash", status: "contacted", followUpDate: ago(2 * DAY) }, clash: true }, // 4 follow-up late, and a clash
+    { lead: { firstName: "Kiri", lastName: "Testwell", followUpDate: ago(DAY) }, inbound: ago(2 * DAY) },              // 5 wrote back, follow-up late
+    { lead: { ...brandNew, firstName: "Tama", lastName: "Testmanual", source: "manual", createdAt: ago(2 * DAY), followUpDate: ago(DAY + HOUR) } }, // 6 brand-new, listed for its follow-up
+    { lead: { ...brandNew, firstName: "Ana", lastName: "Testora", createdAt: ago(3 * DAY), followUpDate: ago(DAY) } },  // 7 brand-new, reply overdue
+    { lead: { ...brandNew, firstName: "Pita", lastName: "Testpast", createdAt: ago(5 * DAY), followUpDate: ago(2 * DAY), eventDate: dateOnly(2026, 11, 10) } }, // 8 brand-new, reply overdue, follow-up late, event date passed
+    { lead: { ...brandNew, firstName: "Wiremu", lastName: "Testheld", source: "manual", createdAt: ago(2 * DAY), followUpDate: ago(DAY + HOUR) }, clash: true }, // 9 brand-new, follow-up late, and a clash
+    { lead: { firstName: "Rua", lastName: "Testgone", status: "contacted", followUpDate: ago(2 * DAY), eventDate: dateOnly(2026, 11, 10) } }, // 10 follow-up late, event date passed
+  ]);
+  const rule = { overdueIds: new Set([7, 8]), pendingIds: new Set<number>() };
+  const all = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  const plain = needsTodayEnquiries(rows, ctx, rule);
+  const once = needsTodayEnquiries(rows, ctx, rule, all);
+
+  it("without the set, nothing changes (the Calendar panel)", () => {
+    expect(needsTodayEnquiries(rows, ctx, rule, undefined)).toEqual(plain);
+    expect(needsTodayEnquiries(rows, ctx, rule, new Set())).toEqual(plain);
+    expect(plain.followup.map(n => n.leadId).sort()).toEqual([1, 2, 3, 4]);
+  });
+
+  it("leaves out a follow-up row that is only its follow-up date, overdue or due today", () => {
+    const ids = once.followup.map(n => n.leadId);
+    expect(ids).not.toContain(1);
+    expect(ids).not.toContain(2);
+  });
+
+  it("keeps a row with more to say: gone quiet, a date clash", () => {
+    expect(once.followup.map(n => n.leadId).sort()).toEqual([3, 4]);
+    expect(once.followup.find(n => n.leadId === 4)).toMatchObject({ lane: "red", text: "Date clash" });
+  });
+
+  it("keeps a brand-new enquiry listed for its follow-up date when its row is red (a date clash)", () => {
+    expect(plain.reply.map(n => n.leadId)).toContain(9);
+    const n = once.reply.find(x => x.leadId === 9);
+    expect(n).toMatchObject({ lane: "red", text: "Date clash" });
+    expect(needLane(n!)).toBe("red");
+  });
+
+  it("a date that has passed: a red row stays; a follow-up date past the event is in neither list, set or not", () => {
+    // Its first reply is overdue, its date has passed: red "Date passed", kept.
+    expect(once.reply.find(x => x.leadId === 8)).toMatchObject({ lane: "red", text: "Date passed", replyOverdue: true });
+    // Nothing left to chase once the date has passed (leadFollowUpState), so
+    // the set can't hide it: the list offers to close it instead.
+    for (const r of [plain, once]) expect([...r.reply, ...r.followup].map(n => n.leadId)).not.toContain(10);
+  });
+
+  it("keeps the reply rows: a client who wrote back, a first reply overdue", () => {
+    const ids = once.reply.map(n => n.leadId);
+    expect(ids).toContain(5);
+    expect(ids).toContain(7);
+    expect(once.reply.find(n => n.leadId === 7)?.replyOverdue).toBe(true);
+  });
+
+  it("leaves out a brand-new enquiry listed only for its follow-up date", () => {
+    expect(plain.reply.map(n => n.leadId)).toContain(6);
+    expect(once.reply.map(n => n.leadId)).not.toContain(6);
+  });
+
+  it("only for the enquiries in the set", () => {
+    const some = needsTodayEnquiries(rows, ctx, rule, new Set([1]));
+    expect(some.followup.map(n => n.leadId).sort()).toEqual([2, 3, 4]);
+    expect(some.reply.map(n => n.leadId)).toContain(6);
+  });
+
+  it("the Follow-up due tab still counts every one", () => {
+    expect(viewCounts(rows, EMPTY_FILTERS, "", ctx).followup).toBe(plain.followup.length);
+  });
+});
