@@ -379,12 +379,24 @@ export async function pushBookingToNbi(
     // this widget push, so an event isn't added twice. Off and Preview only
     // leave it running exactly as before.
     {
-      const { nbiConnections } = await import('../drizzle/schema');
+      const { nbiConnections, nbiLinks } = await import('../drizzle/schema');
+      const { inArray } = await import('drizzle-orm');
       const [conn] = await db.select({ mode: nbiConnections.mode }).from(nbiConnections)
         .where(eq(nbiConnections.ownerId, ownerId)).limit(1);
       if (conn?.mode === 'live') {
         console.log(`[NBI push:${opts.source}] booking ${bookingId} skipped — the new Now Book It connection is sending for real`);
         return { pushed: false, reason: 'platform_live', error: NBI_PLATFORM_LIVE_MESSAGE };
+      }
+      // In any mode: an event the new connection has already sent (or is
+      // sending, or will send on its day) is never pushed through the widget
+      // too, e.g. after going back from "Send for real" to Preview only or
+      // Off. Owners who never sent anything for real have no such rows.
+      const [link] = await db.select({ nbiReservationId: nbiLinks.nbiReservationId }).from(nbiLinks)
+        .where(and(eq(nbiLinks.ownerId, ownerId), eq(nbiLinks.bookingId, bookingId), inArray(nbiLinks.state, ['pending', 'live'])))
+        .limit(1);
+      if (link) {
+        console.log(`[NBI push:${opts.source}] booking ${bookingId} skipped — the new Now Book It connection already sent it`);
+        return { pushed: false, reason: 'already_pushed', nbiBookingId: link.nbiReservationId ?? undefined };
       }
     }
 

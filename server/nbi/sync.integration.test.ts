@@ -316,6 +316,34 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     expect(live()).toHaveLength(1);
   });
 
+  it("after sending for real, going back to Preview only or Off never pushes the same event through the widget", async () => {
+    const id = await event();
+    await owner.nbi.sendNow({ bookingId: id });
+    expect(live()).toHaveLength(1);
+    const x = await db();
+    await x.update(venueSettings).set({ nbiSyncEnabled: 1, nbiAccountId: "acct_test_1", nbiVenueId: "9999" }).where(eq(venueSettings.ownerId, OWNER));
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", async (u: unknown) => { seen.push(String(u)); return new Response("{}", { status: 500 }); });
+    try {
+      for (const mode of ["preview", "off"] as const) {
+        await connect(mode);
+        const r = await pushBookingToNbi(id, OWNER, { source: "test" });
+        expect(r).toMatchObject({ pushed: false, reason: "already_pushed", nbiBookingId: live()[0].id });
+      }
+      // The older "Push to NowBookIt" button says it's there already.
+      await expect(owner.bookings.pushToNbi({ id })).resolves.toMatchObject({ success: true, alreadyPushed: true });
+      // An event the new connection never sent still goes through the
+      // widget's own checks (here it stops at the missing start time, before
+      // any request).
+      const other = await event({ firstName: "Rawiri", eventDate: new Date(`${DAY}T00:00:00Z`), eventEndDate: null });
+      expect((await pushBookingToNbi(other, OWNER, { source: "test" })).reason).toBe("missing_event_time");
+      expect(seen).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+      await x.update(venueSettings).set({ nbiSyncEnabled: 0, nbiAccountId: null, nbiVenueId: null }).where(eq(venueSettings.ownerId, OWNER));
+    }
+  });
+
   it("the older inbound webhook, while the new connection is on, never changes VenueFlow's own events or re-imports its bookings", async () => {
     await connect("preview");
     // A VenueFlow event that the older widget once pushed.

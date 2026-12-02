@@ -2114,7 +2114,7 @@ export default function RunsheetBuilder() {
         // The new connection sends for real: it sent (or checked) this event.
         toast.success(data.message || "Sent to Now Book It.");
       } else if (data.alreadyPushed) {
-        toast.success(`Already in NowBookIt (#${data.nbiBookingId})`);
+        toast.success(data.nbiBookingId ? `Already in NowBookIt (#${data.nbiBookingId})` : "Already in Now Book It (sent by the new connection)");
       } else {
         toast.success(`Pushed to NowBookIt${data.nbiBookingId ? ` (#${data.nbiBookingId})` : ''}!`);
       }
