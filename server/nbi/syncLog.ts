@@ -67,6 +67,16 @@ export async function bookingSyncLog(ownerId: number, bookingId: number, limit =
     .orderBy(desc(nbiSyncLog.at), desc(nbiSyncLog.id)).limit(limit);
 }
 
+/** The latest line sent for real for one event, or null. */
+export async function lastSyncSummary(ownerId: number, bookingId: number): Promise<string | null> {
+  const db = await getDb();
+  if (!db) return null;
+  const [row] = await db.select({ summary: nbiSyncLog.summary }).from(nbiSyncLog)
+    .where(and(eq(nbiSyncLog.ownerId, ownerId), eq(nbiSyncLog.bookingId, bookingId), eq(nbiSyncLog.preview, false)))
+    .orderBy(desc(nbiSyncLog.at), desc(nbiSyncLog.id)).limit(1);
+  return row?.summary ?? null;
+}
+
 /** Lines older than 90 days go. */
 export async function pruneSyncLog(now = new Date()): Promise<void> {
   const db = await getDb();

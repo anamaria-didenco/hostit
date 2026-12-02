@@ -19,6 +19,17 @@ type Status = { tone: SigTone; text: string };
 
 export const nbiPanelId = (bookingId: number) => `nbi-panel-${bookingId}`;
 
+type SendResult = { ok: boolean; message: string; lines: { outcome: string; summary: string }[] };
+
+/** What the panel shows after "Send now" or "Send again": "Sent" only when
+ *  something went to Now Book It; otherwise what the server said (nothing to
+ *  send, held back, refused). A line that says the same as the heading isn't
+ *  listed again under it. */
+export function sendResultView(r: SendResult, sentText: string): { ok: boolean; text: string; lines: SendResult["lines"] } {
+  const text = r.ok && r.lines.some(l => l.outcome === "ok") ? sentText : r.message;
+  return { ok: r.ok, text, lines: r.lines.filter(l => l.summary !== text) };
+}
+
 /**
  * One line for the side panel's first view (the BEO), when this event's Now
  * Book It booking needs the owner: an area still bookable online, a booking
@@ -77,11 +88,11 @@ export default function NbiEventPanel({ bookingId }: { bookingId: number }) {
     onError: (e) => setResult({ ok: false, text: e.message || "Couldn't check with Now Book It. Try again.", lines: [] }),
   });
   const sendNow = trpc.nbi.sendNow.useMutation({
-    onSuccess: (r) => { setResult({ ok: r.ok, text: r.ok ? "Sent to Now Book It." : r.message, lines: r.lines }); refresh(); },
+    onSuccess: (r) => { setResult(sendResultView(r, "Sent to Now Book It.")); refresh(); },
     onError: (e) => setResult({ ok: false, text: e.message || "Couldn't send. Try again.", lines: [] }),
   });
   const sendAgain = trpc.nbi.sendAgain.useMutation({
-    onSuccess: (r) => { setResult({ ok: r.ok, text: r.ok ? "Added to Now Book It again." : r.message, lines: r.lines }); refresh(); },
+    onSuccess: (r) => { setResult(sendResultView(r, "Sent to Now Book It again.")); refresh(); },
     onError: (e) => { toast.error(e.message || "Couldn't send it again. Try again."); refresh(); },
   });
   const busy = check.isPending || sendNow.isPending || sendAgain.isPending;
@@ -176,6 +187,9 @@ export default function NbiEventPanel({ bookingId }: { bookingId: number }) {
         <ul className="m-0 mt-2 pl-4 list-disc font-sans text-[13px]" style={{ color: SIG.amber }} aria-label="To fix">
           {plan.problems.map(p => <li key={p}>{p}</li>)}
         </ul>
+      )}
+      {plan?.held && live && (
+        <p className="font-sans text-[13px] mt-1 font-semibold" style={{ color: SIG.amber }}>VenueFlow isn't changing this event's Now Book It bookings until this is fixed.</p>
       )}
       {plan && plan.warnings.length > 0 && (
         <ul className="m-0 mt-2 pl-4 list-disc font-sans text-[12.5px] text-muted-foreground" aria-label="Notes">

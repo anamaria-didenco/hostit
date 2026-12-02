@@ -345,6 +345,40 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     expect(live()).toHaveLength(1);
   });
 
+  it("Send now on an event held back by a renamed space says nothing was sent, and the sync log says so once per change", async () => {
+    const x = await db();
+    await x.insert(nbiAreaMappings).values({ ownerId: OWNER, spaceId: space["Restaurant"], spaceName: "Restaurant", connectionKey: "uat:1001", sectionId: "section_main", sectionName: "Main Dining" });
+    const id = await event({ spaceName: "Courtyard, Restaurant", guestCount: 20 });
+    await owner.nbi.sendNow({ bookingId: id });
+    const parties = () => live().map(r => [r.requestedSectionId, r.partySize]).sort();
+    const before = parties();
+    expect(before).toHaveLength(2);
+    await x.update(eventSpaces).set({ name: "Courtyard Garden" }).where(eq(eventSpaces.id, space["Courtyard"]));
+    try {
+      await (await db()).update(bookings).set({ guestCount: 22 }).where(eq(bookings.id, id));
+      const writes = fake.writes().length;
+      const r = await owner.nbi.sendNow({ bookingId: id });
+      expect(r.ok).toBe(false);
+      expect(r.message).toMatch(/^The event's space "Courtyard" isn't in Settings → Spaces .* Until then, VenueFlow leaves its Now Book It bookings as they are \(held back: Main Dining isn't changed \(guests 12 → 22, notes\); Courtyard on .* isn't moved or cancelled\)\.$/);
+      expect(fake.writes().length).toBe(writes);
+      expect(parties()).toEqual(before);
+      // The panel says it is held.
+      expect((await owner.nbi.eventStatus({ bookingId: id })).plan?.held).toBe(true);
+      // Queue passes and the daily sweep don't log it again while nothing changes.
+      const heldLines = async () => (await x.select().from(nbiSyncLog).where(eq(nbiSyncLog.bookingId, id))).filter(l => /leaves its Now Book It bookings as they are/.test(l.summary));
+      await drain();
+      const { nbiDailySweep } = await import("./jobs");
+      await nbiDailySweep({ ownerId: OWNER });
+      expect(await heldLines()).toHaveLength(1);
+      // A new change is logged again.
+      await (await db()).update(bookings).set({ guestCount: 24 }).where(eq(bookings.id, id));
+      await drain();
+      expect(await heldLines()).toHaveLength(2);
+    } finally {
+      await x.update(eventSpaces).set({ name: "Courtyard" }).where(eq(eventSpaces.id, space["Courtyard"]));
+    }
+  });
+
   it("Send again on a booking Now Book It had moved to another day follows it and puts it back, never adding a second one", async () => {
     const id = await event();
     await owner.nbi.sendNow({ bookingId: id });

@@ -28,7 +28,7 @@ import { protectedProcedure, router, isAccountManager } from "../_core/trpc";
 import { getDb, getEventSpaces, getVenueSettings } from "../db";
 import { bookings, eventSpaces, nbiAreaMappings, nbiConnections, type NbiConnection } from "../../drizzle/schema";
 import { isImportedBooking } from "@shared/conversion";
-import { loadBookingData, loadContext, linksFor, bookingIdsWithActiveLinks, planFor, type StoredSent } from "./reconcile";
+import { isHeld, loadBookingData, loadContext, linksFor, bookingIdsWithActiveLinks, planFor, type StoredSent } from "./reconcile";
 import { reconcileLocked } from "./jobs";
 import { clearQueue, enqueueBookings } from "./queue";
 import { bookingSyncLog, recentSyncLog } from "./syncLog";
@@ -226,6 +226,8 @@ export async function sendEventNow(ownerId: number, bookingId: number, opts: { s
   if (r.outcome === "paused" || r.outcome === "off") return { ok: false, message: r.message ?? "Sending to Now Book It is paused.", lines };
   if (r.outcome === "retry" && r.busy) return { ok: false, message: `${r.message} VenueFlow will send it in a minute.`, lines };
   if (r.outcome === "retry") return { ok: false, message: `Now Book It didn't answer just now. VenueFlow will try again in a few minutes.${r.message ? ` (${r.message})` : ""}`, lines };
+  // Nothing was sent: a space of the event can't be worked out.
+  if (r.held) return { ok: false, message: r.message ?? "A space of this event can't be worked out, so nothing was sent.", lines };
   const failed = lines.find(l => l.outcome === "failed");
   if (failed) return { ok: false, message: failed.summary, lines };
   const message = lines.length ? lines.map(l => l.summary).join(" ") : (r.plan?.kind === "send" ? "Now Book It already has this event as it is in VenueFlow." : (r.plan?.message ?? "Nothing to send."));
@@ -652,6 +654,8 @@ export const nbiRouter = router({
         const p = planFor(ready, data, input.bookingId);
         plan = {
           kind: p.kind, reason: p.reason, message: p.message, warnings: p.warnings, problems: p.problems.map(x => x.message),
+          /** Its changes are held back until a problem is fixed. */
+          held: isHeld(p, links.filter(l => l.connectionKey === ready.connectionKey && (l.state === "pending" || l.state === "live"))),
           areas: p.reservations.map(d => ({
             linkKey: d.linkKey, sectionName: d.sectionName, partySize: d.partySize, day: dayLabel(d.date), time: timeLabel(d.startTime),
             keepClear: d.keepClear, sendFrom: d.sendFrom ? dayLabel(d.sendFrom) : null,

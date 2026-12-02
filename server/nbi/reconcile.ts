@@ -43,7 +43,7 @@ import { clientFor, describeFailure, getConnectionRow, nbiConnectionKey, readApi
 import { defaultConfirmedStatusId, readCatalog, venueToday, type CatalogService } from "./catalog";
 import { checkAreaOpen, areaOpenTitle, areaOpenWhatToDo } from "./blockoutCheck";
 import { eventName, NBI_ALERT_KINDS, raiseNbiAlert, settleBookingAlerts, settleNbiAlert } from "./alerts";
-import { writeSyncLines, type SyncLine } from "./syncLog";
+import { lastSyncSummary, writeSyncLines, type SyncLine } from "./syncLog";
 
 export const SETTINGS_LINK = "/dashboard?tab=settings&sub=integrations";
 const ACTIVE = ["pending", "live"];
@@ -275,6 +275,9 @@ export type ReconcileResult = {
   /** Its bookings in Now Book It before this run, in words ("Fri 18 Dec at
    *  6:00 pm in Courtyard"), or null. */
   where?: string | null;
+  /** Sending for real, but a space of the event can't be worked out, so
+   *  nothing was changed, added or cancelled (`message` says why). */
+  held?: boolean;
 };
 
 class RetryLater extends Error {
@@ -296,6 +299,8 @@ type Run = {
   touched: Set<string>;
   /** Links already followed to a booking Now Book It moved, this run. */
   followed: Set<number>;
+  /** Held back (see heldBack): why, in words. */
+  held?: string;
   today: string;
   who: string;
 };
@@ -1482,6 +1487,7 @@ async function liveRun(run: Run) {
   // says so). A space that was never sent, or an area the event left,
   // doesn't hold the others back (see heldBack).
   const held = heldBack(run, active());
+  if (held) await logHeld(run, active());
   // A different area for the event: move the booking rather than cancel and
   // re-add. An area Now Book It refused before is a move too, so the old
   // booking stays if it is refused again; one cancelled in Now Book It isn't
@@ -1558,15 +1564,39 @@ async function liveRun(run: Run) {
  *  doesn't know was one of them (it could be a renamed space). A booking
  *  sent before its spaces were recorded is never taken as left. */
 function heldBack(run: Run, active: NbiLink[]): boolean {
-  const { plan } = run;
-  if (!plan.freeze) return false;
+  return isHeld(run.plan, active);
+}
+
+/** heldBack for a plan and the connection's pending and live links (the
+ *  event panel shows it too). */
+export function isHeld(plan: NbiPlan, active: Pick<NbiLink, "linkKey" | "spaceIds" | "spaceNames">[]): boolean {
+  if (!plan.freeze || plan.kind !== "send") return false;
   const onEvent = new Set(plan.spaceIds ?? []);
   const unknown = new Set(plan.unmatchedNames ?? []);
-  const left = (l: NbiLink) => {
+  const left = (l: Pick<NbiLink, "spaceIds" | "spaceNames">) => {
     const ids = l.spaceIds ?? [];
     return ids.length > 0 && !ids.some(id => onEvent.has(id)) && !(l.spaceNames ?? []).some(n => unknown.has(n.trim().toLowerCase()));
   };
   return active.some(l => !plan.reservations.some(d => d.linkKey === l.linkKey) && !left(l));
+}
+
+/** Why a held event's bookings are left as they are, and what that leaves
+ *  undone, in one line. */
+function heldLine(run: Run, active: NbiLink[]): string {
+  const what = heldWords(run, active);
+  return `${run.plan.problems[0]?.message ?? "A space of this event can't be worked out."} Until then, VenueFlow leaves its Now Book It bookings as they are${what ? ` (held back: ${what})` : ""}.`;
+}
+
+/** A held run says so: to "Send now" always, and in the sync log once per
+ *  change (not again on every daily sweep while nothing changes). */
+async function logHeld(run: Run, active: NbiLink[]) {
+  const summary = heldLine(run, active);
+  run.held = summary;
+  let last: string | null = null;
+  if (!run.opts.explicitSend) {
+    try { last = await lastSyncSummary(run.ctx.ownerId, run.plan.bookingId); } catch { last = null; }
+  }
+  if (run.opts.explicitSend || last !== summary.slice(0, 500)) run.lines.push({ action: "skip", outcome: "info", summary });
 }
 
 /** What a held event leaves undone, in words ("" when nothing). */
@@ -1631,7 +1661,7 @@ async function previewRun(run: Run) {
   }
   const byKey = new Map(active.map(l => [l.linkKey, l]));
   const held = heldBack(run, active);
-  if (held) run.lines.push({ action: "skip", outcome: "info", summary: `${plan.problems[0]?.message ?? "A space of this event can't be worked out."} Until then, VenueFlow leaves its Now Book It bookings as they are.` });
+  if (held) run.lines.push({ action: "skip", outcome: "info", summary: heldLine(run, active) });
   for (const d of held ? [] : plan.reservations) {
     const link = byKey.get(d.linkKey);
     const sent = link ? sentOf(link) : null;
@@ -1740,6 +1770,7 @@ export async function reconcileBooking(ownerId: number, bookingId: number, opts:
   try {
     if (opts.sendAgain && !opts.forcePreview) await releaseForSendAgain(run, opts.sendAgain);
     if (ctx.preview) await previewRun(run); else await liveRun(run);
+    if (run.held) result = { ...result, held: true, message: run.held };
     if (writesPaused && opts.explicitSend) await keepForLater(run);
   } catch (e) {
     if (e instanceof AuthStop) {
