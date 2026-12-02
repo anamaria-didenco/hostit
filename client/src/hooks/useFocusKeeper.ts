@@ -15,6 +15,17 @@ function firstTabbable(row: HTMLElement): HTMLElement | null {
 }
 
 /**
+ * Where a keyboard user should land when row `index` of `list` has gone (or
+ * is about to): the row now in that place, else `fallback`. For controls
+ * outside the list (a popover's form) that the keeper below can't follow.
+ */
+export function rowFocusTarget(list: HTMLElement | null, index: number, fallback?: HTMLElement | null): HTMLElement | null {
+  const rows = list ? Array.from(list.children) as HTMLElement[] : [];
+  const i = rowToRefocus(index, rows.length);
+  return (i >= 0 ? firstTabbable(rows[i]) : null) ?? fallback ?? null;
+}
+
+/**
  * Keeps a keyboard user's place in a list when the control they were on goes
  * away: a row leaves after Send / Complete / Delete, an inline form closes on
  * Save or Cancel. The browser drops focus on <body> and the next Tab starts

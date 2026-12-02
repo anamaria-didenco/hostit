@@ -6,12 +6,13 @@
  */
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { protectedProcedure, router } from "./_core/trpc";
 import { getDb } from "./db";
-import { leadMessages, leads, venueSettings } from "../drizzle/schema";
+import { leadMessages, venueSettings } from "../drizzle/schema";
 import { inboxConnected, pollInboxForOwner, testInboxConnection, venueInboxConfig } from "./inbox";
 import { guessImapHost } from "./inboxParse";
+import { replyStatusFor } from "./venueReply";
 
 const hostSchema = z.string().trim().max(255).regex(/^[A-Za-z0-9.-]*$/, "Use a server name like imap.gmail.com");
 const connectionInput = z.object({
@@ -149,17 +150,12 @@ export const inboxRouter = router({
         .limit(200);
     }),
 
-  /** Latest message per enquiry, for the "Awaiting your reply" chip in the list. */
-  replyStatus: protectedProcedure.query(async ({ ctx }) => {
-    const d = await db();
-    const rows = await d.execute(sql`
-      SELECT DISTINCT ON (m."leadId") m."leadId" AS "leadId", m."direction" AS "direction", m."receivedAt" AS "at"
-      FROM ${leadMessages} m
-      JOIN ${leads} l ON l."id" = m."leadId" AND l."ownerId" = ${ctx.user.id}
-      WHERE m."ownerId" = ${ctx.user.id}
-      ORDER BY m."leadId", m."receivedAt" DESC, m."id" DESC
-    `);
-    const list = (Array.isArray(rows) ? rows : (rows as any).rows ?? []) as { leadId: number; direction: string; at: string | Date }[];
-    return list.map(r => ({ leadId: Number(r.leadId), direction: r.direction === "in" ? "in" as const : "out" as const, at: new Date(r.at) }));
-  }),
+  /**
+   * Per enquiry with emails: is the client waiting on a reply? direction "in"
+   * (with when they wrote) only while the client's latest email is newer than
+   * both the venue's latest email and its latest reply by any route
+   * (leads.lastReplyAt: Mark as replied after a call, say). Otherwise "out",
+   * with when the venue last replied. One rule: clientWaitingSince.
+   */
+  replyStatus: protectedProcedure.query(async ({ ctx }) => replyStatusFor(ctx.user.id)),
 });

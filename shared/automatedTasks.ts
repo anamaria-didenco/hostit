@@ -3,7 +3,7 @@
  * settings UI and the server runner (server/automatedTasks.ts).
  *
  * Saved shape (venueSettings.automatedTaskRules, a JSON string):
- *   [{ id?, name, trigger, daysOffset, priority, status? }]
+ *   [{ id?, name, trigger, daysOffset, priority, status?, doneWhenReplied? }]
  * Rules saved before ids existed have none — they get a stable key derived
  * from their contents, so "fire once per lead/booking" still holds for them.
  */
@@ -26,6 +26,8 @@ export type SavedTaskRule = {
   daysOffset?: string | number;
   priority?: string;
   status?: string;
+  /** Tick the rule's task off once the venue replies to that enquiry. */
+  doneWhenReplied?: boolean;
 };
 
 export type TaskRule = {
@@ -37,7 +39,24 @@ export type TaskRule = {
   /** Days after the trigger, or (days_before_event) days before the event. */
   days: number;
   priority: "low" | "normal" | "high";
+  /**
+   * The task is done once the venue replies to the enquiry (an email from
+   * VenueFlow, Mark as replied, or moving it off New), so it ticks itself off
+   * (server/venueReply.ts). On by default for "When a new enquiry arrives"
+   * rules, whose task is nearly always "reply to them"; off for the rest.
+   */
+  doneWhenReplied: boolean;
 };
+
+/** Saved rules without the flag: on for new-enquiry rules, off for the rest. */
+export function defaultDoneWhenReplied(trigger: string): boolean {
+  return trigger === "on_enquiry_received";
+}
+
+/** The flag as saved, or its default for the trigger. */
+function readDoneWhenReplied(r: SavedTaskRule, trigger: string): boolean {
+  return typeof r?.doneWhenReplied === "boolean" ? r.doneWhenReplied : defaultDoneWhenReplied(trigger);
+}
 
 // Statuses that are "booking confirmed" rather than a pipeline step — rules on
 // them belong to the on_booking_confirmed trigger.
@@ -54,6 +73,7 @@ export const BUILTIN_FUNCTION_PACK_RULE: TaskRule = {
   status: FUNCTION_PACK_STATUS,
   days: 5,
   priority: "high",
+  doneWhenReplied: false,
 };
 
 // days_before_event tasks are created this far ahead of their due date, so the
@@ -95,7 +115,7 @@ export function parseTaskRules(raw: string | null | undefined | SavedTaskRule[])
     const n = parseInt(String(r.daysOffset ?? "0"), 10);
     const days = Number.isFinite(n) ? Math.min(Math.max(n, 0), 365) : 0;
     const key = r.id ? String(r.id) : `legacy:${hashKey(`${name}|${r.trigger}|${status ?? ""}|${r.daysOffset ?? ""}`)}`;
-    out.push({ key, name, trigger: trigger as TaskRuleTrigger, status, days, priority: normPriority(r.priority) });
+    out.push({ key, name, trigger: trigger as TaskRuleTrigger, status, days, priority: normPriority(r.priority), doneWhenReplied: readDoneWhenReplied(r, trigger) });
   }
   return out;
 }
@@ -107,7 +127,7 @@ export function taskRuleKey(r: SavedTaskRule): string | null {
 }
 
 /** The Add / Edit rule form's fields ("medium" there is the tasks' "normal"). */
-export type TaskRuleFormValues = { name: string; trigger: string; daysOffset: string; priority: "low" | "medium" | "high"; status: string };
+export type TaskRuleFormValues = { name: string; trigger: string; daysOffset: string; priority: "low" | "medium" | "high"; status: string; doneWhenReplied: boolean };
 
 /** A saved rule as the form's values, for editing it. */
 export function taskRuleFormValues(r: SavedTaskRule): TaskRuleFormValues {
@@ -123,6 +143,7 @@ export function taskRuleFormValues(r: SavedTaskRule): TaskRuleFormValues {
     daysOffset: String(Number.isFinite(n) ? Math.min(Math.max(n, 0), 365) : 0),
     priority: p === "normal" ? "medium" : p,
     status: trigger === "on_status_change" ? status : "",
+    doneWhenReplied: readDoneWhenReplied(r, trigger),
   };
 }
 
@@ -156,10 +177,11 @@ export function rulesForStatus(rules: TaskRule[], status: string): TaskRule[] {
 /** Plain-language description of when a rule fires, for the settings table. */
 export function describeTaskRule(rule: TaskRule, statusLabel: (key: string) => string = k => k.replace(/_/g, " ")): string {
   const after = rule.days === 0 ? "due the same day" : `due ${rule.days} day${rule.days === 1 ? "" : "s"} later`;
+  const ticked = rule.doneWhenReplied ? " · ticked off when you reply" : "";
   switch (rule.trigger) {
-    case "on_enquiry_received": return `New enquiry · ${after}`;
-    case "on_status_change": return `Moved to ${statusLabel(rule.status ?? "")} · ${after}`;
-    case "on_booking_confirmed": return `Booking confirmed · ${after}`;
+    case "on_enquiry_received": return `New enquiry · ${after}${ticked}`;
+    case "on_status_change": return `Moved to ${statusLabel(rule.status ?? "")} · ${after}${ticked}`;
+    case "on_booking_confirmed": return `Booking confirmed · ${after}${ticked}`;
     case "days_before_event": return rule.days === 0 ? "On the event day" : `${rule.days} day${rule.days === 1 ? "" : "s"} before the event`;
   }
 }
