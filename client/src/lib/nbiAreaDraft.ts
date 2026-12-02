@@ -28,13 +28,15 @@ export function areasLoadAction(o: {
 }
 
 /** Unsaved edits kept while the card was away come back only if nothing
- *  changed meanwhile: the same saved rows, for the same venue and system. */
+ *  changed meanwhile: the same saved rows, for the same venue and system.
+ *  As on a reload ("adopt_edits"), edits made before any venue was saved
+ *  also come back for the first venue saved. */
 export function canRestoreDraft(
   kept: { baseline: string; key: string | null; rows: string } | null,
   baseline: string,
   key: string | null,
 ): boolean {
-  return !!kept && kept.baseline === baseline && kept.key === key && kept.rows !== baseline;
+  return !!kept && kept.baseline === baseline && (kept.key === key || kept.key === null) && kept.rows !== baseline;
 }
 
 /** "venue 1001 on Now Book It's test system", for the owner to read. */

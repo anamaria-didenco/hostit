@@ -35,6 +35,17 @@ describe("Areas card: unsaved edits when the saved areas arrive", () => {
     expect(canRestoreDraft(null, "base", "uat:1001")).toBe(false);
   });
 
+  it("brings back area IDs typed before any venue was saved, for the first venue saved while the owner was away", () => {
+    const typed = { baseline: "base", key: null, rows: "edited" };
+    expect(canRestoreDraft(typed, "base", null)).toBe(true);
+    expect(canRestoreDraft(typed, "base", "uat:1001")).toBe(true);
+    expect(canRestoreDraft(typed, "base", "production:1001")).toBe(true);
+    // Areas were saved meanwhile (another tab): not brought back.
+    expect(canRestoreDraft(typed, "other", "uat:1001")).toBe(false);
+    // Edits for a venue don't come back once its key is removed.
+    expect(canRestoreDraft({ ...typed, key: "uat:1001" }, "base", null)).toBe(false);
+  });
+
   it("a save that answers after a change of venue leaves the reloaded rows as they are, and says which venue it was for", () => {
     expect(saveAnswer({ sentKey: "uat:1001", loadedKey: "uat:1001", saved: 1 }))
       .toEqual({ current: true, message: "Saved: 1 space goes to Now Book It" });
