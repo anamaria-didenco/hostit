@@ -1610,3 +1610,66 @@ export const leadMessages = pgTable("lead_messages", {
   ownerMessageUnique: uniqueIndex("lead_messages_owner_message_uq").on(t.ownerId, t.messageId),
 }));
 export type LeadMessage = typeof leadMessages.$inferSelect;
+
+// ─── Now Book It platform API (migration 0108) ───────────────────────────────
+// One row per owner. The API key is stored only encrypted (apiKeyEnc, see
+// server/nbi/secretBox.ts) and is never returned to the browser; apiKeyLast4
+// lets the owner tell which key is saved. The older booking-widget settings
+// (venue_settings."nbi*") are separate and unchanged.
+export const nbiConnections = pgTable("nbi_connections", {
+  id: serial("id").primaryKey(),
+  ownerId: integer("ownerId").notNull(),
+  // off | preview (works out what it would send, sends nothing) | live.
+  mode: varchar("mode", { length: 10 }).default("off").notNull(),
+  // production | uat (Now Book It's test system).
+  env: varchar("env", { length: 12 }).default("production").notNull(),
+  venueId: varchar("venueId", { length: 100 }),
+  apiKeyEnc: text("apiKeyEnc"),
+  apiKeyLast4: varchar("apiKeyLast4", { length: 8 }),
+  apiKeySetAt: timestamp("apiKeySetAt"),
+  // not_set | untested | ok | auth_failed | not_found | unreachable | error | key_unreadable
+  status: varchar("status", { length: 20 }).default("not_set").notNull(),
+  // The last test's result in plain words for the owner. No key, no guest data.
+  statusMessage: varchar("statusMessage", { length: 500 }),
+  lastTestedAt: timestamp("lastTestedAt"),
+  // What the last test learned about Now Book It's updates (webhooks):
+  // on | off (not switched on for the organisation yet) | no_permission | unknown.
+  webhooksStatus: varchar("webhooksStatus", { length: 20 }),
+  // The venue's own status id used for confirmed events (e.g. "status_confirmed").
+  confirmedStatusId: varchar("confirmedStatusId", { length: 150 }),
+  // The venue's tag id put on function bookings, if the owner picks one.
+  functionTagId: varchar("functionTagId", { length: 150 }),
+  // Areas, services, statuses and tags last read from Now Book It (NbiCatalog).
+  catalog: jsonb("catalog"),
+  catalogFetchedAt: timestamp("catalogFetchedAt"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+}, (t) => ({
+  ownerUnique: uniqueIndex("nbi_connections_owner_uq").on(t.ownerId),
+}));
+export type NbiConnection = typeof nbiConnections.$inferSelect;
+
+// Which Now Book It area (section) each VenueFlow space goes to. Events name
+// their spaces as text (bookings.spaceName), so the space's id and its name
+// at the time it was mapped are both kept.
+export const nbiAreaMappings = pgTable("nbi_area_mappings", {
+  id: serial("id").primaryKey(),
+  ownerId: integer("ownerId").notNull(),
+  spaceId: integer("spaceId").notNull(),
+  spaceName: varchar("spaceName", { length: 255 }).notNull(),
+  sectionId: varchar("sectionId", { length: 150 }).notNull(),
+  sectionName: varchar("sectionName", { length: 255 }),
+  // Null = any service that offers this area at the event's time.
+  serviceId: varchar("serviceId", { length: 150 }),
+  serviceName: varchar("serviceName", { length: 255 }),
+  // The area should stay clear of other bookings for the whole event.
+  keepClear: boolean("keepClear").default(false).notNull(),
+  setupMinutes: integer("setupMinutes").default(0).notNull(),
+  packdownMinutes: integer("packdownMinutes").default(0).notNull(),
+  includeDiaryOnlyTables: boolean("includeDiaryOnlyTables").default(true).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+}, (t) => ({
+  spaceSectionUnique: uniqueIndex("nbi_area_mappings_space_section_uq").on(t.ownerId, t.spaceId, t.sectionId),
+}));
+export type NbiAreaMapping = typeof nbiAreaMappings.$inferSelect;
