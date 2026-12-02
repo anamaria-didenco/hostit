@@ -15,9 +15,9 @@
  *   the owner sends them with "Send existing events" or "Send now".
  * - nbi-area-check, every hour: keep-clear areas again about a day before.
  */
-import { and, eq, gte, inArray, isNull, lte, ne, notExists, or, sql, lt } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, like, lte, ne, notExists, or, sql, lt } from "drizzle-orm";
 import { getDb } from "../db";
-import { bookings, leads, nbiConnections, nbiLinks } from "../../drizzle/schema";
+import { bookings, leads, nbiConnections, nbiLinks, venueNotifications } from "../../drizzle/schema";
 import { backgroundJobsRunning, onAfterChange, registerJob, runJob } from "../jobs";
 import { withKeyedLock } from "../keyedLock";
 import { backoffMs, claimDue, enqueueBookings, finishClaim, retryClaim, type Claimed } from "./queue";
@@ -91,6 +91,26 @@ async function acrossServers(bookingId: number, job: () => Promise<ReconcileResu
 function gaveUpParts(row: Claimed) {
   return [row.bookingId, "gave_up", row.requestedAt ? new Date(row.requestedAt).getTime() : null] as const;
 }
+const GAVE_UP_UPDATE = "VenueFlow couldn't update Now Book It for ";
+const GAVE_UP_CANCEL = "VenueFlow couldn't cancel ";
+
+/** The event went through: the queue's "couldn't … yet" alerts about it,
+ *  from this change or an earlier one, have done their job. */
+async function settleGaveUp(ownerId: number, bookingId: number): Promise<void> {
+  try {
+    const db = await getDb();
+    if (!db) return;
+    await db.update(venueNotifications).set({ readAt: new Date() }).where(and(
+      eq(venueNotifications.ownerId, ownerId), eq(venueNotifications.bookingId, bookingId), isNull(venueNotifications.readAt),
+      or(
+        and(eq(venueNotifications.kind, NBI_ALERT_KINDS.conflict), like(venueNotifications.title, `${GAVE_UP_UPDATE}%`)),
+        and(eq(venueNotifications.kind, NBI_ALERT_KINDS.cancelByHand), like(venueNotifications.title, `${GAVE_UP_CANCEL}%`)),
+      ),
+    ));
+  } catch (err) {
+    console.error(`[nbi] couldn't settle the queue's alerts for event ${bookingId} (non-fatal):`, err);
+  }
+}
 
 export async function processNbiQueue(opts: { limit?: number; now?: Date; ownerId?: number } = {}): Promise<{ done: number; retried: number; paused: number; daily: number }> {
   const now = opts.now ?? new Date();
@@ -115,14 +135,14 @@ export async function processNbiQueue(opts: { limit?: number; now?: Date; ownerI
           const where = r.where ? `\n\nIts booking in Now Book It: ${r.where}.` : "";
           await raiseNbiAlert(row.ownerId, cancelling ? {
             kind: NBI_ALERT_KINDS.cancelByHand,
-            title: `VenueFlow couldn't cancel ${who}'s booking in Now Book It yet`,
+            title: `${GAVE_UP_CANCEL}${who}'s booking in Now Book It yet`,
             body: `${why}${where}\n\nThe function is ${r.plan?.reason === "deleted" ? "deleted" : "cancelled"} in VenueFlow. VenueFlow keeps trying once a day. So its tables aren't held meanwhile, cancel the booking in Now Book It yourself.`,
             // A deleted event's page is gone.
             bookingId: r.plan?.reason === "deleted" ? null : row.bookingId,
             dedupe: [...gaveUpParts(row)],
           } : {
             kind: NBI_ALERT_KINDS.conflict,
-            title: `VenueFlow couldn't update Now Book It for ${who} after several tries`,
+            title: `${GAVE_UP_UPDATE}${who} after several tries`,
             body: `${why}${where}\n\nVenueFlow keeps trying once a day, and straight away when the event changes. If Now Book It is down for long, check the booking there.`,
             bookingId: row.bookingId,
             dedupe: [...gaveUpParts(row)],
@@ -141,11 +161,13 @@ export async function processNbiQueue(opts: { limit?: number; now?: Date; ownerI
       } else {
         await finishClaim(row);
         out.done++;
-        // It went through in the end: the "couldn't" alert has done its job.
+        // It went through in the end: the "couldn't" alerts have done their
+        // job (by key too, for a deleted event's, which has no event).
         if (row.attempts + 1 >= MAX_QUEUE_ATTEMPTS) {
           await settleNbiAlert(row.ownerId, NBI_ALERT_KINDS.conflict, ...gaveUpParts(row));
           await settleNbiAlert(row.ownerId, NBI_ALERT_KINDS.cancelByHand, ...gaveUpParts(row));
         }
+        await settleGaveUp(row.ownerId, row.bookingId);
       }
     } catch (err) {
       console.error(`[nbi] queue: event ${row.bookingId} of owner ${row.ownerId} failed:`, err);
@@ -201,7 +223,9 @@ export async function nbiDailySweep(opts: { now?: Date; ownerId?: number } = {})
       try {
         const r = await reconcileLocked(conn.ownerId, id, { checkDrift: true, checkAreas: true, now });
         out.events++;
-        if (r.outcome === "retry") await enqueueBookings(conn.ownerId, [id], "retry");
+        // Queued if it isn't already: a row the queue is trying keeps its
+        // tries and time, so it isn't tried six more times a day.
+        if (r.outcome === "retry") await enqueueBookings(conn.ownerId, [id], "retry", { ifAbsent: true });
         if (r.outcome === "paused") break;
       } catch (err) {
         console.error(`[nbi] daily sweep: event ${id} of owner ${conn.ownerId} failed:`, err);

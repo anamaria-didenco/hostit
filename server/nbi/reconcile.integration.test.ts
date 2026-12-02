@@ -760,6 +760,50 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect((await alerts("nbi_conflict"))[0].readAt).not.toBeNull();
   });
 
+  it("the daily sweep doesn't restart the queue's tries: one alert, marked read once the cancel goes through", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    await (await db()).delete(nbiQueue).where(eq(nbiQueue.ownerId, OWNER));
+    fake.failNext({ status: 503, pathIncludes: "/cancel", times: 100, body: { detail: "down" } });
+    await setEvent(id, { status: "cancelled" });
+    let now = Date.now() + 1000;
+    const pass = () => processNbiQueue({ ownerId: OWNER, now: new Date(now) });
+    for (let i = 0; i < 5; i++) { expect((await pass()).retried).toBe(1); now += 7 * 3600_000; }
+    expect(await pass()).toMatchObject({ daily: 1 });
+    const queueRow = async () => (await (await db()).select().from(nbiQueue).where(eq(nbiQueue.ownerId, OWNER)))[0];
+    const before = await queueRow();
+    // Still down at the daily sweep: the queue row keeps its tries and its time.
+    await nbiDailySweep({ ownerId: OWNER, now: new Date(now) });
+    expect(await queueRow()).toMatchObject({ attempts: before.attempts, nextAttemptAt: before.nextAttemptAt, requestedAt: before.requestedAt });
+    now += 25 * 3600_000;
+    expect(await pass()).toMatchObject({ daily: 1 });
+    expect(await alerts(NBI_ALERT_KINDS.cancelByHand)).toHaveLength(1);
+    fake.clearFaults();
+    now += 25 * 3600_000;
+    expect(await pass()).toMatchObject({ done: 1 });
+    expect(live()).toEqual([]);
+    expect((await alerts(NBI_ALERT_KINDS.cancelByHand)).map(a => !!a.readAt)).toEqual([true]);
+  });
+
+  it("a \"couldn't cancel yet\" alert is marked read when a later change lets the cancel go through at once", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    await (await db()).delete(nbiQueue).where(eq(nbiQueue.ownerId, OWNER));
+    fake.failNext({ status: 503, pathIncludes: "/cancel", times: 100, body: { detail: "down" } });
+    await setEvent(id, { status: "cancelled" });
+    let now = Date.now() + 1000;
+    const pass = () => processNbiQueue({ ownerId: OWNER, now: new Date(now) });
+    for (let i = 0; i < 5; i++) { await pass(); now += 7 * 3600_000; }
+    expect(await pass()).toMatchObject({ daily: 1 });
+    expect(await alerts(NBI_ALERT_KINDS.cancelByHand)).toHaveLength(1);
+    // Back up, and the event is changed: queued again, and the cancel goes through at the first try.
+    fake.clearFaults();
+    await setEvent(id, { guestCount: 13 });
+    expect(await processNbiQueue({ ownerId: OWNER, now: new Date(Date.now() + 1000) })).toMatchObject({ done: 1 });
+    expect(live()).toEqual([]);
+    expect((await alerts(NBI_ALERT_KINDS.cancelByHand)).map(a => !!a.readAt)).toEqual([true]);
+  });
+
   it("a booking imported from Now Book It is never sent back", async () => {
     const id = await event({ eventType: NBI_IMPORT_EVENT_TYPE, leadId: null, email: "nbi-777@unknown.local" });
     const r = await reconcileBooking(OWNER, id);
