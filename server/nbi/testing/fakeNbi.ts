@@ -745,6 +745,12 @@ export function createFakeNbi(opts: FakeNbiOptions = {}) {
       const r = resvOf(venueId).get(id);
       if (r) { r._hasPayment = true; r.paymentDetails = { paymentType: "Deposit", total: 5000, paid: 5000, state: "Paid" }; }
     },
+    /** Staff cancel a booking in Now Book It's own diary (even a paid one,
+     *  refunding it there): not a request through the API. */
+    cancelInDiary(id: string, venueId = DEMO_VENUE_ID) {
+      const r = resvOf(venueId).get(id);
+      if (r) { r.status = "X"; r.statusId = "status_cancelled"; r.updatedAt = now().toISOString(); }
+    },
     reset() { reservations.clear(); requests.length = 0; faults.length = 0; },
   };
 }

@@ -788,11 +788,17 @@ async function markCancelledInNbi(run: Run, link: NbiLink, how: string) {
   });
 }
 
-/** Cancel a link's booking(s) in Now Book It. */
-async function cancelLink(run: Run, link: NbiLink, why: string) {
+/** Cancel a link's booking(s) in Now Book It. False when Now Book It won't
+ *  cancel its booking (a payment on it): the owner is told to, and the link
+ *  stays as it is, so nothing is added beside the booking still there (the
+ *  event restored, or moved back). Tried again when the event is next worked
+ *  out; once the owner has cancelled it, that closes the link. */
+async function cancelLink(run: Run, link: NbiLink, why: string): Promise<boolean> {
   if (link.pendingRefToken) link = await resolvePending(run, link);
-  const ids = [link.nbiReservationId, ...(link.toCancelIds ?? [])].filter((x): x is string => !!x);
+  const main = link.nbiReservationId;
+  const ids = [main, ...(link.toCancelIds ?? [])].filter((x): x is string => !!x);
   let note: string | null = null;
+  let kept = false;
   for (const id of ids) {
     try {
       await run.ctx.client.cancelReservation(id);
@@ -801,7 +807,8 @@ async function cancelLink(run: Run, link: NbiLink, why: string) {
       if (k !== "refused") rethrow(e, run);
       const ne = e as NbiError;
       if (ne.kind === "not_implemented") {
-        note = "Now Book It won't cancel a booking with a payment on it. Cancel it in Now Book It yourself.";
+        note = PAID_CANCEL;
+        if (id === main) kept = true;
         if (!run.ctx.preview) {
           await raiseNbiAlert(run.ctx.ownerId, {
             kind: NBI_ALERT_KINDS.cancelByHand,
@@ -817,8 +824,21 @@ async function cancelLink(run: Run, link: NbiLink, why: string) {
       // Already cancelled, already started or not found: nothing more to do.
     }
   }
+  const area = link.sectionName ?? link.sectionId;
+  if (kept) {
+    // Said once (and whenever the owner sends it), not on every daily sweep.
+    const told = link.lastError === PAID_CANCEL;
+    await updateLinkRow(run, link.id, { toCancelIds: [], lastError: PAID_CANCEL, pendingRefToken: null, pendingRefDate: null, pendingSent: null });
+    if (!told || run.opts.explicitSend) run.lines.push({ action: "cancel", outcome: "failed", linkId: link.id, summary: `${area} · not cancelled in Now Book It (${why}): ${PAID_CANCEL}` });
+    return false;
+  }
   await updateLinkRow(run, link.id, { state: "cancelled", toCancelIds: [], lastError: note, pendingRefToken: null, pendingRefDate: null, pendingSent: null });
-  if (ids.length) run.lines.push({ action: "cancel", outcome: "ok", linkId: link.id, summary: `${link.sectionName ?? link.sectionId} · cancelled in Now Book It (${why})${note ? `. ${note}` : ""}` });
+  if (ids.length) {
+    run.lines.push(note
+      ? { action: "cancel", outcome: "failed", linkId: link.id, summary: `${area} · cancelled in Now Book It (${why}), but not the booking it replaced: ${PAID_CANCEL}` }
+      : { action: "cancel", outcome: "ok", linkId: link.id, summary: `${area} · cancelled in Now Book It (${why})` });
+  }
+  return true;
 }
 
 /** What changed between what was sent and what's wanted. */
@@ -1073,7 +1093,7 @@ async function makeBeforeBreak(run: Run, link: NbiLink, d: DesiredReservation, r
   try { found = await findSlot(run, d); } catch (err) { if (failureKind(err) !== "refused") rethrow(err, run); }
   const slot = found.slot;
   if (!slot) {
-    if (c.date) await moveFailed(run, link, d, r.text, null);
+    if (c.date) await moveFailed(run, link, d, r.text, null, !!current);
     else await refuseUpdate(run, link, d, r, e, c);
     return;
   }
@@ -1089,7 +1109,7 @@ async function makeBeforeBreak(run: Run, link: NbiLink, d: DesiredReservation, r
     if (k === "maybe_sent") rethrow(err, run);
     await updateLinkRow(run, link.id, { pendingRefToken: null, pendingRefDate: null, pendingSent: null });
     const r2 = refusal(err as NbiError, d);
-    if (c.date) await moveFailed(run, link, d, r2.text, null);
+    if (c.date) await moveFailed(run, link, d, r2.text, null, !!current);
     else await refuseUpdate(run, run.links.get(link.id)!, d, r2, err as NbiError, c);
     return;
   }
@@ -1107,10 +1127,19 @@ async function makeBeforeBreak(run: Run, link: NbiLink, d: DesiredReservation, r
 }
 
 /** The event moved to a day Now Book It won't take it on: the old booking is
- *  on a day the event no longer uses, so it is cancelled, and the owner told. */
-async function moveFailed(run: Run, link: NbiLink, d: DesiredReservation, why: string, sendFrom: string | null) {
+ *  on a day the event no longer uses, so it is cancelled, and the owner told.
+ *  A paid booking is left as it is (Now Book It wouldn't cancel it, and a new
+ *  one would be added beside it later): the owner is told to move it. */
+async function moveFailed(run: Run, link: NbiLink, d: DesiredReservation, why: string, sendFrom: string | null, paidChecked = false) {
   const sent = sentOf(link)!;
-  await cancelLink(run, link, "the event moved to another day");
+  let current: Reservation | null = null;
+  if (!paidChecked) {
+    try { current = await run.ctx.client.getReservation(link.nbiReservationId!); } catch (err) { if (failureKind(err) !== "refused") rethrow(err, run); }
+  }
+  if ((current && hasPayment(current)) || !(await cancelLink(run, link, "the event moved to another day"))) {
+    await refuseUpdate(run, run.links.get(link.id) ?? link, d, { code: "other", text: PAID_CHANGE }, null, changesFor(sent, d));
+    return;
+  }
   if (sendFrom) {
     await waitRow(run, d, null, sendFrom);
   } else {
@@ -1291,7 +1320,10 @@ async function liveRun(run: Run) {
     if (link.pendingRefToken) link = await resolvePending(run, link);
     if ((link.toCancelIds ?? []).length) link = await cancelLeftovers(run, link);
   }
-  if (run.opts.checkDrift) for (const l of active()) await checkDrift(run, l);
+  // A cancelled event's booking is only ever cancelled: one Now Book It
+  // wouldn't cancel (a payment on it) and the owner then cancelled by hand
+  // isn't "cancelled in Now Book It, press Send again".
+  if (run.opts.checkDrift && plan.kind !== "cancel") for (const l of active()) await checkDrift(run, l);
 
   if (plan.kind === "cancel") {
     for (const l of active()) await cancelLink(run, l, plan.reason === "deleted" ? "the event was deleted" : "the event was cancelled");
@@ -1424,7 +1456,7 @@ async function previewRun(run: Run) {
   const paused = ctx.writesPaused && ctx.row.mode === "live" ? ` (${WRITES_PAUSED_MESSAGE})` : "";
   const would = (summary: string, action: SyncLine["action"] = "create") => run.lines.push({ action, outcome: "would", summary: `${summary}${paused}` });
   const active = [...run.links.values()].filter(l => l.connectionKey === ctx.connectionKey && ACTIVE.includes(l.state));
-  if (run.opts.checkDrift) for (const l of active) await checkDrift(run, l);
+  if (run.opts.checkDrift && plan.kind !== "cancel") for (const l of active) await checkDrift(run, l);
   if (plan.kind === "cancel") {
     for (const l of active) would(`${l.sectionName ?? l.sectionId} · would cancel the booking in Now Book It (${plan.reason === "deleted" ? "the event was deleted" : "the event was cancelled"})`, "cancel");
     return;

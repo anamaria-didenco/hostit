@@ -232,6 +232,92 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect((await linksOf(id))[0]).toMatchObject({ state: "live", nbiReservationId: link.nbiReservationId });
   });
 
+  describe("a paid booking is never cancelled and forgotten, so nothing is added beside it", () => {
+    const said = (r: { lines: { outcome: string; summary: string }[] }) => r.lines.map(l => `${l.outcome}: ${l.summary}`).join("\n");
+
+    it("the event moves to a day with no table: the booking stays, the owner is told to move it, and moving back adds nothing", async () => {
+      const id = await event();
+      await reconcileBooking(OWNER, id);
+      const [link] = await linksOf(id);
+      fake.markPaid(link.nbiReservationId!);
+      // Dinner doesn't run on Mondays at the fake venue.
+      const monday = nzDay(17, 1);
+      await setEvent(id, { eventDate: at(monday, "18:00"), eventEndDate: at(monday, "21:00") });
+      const r = await reconcileBooking(OWNER, id);
+      expect(said(r)).toMatch(/failed: .*not changed \(day .*\): Now Book It won't change a booking with a payment on it/);
+      expect(said(r)).not.toMatch(/ok: .*cancelled/);
+      expect(fake.writes().filter(w => w.path.endsWith("/cancel"))).toEqual([]);
+      expect((await linksOf(id)).map(l => l.state)).toEqual(["live"]);
+      expect(await alerts(NBI_ALERT_KINDS.moveFailed)).toEqual([]);
+      expect(await alerts(NBI_ALERT_KINDS.conflict)).toHaveLength(1);
+      // Back to the first day, with more guests: still the one booking.
+      await setEvent(id, { eventDate: at(DAY, "18:00"), eventEndDate: at(DAY, "21:00"), guestCount: 6 });
+      await reconcileBooking(OWNER, id);
+      expect(posts()).toHaveLength(1);
+      expect(live().map(x => x.id)).toEqual([link.nbiReservationId]);
+    });
+
+    it("the event moves further ahead than Now Book It takes: the booking stays, and no second one is added later", async () => {
+      await connect("live", { horizonDays: 30, horizonCheckedAt: new Date() });
+      const id = await event();
+      await reconcileBooking(OWNER, id);
+      const [link] = await linksOf(id);
+      fake.markPaid(link.nbiReservationId!);
+      const far = nzDay(45);
+      await setEvent(id, { eventDate: at(far, "18:00"), eventEndDate: at(far, "21:00") });
+      const r = await reconcileBooking(OWNER, id);
+      expect(said(r)).toMatch(/not changed \(day .*\): Now Book It won't change a booking with a payment on it/);
+      expect((await linksOf(id)).map(l => [l.state, l.sendFrom])).toEqual([["live", null]]);
+      expect(await alerts(NBI_ALERT_KINDS.moveFailed)).toEqual([]);
+      // Now Book It takes that day now: nothing is added beside the paid booking.
+      await connect("live", { horizonDays: 90, horizonCheckedAt: new Date() });
+      await reconcileBooking(OWNER, id, { checkDrift: true });
+      expect(posts()).toHaveLength(1);
+      expect(live().map(x => x.id)).toEqual([link.nbiReservationId]);
+    });
+
+    it("paid between the look and the cancel: the booking stays, and the owner isn't told VenueFlow cancelled it", async () => {
+      const id = await event();
+      await reconcileBooking(OWNER, id);
+      fake.failNext({ method: "POST", pathIncludes: "/cancel", status: 501, body: { detail: "The reservation involves a payment" } });
+      const monday = nzDay(17, 1);
+      await setEvent(id, { eventDate: at(monday, "18:00"), eventEndDate: at(monday, "21:00") });
+      const r = await reconcileBooking(OWNER, id);
+      expect(said(r)).toMatch(/failed: Courtyard · not cancelled in Now Book It \(the event moved to another day\)/);
+      expect((await linksOf(id)).map(l => l.state)).toEqual(["live"]);
+      expect(live()).toHaveLength(1);
+      expect(await alerts(NBI_ALERT_KINDS.moveFailed)).toEqual([]);
+    });
+
+    it("the event is cancelled, then confirmed again: no second booking; cancelled by hand, the link closes quietly", async () => {
+      const id = await event();
+      await reconcileBooking(OWNER, id);
+      const [link] = await linksOf(id);
+      fake.markPaid(link.nbiReservationId!);
+      await setEvent(id, { status: "cancelled" });
+      const r = await reconcileBooking(OWNER, id);
+      expect(said(r)).toMatch(/failed: Courtyard · not cancelled in Now Book It \(the event was cancelled\): Now Book It won't cancel a booking with a payment on it/);
+      expect((await linksOf(id)).map(l => l.state)).toEqual(["live"]);
+      expect(await alerts(NBI_ALERT_KINDS.cancelByHand)).toHaveLength(1);
+      // The daily sweep says nothing new.
+      expect((await reconcileBooking(OWNER, id, { checkDrift: true, checkAreas: true })).lines).toEqual([]);
+      // The client is back on: the paid booking is the event's again.
+      await setEvent(id, { status: "confirmed" });
+      await reconcileBooking(OWNER, id);
+      expect(posts()).toHaveLength(1);
+      expect(live().map(x => x.id)).toEqual([link.nbiReservationId]);
+      // Cancelled again, and this time the owner cancels it in Now Book It's
+      // diary (refunding the deposit there): the next run closes the link and
+      // raises nothing.
+      await setEvent(id, { status: "cancelled" });
+      await reconcileBooking(OWNER, id);
+      fake.cancelInDiary(link.nbiReservationId!);
+      await reconcileBooking(OWNER, id, { checkDrift: true, checkAreas: true });
+      expect((await linksOf(id)).map(l => l.state)).toEqual(["cancelled"]);
+      expect(await alerts(NBI_ALERT_KINDS.changed)).toEqual([]);
+    });
+  });
+
   it("a replaced booking Now Book It won't cancel (paid since) is named to the owner, not logged as cancelled", async () => {
     const id = await event();
     await reconcileBooking(OWNER, id);
