@@ -1190,10 +1190,14 @@ async function settleAfterRun(run: Run) {
   const { plan } = run;
   const mine = [...run.links.values()].filter(l => l.connectionKey === run.ctx.connectionKey);
   const kinds: (typeof NBI_ALERT_KINDS)[keyof typeof NBI_ALERT_KINDS][] = [];
-  // Every area the event needs is in Now Book It (or waiting for its day).
-  const inPlace = (key: string) => mine.some(l => l.linkKey === key && (l.state === "live" || (l.state === "pending" && !!l.sendFrom)));
-  if (plan.kind === "send" && plan.reservations.length > 0 && plan.reservations.every(d => inPlace(d.linkKey))) {
-    kinds.push(NBI_ALERT_KINDS.conflict, NBI_ALERT_KINDS.moveFailed);
+  // Every area the event needs is in Now Book It as VenueFlow has it (a
+  // change Now Book It refused leaves the old one there), or, for "couldn't
+  // add or change", waiting for its day.
+  const inPlace = (d: DesiredReservation, waiting: boolean) => mine.some(l => l.linkKey === d.linkKey
+    && ((l.state === "live" && l.sentHash === d.hash) || (waiting && l.state === "pending" && !!l.sendFrom)));
+  if (plan.kind === "send" && plan.reservations.length > 0) {
+    if (plan.reservations.every(d => inPlace(d, true))) kinds.push(NBI_ALERT_KINDS.conflict);
+    if (plan.reservations.every(d => inPlace(d, false))) kinds.push(NBI_ALERT_KINDS.moveFailed);
   }
   if (plan.problems.length === 0) kinds.push(NBI_ALERT_KINDS.needsMapping);
   // Nothing cancelled or changed in Now Book It's diary is left unanswered.

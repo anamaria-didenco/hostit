@@ -710,6 +710,40 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect(live().map(r => r.requestedSectionId)).toEqual(["section_courtyard"]);
   });
 
+  it("a change Now Book It refuses keeps its alert until the change goes through", async () => {
+    const id = await event({ guestCount: 10 });
+    await reconcileBooking(OWNER, id);
+    await setEvent(id, { guestCount: 40 }); // over the venue's largest party
+    const r = await reconcileBooking(OWNER, id);
+    expect(r.lines.map(l => l.summary).join("\n")).toMatch(/not changed \(guests 10 → 40/);
+    const unread = async () => (await alerts(NBI_ALERT_KINDS.conflict)).map(a => !a.readAt);
+    expect(await unread()).toEqual([true]);
+    // Run again, and check with Now Book It: still unread.
+    await reconcileBooking(OWNER, id);
+    await reconcileBooking(OWNER, id, { forcePreview: true, checkAreas: true, checkDrift: true, recordChecks: true, explicitSend: true });
+    expect(await unread()).toEqual([true]);
+    expect(live()[0].partySize).toBe(10);
+    // A change that fits goes through, and the alert is marked read.
+    await setEvent(id, { guestCount: 14 });
+    await reconcileBooking(OWNER, id);
+    expect(live()[0].partySize).toBe(14);
+    expect(await unread()).toEqual([false]);
+  });
+
+  it("a move to a day further ahead than Now Book It takes keeps its alert until the booking is sent there", async () => {
+    await connect("live", { horizonDays: 30, horizonCheckedAt: new Date() });
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    const far = nzDay(45);
+    await setEvent(id, { eventDate: at(far, "18:00"), eventEndDate: at(far, "21:00") });
+    await reconcileBooking(OWNER, id);
+    expect((await linksOf(id)).map(l => [l.state, !!l.sendFrom])).toEqual([["cancelled", false], ["pending", true]]);
+    const unread = async () => (await alerts(NBI_ALERT_KINDS.moveFailed)).map(a => !a.readAt);
+    expect(await unread()).toEqual([true]);
+    await reconcileBooking(OWNER, id, { checkDrift: true, checkAreas: true });
+    expect(await unread()).toEqual([true]);
+  });
+
   it("Now Book It refusing an event (no table) raises one alert and isn't retried until the event changes", async () => {
     const id = await event({ guestCount: 40, spaceName: "Courtyard" }); // over the venue's largest party
     const r = await reconcileBooking(OWNER, id);
