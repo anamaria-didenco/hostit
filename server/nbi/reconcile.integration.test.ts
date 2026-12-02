@@ -615,6 +615,25 @@ d("Now Book It: reconcile against the fake (DB)", () => {
       expect(live()[0].partySize).toBe(14);
     });
 
+    it("an event type with $ in it goes into the notes as typed, and staff notes stay once", async () => {
+      const type = "Trivia $& raffle $' prize $$";
+      const id = await event({ eventType: type });
+      await reconcileBooking(OWNER, id);
+      const [res] = live();
+      await staffPatch(res.id, { notes: `${res.notes}\nStaff: allergy table 4` });
+      await setEvent(id, { guestCount: 14 });
+      const r = await reconcileBooking(OWNER, id);
+      const notes = live()[0].notes!;
+      expect(notes.split("Staff: allergy table 4")).toHaveLength(2);
+      expect(notes.split(type)).toHaveLength(2);
+      expect(notes).toContain("14 guests");
+      // VenueFlow's part is found again next time.
+      await setEvent(id, { guestCount: 15 });
+      const r2 = await reconcileBooking(OWNER, id);
+      expect([...r.lines, ...r2.lines].map(l => l.summary).join("\n")).not.toMatch(/notes left as they are/);
+      expect(live()[0].notes).toContain("15 guests");
+    });
+
     it("staff edits inside VenueFlow's part of the notes are left alone, and the log says so", async () => {
       const id = await event();
       await reconcileBooking(OWNER, id);

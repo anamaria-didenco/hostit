@@ -1175,7 +1175,9 @@ async function keepStaffEdits(run: Run, link: NbiLink, sent: StoredSent, d: Desi
     if (now !== prev) {
       const room = NOTES_MAX - (now.length - prev.length);
       if (now.includes(prev) && room >= link.refToken.length + 3) {
-        body.notes = now.replace(prev, notesWithRef(d.fields.notesBody, link.refToken, room));
+        // As a function, so a "$" in the event's own words is kept as typed.
+        const part = notesWithRef(d.fields.notesBody, link.refToken, room);
+        body.notes = now.replace(prev, () => part);
       } else {
         delete body.notes;
         run.lines.push({ action: "update", outcome: "info", linkId: link.id, summary: `${say(d)} · notes left as they are: they were changed in Now Book It` });
