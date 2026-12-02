@@ -1611,8 +1611,11 @@ async function liveRun(run: Run) {
       if (d) pairs.push([l, d]);
     }
   }
+  // A held event still wants the areas it plans.
+  if (held) for (const l of active().filter(x => wanted.has(x.linkKey))) await keptWanted(run, l);
   for (const [l, d] of pairs) {
-    await update(run, l, d);
+    await keptWanted(run, l);
+    await update(run, run.links.get(l.id)!, d);
     // Moved there: the area's old refusal is over.
     if (run.links.get(l.id)?.linkKey === d.linkKey) {
       for (const f of [...run.links.values()].filter(x => x.connectionKey === ctx.connectionKey && x.linkKey === d.linkKey && x.state === "failed")) {
@@ -1625,12 +1628,7 @@ async function liveRun(run: Run) {
     if (pairs.some(p => p[1] === d)) continue;
     const link = byKey.get(d.linkKey);
     if (link && link.state === "live" && link.nbiReservationId) {
-      // Kept when the event was cancelled (a payment on it), and the event is
-      // going ahead again: "cancel it yourself" no longer applies.
-      if (link.lastError === PAID_CANCEL) {
-        await updateLinkRow(run, link.id, { lastError: null });
-        if (raisesAlerts(run)) await settleNbiAlert(ctx.ownerId, NBI_ALERT_KINDS.cancelByHand, link.id, link.nbiReservationId, "cancel");
-      }
+      await keptWanted(run, link);
       // The same area for other spaces (sharing it) changes nothing in Now
       // Book It, but is kept: a space later renamed or unlinked is told by it.
       if (JSON.stringify(link.spaceIds ?? []) !== JSON.stringify(d.spaceIds)) await updateLinkRow(run, link.id, spacesOf(d));
@@ -1672,6 +1670,15 @@ async function liveRun(run: Run) {
     if (run.touched.has(d.linkKey) || run.opts.checkAreas) await checkArea(run, d, link);
   }
   await settleAfterRun(run);
+}
+
+/** Kept when the event was cancelled (a payment on it), and the event wants
+ *  the booking again (in its area or another): "cancel it yourself" no
+ *  longer applies. */
+async function keptWanted(run: Run, link: NbiLink) {
+  if (link.lastError !== PAID_CANCEL || !link.nbiReservationId) return;
+  await updateLinkRow(run, link.id, { lastError: null });
+  if (raisesAlerts(run)) await settleNbiAlert(run.ctx.ownerId, NBI_ALERT_KINDS.cancelByHand, link.id, link.nbiReservationId, "cancel");
 }
 
 /** A space of the event can't be worked out while a booking it had for an

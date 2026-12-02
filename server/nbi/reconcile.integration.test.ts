@@ -344,6 +344,48 @@ d("Now Book It: reconcile against the fake (DB)", () => {
       await nbiDailySweep({ ownerId: OWNER });
       expect(await unread()).toEqual([]);
     });
+
+    it("the event goes ahead again in another area Now Book It won't move it to: \"cancel it yourself\" is put away, and the booking stays", async () => {
+      const id = await event();
+      await reconcileBooking(OWNER, id);
+      const [link] = await linksOf(id);
+      fake.markPaid(link.nbiReservationId!);
+      await setEvent(id, { status: "cancelled" });
+      await reconcileBooking(OWNER, id);
+      const unread = async (kind: string) => (await alerts(kind)).filter(a => !a.readAt);
+      expect(await unread(NBI_ALERT_KINDS.cancelByHand)).toHaveLength(1);
+      // The client goes ahead, in the Restaurant: the move is refused (the payment).
+      await setEvent(id, { status: "confirmed", spaceName: "Restaurant" });
+      const r = await reconcileBooking(OWNER, id);
+      expect(said(r)).toMatch(/failed: .*Main Dining · not changed \(area → Main Dining.*\): Now Book It won't change a booking with a payment on it/);
+      expect(await unread(NBI_ALERT_KINDS.cancelByHand)).toEqual([]);
+      expect(await unread(NBI_ALERT_KINDS.conflict)).toHaveLength(1);
+      await nbiDailySweep({ ownerId: OWNER });
+      expect(await unread(NBI_ALERT_KINDS.cancelByHand)).toEqual([]);
+      expect(live().map(x => x.id)).toEqual([link.nbiReservationId]);
+      // Cancelled once more: the owner is told again.
+      await setEvent(id, { status: "cancelled" });
+      await reconcileBooking(OWNER, id);
+      expect(await unread(NBI_ALERT_KINDS.cancelByHand)).toHaveLength(1);
+    });
+
+    it("the event goes ahead again but is held (a space renamed): \"cancel it yourself\" is put away for the area it still plans", async () => {
+      const id = await event({ spaceName: "Courtyard, Restaurant", guestCount: 30 });
+      await reconcileBooking(OWNER, id);
+      for (const x of live()) fake.markPaid(x.id);
+      await setEvent(id, { status: "cancelled" });
+      await reconcileBooking(OWNER, id);
+      const unread = async () => (await alerts(NBI_ALERT_KINDS.cancelByHand)).filter(a => !a.readAt).map(a => a.title);
+      expect(await unread()).toHaveLength(2);
+      await (await db()).update(eventSpaces).set({ name: "Courtyard Garden" }).where(eq(eventSpaces.id, space["Courtyard"]));
+      await setEvent(id, { status: "confirmed" });
+      const r = await reconcileBooking(OWNER, id);
+      expect(said(r)).toMatch(/held back/);
+      // Main Dining is still the event's; which space the Courtyard booking
+      // is for can't be told yet.
+      expect(await unread()).toEqual([expect.stringMatching(/yourself \(Courtyard, /)]);
+      expect(live()).toHaveLength(2);
+    });
   });
 
   it("a replaced booking Now Book It won't cancel (paid since) is named to the owner, not logged as cancelled", async () => {
