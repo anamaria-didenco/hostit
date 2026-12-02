@@ -28,7 +28,7 @@ import { protectedProcedure, router, isAccountManager } from "../_core/trpc";
 import { getDb, getEventSpaces, getVenueSettings } from "../db";
 import { bookings, eventSpaces, nbiAreaMappings, nbiConnections, type NbiConnection } from "../../drizzle/schema";
 import { isImportedBooking } from "@shared/conversion";
-import { isHeld, loadBookingData, loadContext, linksFor, bookingIdsWithActiveLinks, planFor, type StoredSent } from "./reconcile";
+import { isHeld, loadBookingData, loadContext, linksFor, bookingIdsForAreaChange, bookingIdsWithActiveLinks, planFor, type StoredSent } from "./reconcile";
 import { reconcileLocked } from "./jobs";
 import { clearQueue, enqueueBookings } from "./queue";
 import { bookingSyncLog, recentSyncLog } from "./syncLog";
@@ -488,8 +488,9 @@ export const nbiRouter = router({
         await tx.delete(nbiAreaMappings).where(and(eq(nbiAreaMappings.ownerId, ownerId), inArray(nbiAreaMappings.spaceId, ids)));
         if (toInsert.length) await tx.insert(nbiAreaMappings).values(toInsert);
       });
-      // Events already in Now Book It follow a changed area or setting.
-      await enqueueBookings(ownerId, await bookingIdsWithActiveLinks(ownerId, connectionKey), "areas");
+      // Events already in Now Book It follow a changed area or setting, and
+      // events it refused are looked at again with the new choice.
+      await enqueueBookings(ownerId, await bookingIdsForAreaChange(ownerId, connectionKey), "areas");
       return { saved: toInsert.length };
     }),
 
