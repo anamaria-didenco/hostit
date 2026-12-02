@@ -11,7 +11,7 @@ import { catalogStatuses, catalogTags } from "./catalog";
 import { createFakeNbi, demoStatuses, demoTags, demoVenue, DEMO_KEY, DEMO_VENUE_ID, type FakeNbi } from "./testing/fakeNbi";
 import { reconcileBooking } from "./reconcile";
 import { claimDue, finishClaim } from "./queue";
-import { nbiDailySweep, processNbiQueue } from "./jobs";
+import { nbiDailySweep, processNbiQueue, reconcileLocked, RUN_BUSY_MESSAGE } from "./jobs";
 import { nbiDedupeKey, raiseNbiAlert, NBI_ALERT_KINDS } from "./alerts";
 import { dayLabel, REF_TOKEN_RE } from "./plan";
 import { getNeedsAttention } from "../needsAttention";
@@ -614,6 +614,25 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     await reconcileBooking(OWNER, id);
     expect(live()).toHaveLength(1);
     expect(fake.requests.filter(r => r.method === "GET" && /\/venue\/1001$/.test(r.path))).toHaveLength(1); // the one look
+  });
+
+  it("another server working on the same event: this one sends nothing and tries again in a minute, not as a failed try", async () => {
+    const id = await event();
+    const other = await (await db()).$client.connect();
+    try {
+      await other.query("SELECT pg_advisory_lock(hashtext('nbi-run'), $1::int)", [id]);
+      expect(await reconcileLocked(OWNER, id)).toMatchObject({ outcome: "retry", busy: true, message: RUN_BUSY_MESSAGE });
+      expect(await processNbiQueue({ ownerId: OWNER, now: new Date(Date.now() + 1000) })).toMatchObject({ retried: 1 });
+      const [row] = await (await db()).select().from(nbiQueue).where(eq(nbiQueue.ownerId, OWNER));
+      expect(row).toMatchObject({ bookingId: id, attempts: 0 });
+      expect(fake.requests).toEqual([]);
+      expect(await linksOf(id)).toEqual([]);
+    } finally {
+      await other.query("SELECT pg_advisory_unlock(hashtext('nbi-run'), $1::int)", [id]);
+      other.release();
+    }
+    expect((await reconcileLocked(OWNER, id)).outcome).toBe("done");
+    expect(live()).toHaveLength(1);
   });
 
   it("two workers at once create one booking", async () => {

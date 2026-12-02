@@ -32,10 +32,59 @@ export const MAX_QUEUE_ATTEMPTS = 6;
 const HORIZON_DAYS = 90;
 const DAY_MS = 86_400_000;
 
-/** One event at a time per event (in this process); the partial unique
- *  index on nbi_links guards across processes. */
+/** One run at a time per event: in this process by a keyed lock, and
+ *  across processes (two servers overlap during a deploy) by a Postgres lock
+ *  (acrossServers). Every caller goes through here. */
 export function reconcileLocked(ownerId: number, bookingId: number, opts: ReconcileOptions = {}): Promise<ReconcileResult> {
-  return withKeyedLock(`nbi:${ownerId}:${bookingId}`, () => reconcileBooking(ownerId, bookingId, opts));
+  return withKeyedLock(`nbi:${ownerId}:${bookingId}`, () => acrossServers(bookingId, () => reconcileBooking(ownerId, bookingId, opts)));
+}
+
+export const RUN_BUSY_MESSAGE = "Another update of this event is running right now.";
+
+/** At most this many runs hold a database connection of their own at once,
+ *  so the pool (10) always has room for the queries they make. */
+const MAX_HELD = 4;
+let held = 0;
+const waiting: (() => void)[] = [];
+async function takeSlot(): Promise<void> {
+  if (held < MAX_HELD) { held++; return; }
+  await new Promise<void>(resolve => waiting.push(resolve)); // handed over by giveSlot
+}
+function giveSlot(): void {
+  const next = waiting.shift();
+  if (next) next(); else held--;
+}
+
+/** Run `job` only while holding the event's lock in Postgres: a session
+ *  lock on a connection of its own, so no transaction stays open while the
+ *  run talks to Now Book It, and the unlock is on the session that locked.
+ *  Taken already (another server is on this event): try again in a minute.
+ *  If the process dies, Postgres lets the lock go. */
+async function acrossServers(bookingId: number, job: () => Promise<ReconcileResult>): Promise<ReconcileResult> {
+  const db = await getDb();
+  if (!db) return job();
+  await takeSlot();
+  try {
+    const client = await db.$client.connect();
+    let locked = false;
+    let broken = false;
+    try {
+      const r = await client.query<{ ok: boolean }>("SELECT pg_try_advisory_lock(hashtext('nbi-run'), $1::int) AS ok", [bookingId]);
+      locked = r.rows[0]?.ok === true;
+      if (!locked) {
+        return { outcome: "retry", busy: true, retryAt: new Date(Date.now() + 60_000), message: RUN_BUSY_MESSAGE, lines: [], plan: null, preview: false };
+      }
+      return await job();
+    } finally {
+      if (locked) {
+        try { await client.query("SELECT pg_advisory_unlock(hashtext('nbi-run'), $1::int)", [bookingId]); } catch { broken = true; }
+      }
+      // A connection whose unlock failed is closed, which lets the lock go.
+      client.release(broken);
+    }
+  } finally {
+    giveSlot();
+  }
 }
 
 /** The one alert for an event the queue keeps failing on, per change. */
@@ -50,7 +99,11 @@ export async function processNbiQueue(opts: { limit?: number; now?: Date; ownerI
   for (const row of rows) {
     try {
       const r = await reconcileLocked(row.ownerId, row.bookingId);
-      if (r.outcome === "retry") {
+      if (r.outcome === "retry" && r.busy) {
+        // Another server is on this event: not a failed try.
+        await retryClaim(row, r.retryAt ?? new Date(now.getTime() + 60_000), { countTry: false });
+        out.retried++;
+      } else if (r.outcome === "retry") {
         if (row.attempts + 1 >= MAX_QUEUE_ATTEMPTS) {
           // About 7 hours of failures: keep it, and try once a day until it
           // goes through (a change to the event tries again at once).

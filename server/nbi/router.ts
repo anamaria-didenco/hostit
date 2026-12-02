@@ -222,6 +222,7 @@ export async function sendEventNow(ownerId: number, bookingId: number): Promise<
     return { ok: false, message: WRITES_PAUSED_LATER, lines };
   }
   if (r.outcome === "paused" || r.outcome === "off") return { ok: false, message: r.message ?? "Sending to Now Book It is paused.", lines };
+  if (r.outcome === "retry" && r.busy) return { ok: false, message: `${r.message} VenueFlow will send it in a minute.`, lines };
   if (r.outcome === "retry") return { ok: false, message: `Now Book It didn't answer just now. VenueFlow will try again in a few minutes.${r.message ? ` (${r.message})` : ""}`, lines };
   const failed = lines.find(l => l.outcome === "failed");
   if (failed) return { ok: false, message: failed.summary, lines };

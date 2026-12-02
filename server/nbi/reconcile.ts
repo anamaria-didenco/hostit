@@ -255,6 +255,8 @@ export type ReconcileOptions = ContextOptions & {
 export type ReconcileResult = {
   outcome: "done" | "retry" | "paused" | "off";
   retryAt?: Date;
+  /** Retry only because another server was working on this event. */
+  busy?: boolean;
   message?: string;
   lines: SyncLine[];
   plan: NbiPlan | null;
