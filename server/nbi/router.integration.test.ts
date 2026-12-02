@@ -6,8 +6,9 @@ import type { TrpcContext } from "../_core/context";
 import { getDb } from "../db";
 import { eventSpaces, nbiAreaMappings, nbiConnections, venueSettings } from "../../drizzle/schema";
 import { __setNbiLimiterForTests, __setNbiTransportForTests } from "./connection";
-import { createFakeNbi, DEMO_KEY, DEMO_KEY_NO_WEBHOOKS, DEMO_VENUE_ID, type FakeNbi } from "./testing/fakeNbi";
-import { AREAS_VENUE_CHANGED, LIVE_NOT_YET, NBI_OWNER_ONLY } from "./router";
+import { createFakeNbi, demoVenue, DEMO_KEY, DEMO_KEY_NO_WEBHOOKS, DEMO_VENUE_ID, type FakeNbi } from "./testing/fakeNbi";
+import type { NbiTransport } from "./platformClient";
+import { AREAS_VENUE_CHANGED, CHANGED_WHILE_CHECKING, LIVE_NOT_YET, NBI_OWNER_ONLY } from "./router";
 
 /**
  * nbi.* against a real database and the in-process fake Now Book It.
@@ -418,5 +419,106 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     expect(vs.nbiApiKey ?? null).toBeNull();
     expect(vs.nbiVenueId ?? null).toBeNull();
     expect(vs.nbiSyncEnabled ?? 0).toBe(0);
+  });
+});
+
+d("A test or area scan still running when the venue or key changes (DB + fake Now Book It)", () => {
+  const OWNER_B = OWNER + 40000;
+  const owner = appRouter.createCaller(ctx({}, OWNER_B));
+  const KEY_2002 = "test_key_venue2002_e5f6";
+  const dbRow = async () => (await (await getDb())!.select().from(nbiConnections).where(eq(nbiConnections.ownerId, OWNER_B)))[0];
+
+  beforeAll(() => {
+    vi.stubEnv("NBI_PLATFORM_BASE_URL", "http://127.0.0.1:5491");
+    __setNbiLimiterForTests(null);
+  });
+  afterAll(async () => {
+    __setNbiTransportForTests(null);
+    __setNbiLimiterForTests(undefined);
+    vi.unstubAllEnvs();
+    await (await getDb())!.delete(nbiConnections).where(eq(nbiConnections.ownerId, OWNER_B));
+  });
+
+  /** Starts `op` for venue 1001, makes the change while Now Book It is slow
+   *  to answer, then lets it answer (with a refusal when `refused`). */
+  async function overtake(op: "testConnection" | "refreshAreas", change: () => Promise<unknown>, refused = false) {
+    await (await getDb())!.delete(nbiConnections).where(eq(nbiConnections.ownerId, OWNER_B));
+    const today = new Date().toLocaleDateString("en-CA", { timeZone: "Pacific/Auckland" });
+    const fake = createFakeNbi({
+      venues: [demoVenue(today), demoVenue(today, "2002")],
+      keys: [
+        { key: DEMO_KEY, venueId: DEMO_VENUE_ID, permissions: ["reservations", "webhooks:manage"] },
+        { key: DEMO_KEY_NO_WEBHOOKS, venueId: DEMO_VENUE_ID, permissions: ["reservations"] },
+        { key: KEY_2002, venueId: "2002", permissions: ["reservations"] },
+      ],
+    });
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    let reached!: () => void;
+    const atGate = new Promise<void>(r => { reached = r; });
+    let held = false;
+    const transport: NbiTransport = async (url, init) => {
+      if (!held && url.includes("/availability")) { held = true; reached(); await gate; }
+      return fake.fetch(url, init);
+    };
+    __setNbiTransportForTests(transport);
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" });
+    const running = owner.nbi[op]();
+    await atGate;
+    await change();
+    const left = await dbRow();
+    if (refused) fake.failNext({ status: 401, pathIncludes: "/availability" });
+    release();
+    const r = await running;
+    const now = await dbRow();
+    const seen = (x: typeof now) => ({
+      venueId: x.venueId, env: x.env, apiKeyEnc: x.apiKeyEnc, status: x.status, statusMessage: x.statusMessage, lastTestedAt: x.lastTestedAt,
+      webhooksStatus: x.webhooksStatus, catalog: x.catalog, catalogFetchedAt: x.catalogFetchedAt, mode: x.mode,
+    });
+    return { r, left: seen(left), now: seen(now), fake };
+  }
+
+  for (const op of ["testConnection", "refreshAreas"] as const) {
+    it(`${op}: another venue saved meanwhile keeps what saving it set`, async () => {
+      const { r, left, now, fake } = await overtake(op, () => owner.nbi.saveKey({ venueId: "2002", apiKey: KEY_2002, env: "uat" }));
+      expect(r).toMatchObject({ ok: false, message: CHANGED_WHILE_CHECKING });
+      expect(left).toMatchObject({ venueId: "2002", status: "untested", catalog: null });
+      expect(now).toEqual(left);
+      // Venue 1001's areas and statuses aren't listed for 2002.
+      expect(await owner.nbi.getConnection()).toMatchObject({ venueId: "2002", status: "untested", statuses: [] });
+      expect((await owner.nbi.listAreas()).sections).toEqual([]);
+      await expect(owner.nbi.setMode({ mode: "preview" })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      expect(fake.requests.some(q => q.path.includes("/venue/2002/"))).toBe(false);
+    });
+
+    it(`${op}: a new key for the same venue isn't marked as working`, async () => {
+      const { r, left, now } = await overtake(op, () => owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY_NO_WEBHOOKS, env: "uat" }));
+      expect(r).toMatchObject({ ok: false, message: CHANGED_WHILE_CHECKING });
+      expect(left).toMatchObject({ status: "untested" });
+      expect(now).toEqual(left);
+    });
+
+    it(`${op}: a key removed meanwhile stays removed and not set`, async () => {
+      const { r, left, now } = await overtake(op, () => owner.nbi.removeKey());
+      expect(r).toMatchObject({ ok: false, message: CHANGED_WHILE_CHECKING });
+      expect(left).toMatchObject({ apiKeyEnc: null, status: "not_set" });
+      expect(now).toEqual(left);
+    });
+
+    it(`${op}: a refusal for the old venue isn't written onto the new one`, async () => {
+      const { r, left, now } = await overtake(op, () => owner.nbi.saveKey({ venueId: "2002", apiKey: KEY_2002, env: "uat" }), true);
+      expect(r).toMatchObject({ ok: false, message: CHANGED_WHILE_CHECKING });
+      expect(now).toEqual(left);
+      expect(now.status).toBe("untested");
+    });
+  }
+
+  it("with nothing changed, the result is saved as before", async () => {
+    const { r, now } = await overtake("refreshAreas", async () => {});
+    expect(r).toMatchObject({ ok: true, sectionCount: 4 });
+    expect(now).toMatchObject({ venueId: DEMO_VENUE_ID, status: "ok", statusMessage: "Connected to Now Book It for venue 1001." });
+    const t = await overtake("testConnection", async () => {});
+    expect(t.r).toMatchObject({ ok: true, status: "ok" });
+    expect(t.now.status).toBe("ok");
   });
 });

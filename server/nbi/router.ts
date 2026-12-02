@@ -32,11 +32,12 @@ import {
 } from "./catalog";
 import {
   apiKeyContext, canReachNbi, clientFor, describeFailure, describeWebhooks, getConnectionRow, nbiConnectionKey, parseBufferMinutes,
-  parseConnectionKey, readApiKey, saveConnection, sealApiKey, UNREADABLE_KEY_MESSAGE, usingLocalTestServer, type NbiMode, type NbiStatus,
+  parseConnectionKey, readApiKey, saveConnection, saveConnectionIfUnchanged, sealApiKey, UNREADABLE_KEY_MESSAGE, usingLocalTestServer, type NbiMode, type NbiStatus,
 } from "./connection";
 
 export const NBI_OWNER_ONLY = "Only the venue owner can set up the Now Book It connection.";
 export const LIVE_NOT_YET = "Sending for real comes in the next update.";
+export const CHANGED_WHILE_CHECKING = "The venue or key changed while VenueFlow was asking Now Book It, so nothing was saved. Try again.";
 export const AREAS_VENUE_CHANGED = "The Now Book It venue or system changed, so these areas weren't saved. Check them again.";
 
 const ownerProcedure = protectedProcedure.use(({ ctx, next }) => {
@@ -132,6 +133,17 @@ async function readyConnection(ownerId: number) {
   }
 }
 
+/** The venue, system or key changed while a test or scan waited on Now Book
+ *  It: its result was for the connection before, so it was dropped. */
+async function testOvertaken(ownerId: number) {
+  const connection = connectionView(await getConnectionRow(ownerId));
+  return { ok: false, status: connection.status, message: CHANGED_WHILE_CHECKING, connection };
+}
+async function scanOvertaken(ownerId: number) {
+  const catalog = readCatalog((await getConnectionRow(ownerId))?.catalog);
+  return { ok: false, message: CHANGED_WHILE_CHECKING, sectionCount: catalog.sections.length, serviceCount: catalog.services.length };
+}
+
 function logFailure(what: string, ownerId: number, e: unknown) {
   const x = e as { kind?: string; status?: number | null; requestId?: string | null };
   console.warn(`[nbi] ${what} failed for owner ${ownerId}: ${x?.kind ?? "error"}${x?.status ? ` ${x.status}` : ""}${x?.requestId ? ` request ${x.requestId}` : ""}`);
@@ -212,16 +224,18 @@ export const nbiRouter = router({
     } catch (e) {
       logFailure("connection test", ownerId, e);
       const f = describeFailure(e, row.venueId);
-      const saved = await saveConnection(ownerId, { status: f.status, statusMessage: f.message, lastTestedAt: new Date() });
+      const saved = await saveConnectionIfUnchanged(row, { status: f.status, statusMessage: f.message, lastTestedAt: new Date() });
+      if (!saved) return testOvertaken(ownerId);
       return { ok: false, ...f, connection: connectionView(saved) };
     }
     const probe = await probeWebhooks(client);
     const catalog: NbiCatalog = { ...readCatalog(row.catalog), statuses: catalogStatuses(statuses), tags: catalogTags(tags) };
     const where = client.isLocal ? " (a local test copy)" : row.env === "uat" ? " (test system)" : "";
     const message = `Connected to Now Book It${where} for venue ${row.venueId}. Found ${catalog.statuses.length} booking statuses and ${catalog.tags.length} tags.`;
-    const saved = await saveConnection(ownerId, {
+    const saved = await saveConnectionIfUnchanged(row, {
       status: "ok", statusMessage: message, lastTestedAt: new Date(), webhooksStatus: probe.state, catalog,
     });
+    if (!saved) return testOvertaken(ownerId);
     return { ok: true, status: "ok" as NbiStatus, message, connection: connectionView(saved) };
   }),
 
@@ -242,7 +256,7 @@ export const nbiRouter = router({
     } catch (e) {
       logFailure("area scan", ownerId, e);
       const f = describeFailure(e, row.venueId);
-      await saveConnection(ownerId, { status: f.status, statusMessage: f.message, lastTestedAt: new Date() });
+      if (!(await saveConnectionIfUnchanged(row, { status: f.status, statusMessage: f.message, lastTestedAt: new Date() }))) return scanOvertaken(ownerId);
       return { ok: false, message: f.message, sectionCount: previous.sections.length, serviceCount: previous.services.length };
     }
     const fresh = catalog.sections.filter(s => !previous.sections.some(p => p.sectionId === s.sectionId)).length;
@@ -252,7 +266,7 @@ export const nbiRouter = router({
       patch.statusMessage = `Connected to Now Book It for venue ${row.venueId}.`;
       patch.lastTestedAt = new Date();
     }
-    await saveConnection(ownerId, patch);
+    if (!(await saveConnectionIfUnchanged(row, patch))) return scanOvertaken(ownerId);
     const seenNow = catalog.sections.filter(s => !previous.sections.some(p => p.sectionId === s.sectionId && p.lastSeenAt === s.lastSeenAt)).length;
     const partly = skippedWindows ? " Now Book It wouldn't show some of those days, so an area may be missing: enter its ID by hand if so." : "";
     const message = catalog.sections.length === 0
