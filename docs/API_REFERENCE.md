@@ -116,7 +116,7 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 - **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), firstName: z.string().optional(), lastName: z.string().optional(), email: z.string().optional(), eventType: z.string().optional(), eventDate: z.string().optional(), eventEndDate: z.string().nullable().optional(), guestCount: z.number().nullable().optional(), spaceName: z.string().nullable().o`
 - **byMonth** `query` _(auth)_ — input: `z.object({ year: z.number(), month: z.number() })`
 - **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-- **pushToNbi** `mutation` _(owner)_ — input: `z.object({ id: z.number() })`. Sends the event through the Now Book It connection (see `nbi.sendNow`); refused unless it sends for real
+- **pushToNbi** `mutation` _(owner)_ — input: `z.object({ id: z.number() })`. Sends the event through the Now Book It connection (see `nbi.sendNow`); refused unless it sends for real. Returns `{ success, platform, sent, message }`: `sent` is false when nothing was added, changed or cancelled there (the event has finished, say, or Now Book It already has it as it is)
 
 ## menu
 

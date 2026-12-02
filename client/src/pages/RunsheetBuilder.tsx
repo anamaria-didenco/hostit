@@ -2116,7 +2116,10 @@ export default function RunsheetBuilder() {
   });
   const nbiSendsForReal = canManageNbi && nbiConnection?.mode === "live";
   const pushRunsheetToNbi = trpc.bookings.pushToNbi.useMutation({
-    onSuccess: (data) => toast.success(data.message || "Sent to Now Book It."),
+    // Nothing went out (the event has finished, say): no tick.
+    onSuccess: (data) => data.sent
+      ? toast.success(data.message || "Sent to Now Book It.")
+      : toast.info(data.message || "Nothing was sent to Now Book It."),
     onError: (err) => toast.error(err.message || "Couldn't send to Now Book It. Try again."),
   });
   const createStaffLinkMutation = trpc.staffPortal.createLink.useMutation({

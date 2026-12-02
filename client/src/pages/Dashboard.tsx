@@ -2931,7 +2931,9 @@ export default function Dashboard() {
   const nbiSendsForReal = canManageAccount && nbiConnection?.mode === "live";
   const pushToNbiMutation = trpc.bookings.pushToNbi.useMutation({
     onSuccess: (data) => {
-      toast.success(data.message || "Sent to Now Book It.");
+      // Nothing went out (the event has finished, say): no tick.
+      if (data.sent) toast.success(data.message || "Sent to Now Book It.");
+      else toast.info(data.message || "Nothing was sent to Now Book It.");
       utils.bookings.list.invalidate();
       utils.bookings.byMonth.invalidate();
     },

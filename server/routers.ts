@@ -3287,7 +3287,9 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         if (!isAccountManager(ctx)) throw new TRPCError({ code: 'FORBIDDEN', message: NBI_OWNER_ONLY });
         const sent = await sendEventNow(ctx.user.id, input.id);
         if (!sent.ok) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: sent.message });
-        return { success: true, platform: true as const, message: sent.message };
+        // `sent`: something was added, changed or cancelled in Now Book It
+        // (not, say, "The event has finished."), as the event panel reads it.
+        return { success: true, platform: true as const, sent: sent.lines.some(l => l.outcome === 'ok'), message: sent.message };
       }),
   }),
 

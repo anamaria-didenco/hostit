@@ -578,13 +578,17 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
         expect(fake.writes()).toEqual([]);
         await connect("live");
         const r = await owner.bookings.pushToNbi({ id });
-        expect(r).toMatchObject({ success: true, platform: true, message: expect.stringMatching(/added 10 guests/) });
+        expect(r).toMatchObject({ success: true, platform: true, sent: true, message: expect.stringMatching(/added 10 guests/) });
       });
       expect(seen.filter(nowbookitHost)).toEqual([]);
       expect(live()).toHaveLength(1);
       expect((await x.select().from(bookings).where(eq(bookings.id, id)))[0].nbiBookingId).toBeNull();
       // Pressed again: nothing more to send, nothing added twice.
-      await expect(owner.bookings.pushToNbi({ id })).resolves.toMatchObject({ success: true });
+      await expect(owner.bookings.pushToNbi({ id })).resolves.toMatchObject({ success: true, sent: false });
+      expect(live()).toHaveLength(1);
+      // A finished event: nothing goes out, and the answer says so (no tick).
+      const done = await event({ status: "finished" });
+      await expect(owner.bookings.pushToNbi({ id: done })).resolves.toMatchObject({ success: true, sent: false, message: "The event has finished." });
       expect(live()).toHaveLength(1);
       // Not an event of this venue.
       await expect(owner.bookings.pushToNbi({ id: 999999999 })).rejects.toMatchObject({ code: "PRECONDITION_FAILED", message: "Event not found" });
@@ -605,6 +609,7 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     expect(a.message).toMatch(/older booking-widget connection already sent this event/);
     const b = await owner.bookings.pushToNbi({ id: imported });
     expect(b.message).toMatch(/came from Now Book It's diary/);
+    expect([a.sent, b.sent]).toEqual([false, false]);
     expect(fake.writes()).toEqual([]);
     // Both are kept as they were.
     const rows = await (await db()).select().from(bookings).where(eq(bookings.ownerId, OWNER));
