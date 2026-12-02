@@ -1,7 +1,11 @@
 import { describe, it, expect } from "vitest";
 import http from "node:http";
+import http2 from "node:http2";
 import https from "node:https";
+import net from "node:net";
+import tls from "node:tls";
 import { request as namedHttpsRequest } from "node:https";
+import { connect as namedNetConnect } from "node:net";
 import axios from "axios";
 import { BLOCKED_NBI_MESSAGE, isNowBookItHost } from "./test/blockRealNbi";
 
@@ -48,6 +52,41 @@ describe("tests can never call a real NowBookIt server", () => {
   it("a request sent through a proxy is still matched by its real address", () => {
     expect(() => http.request({ hostname: "127.0.0.1", port: 9, path: "https://platform.nowbookit.com/api/reservations" })).toThrow(blocked);
     expect(() => http.request({ hostname: "127.0.0.1", port: 9, path: "/", headers: { Host: "platform.nowbookit.com" } })).toThrow(blocked);
+  });
+
+  it("raw net sockets throw, in every argument form", () => {
+    expect(() => net.connect(443, "platform.nowbookit.com")).toThrow(blocked);
+    expect(() => net.connect({ host: "platform.uat.nowbookit.com", port: 443 })).toThrow(blocked);
+    expect(() => net.createConnection({ host: "api.nowbookit.com", port: 80 })).toThrow(blocked);
+    expect(() => net.createConnection(80, "bookings.nowbookit.com.")).toThrow(blocked);
+    expect(() => namedNetConnect(443, "platform.nowbookit.com")).toThrow(blocked);
+  });
+
+  it("tls sockets throw, by host or by the server name they expect", () => {
+    expect(() => tls.connect(443, "platform.nowbookit.com")).toThrow(blocked);
+    expect(() => tls.connect({ host: "platform.nowbookit.com", port: 443 })).toThrow(blocked);
+    expect(() => tls.connect({ host: "127.0.0.1", port: 9, servername: "platform.nowbookit.com" })).toThrow(blocked);
+    expect(() => tls.connect(9, "127.0.0.1", { servername: "platform.uat.nowbookit.com" })).toThrow(blocked);
+  });
+
+  it("http2 sessions throw", () => {
+    expect(() => http2.connect("https://platform.nowbookit.com")).toThrow(blocked);
+    expect(() => http2.connect(new URL("https://platform.uat.nowbookit.com/api/reservations"))).toThrow(blocked);
+  });
+
+  it("a socket to this computer still works", async () => {
+    const server = net.createServer(s => s.end("hi"));
+    await new Promise<void>(r => server.listen(0, "127.0.0.1", () => r()));
+    const port = (server.address() as net.AddressInfo).port;
+    const said = await new Promise<string>((resolve, reject) => {
+      const sock = net.connect(port, "127.0.0.1");
+      let got = "";
+      sock.on("data", d => { got += d.toString(); });
+      sock.on("end", () => resolve(got));
+      sock.on("error", reject);
+    });
+    server.close();
+    expect(said).toBe("hi");
   });
 
   it("only nowbookit.com hosts are matched", () => {

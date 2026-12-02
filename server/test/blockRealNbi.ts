@@ -1,13 +1,17 @@
 /**
  * Vitest setup file (vitest.config.ts → test.setupFiles): no test may ever
  * reach a real NowBookIt server. Any request to a *.nowbookit.com host —
- * through fetch, or through node's http / https modules (which axios and most
- * other clients use underneath) — throws before a connection is made.
+ * through fetch, node's http / https modules (which axios and most other
+ * clients use underneath), http2, or a raw net / tls socket — throws before a
+ * connection is made.
  *
  * Tests talk to the in-process fake instead (server/nbi/testing/fakeNbi.ts).
  */
 import http from "node:http";
+import http2 from "node:http2";
 import https from "node:https";
+import net from "node:net";
+import tls from "node:tls";
 import { syncBuiltinESMExports } from "node:module";
 
 export const BLOCKED_NBI_MESSAGE = "Blocked in tests: requests to NowBookIt servers are not allowed. Use the fake NowBookIt (server/nbi/testing/fakeNbi.ts).";
@@ -29,6 +33,9 @@ function hostOf(target: unknown): string | null {
       // http.request options.
       if (typeof t.hostname === "string") return t.hostname;
       if (typeof t.host === "string") return t.host.replace(/:\d+$/, "");
+      // tls.connect's name for the server it expects (SNI).
+      const sn = (target as { servername?: unknown }).servername;
+      if (typeof sn === "string") return sn;
     }
   } catch { /* not a URL: let the real call decide */ }
   return null;
@@ -52,8 +59,15 @@ function proxiedHosts(o: unknown): string[] {
   return out;
 }
 
+/** tls.connect options may name the server twice: `host` and `servername`. */
+function tlsNames(o: unknown): string[] {
+  if (!o || typeof o !== "object" || o instanceof URL) return [];
+  const t = o as { host?: unknown; servername?: unknown };
+  return [t.host, t.servername].filter((x): x is string => typeof x === "string").map(h => h.replace(/:\d+$/, ""));
+}
+
 function assertNotNbi(target: unknown, options?: unknown): void {
-  const hosts = [hostOf(target), hostOf(options), ...proxiedHosts(target), ...proxiedHosts(options)];
+  const hosts = [hostOf(target), hostOf(options), ...proxiedHosts(target), ...proxiedHosts(options), ...tlsNames(target), ...tlsNames(options)];
   const hit = hosts.find(h => h && isNowBookItHost(h));
   if (hit) throw new Error(`${BLOCKED_NBI_MESSAGE} (${hit})`);
 }
@@ -83,5 +97,32 @@ for (const mod of [http, https] as Array<typeof http>) {
   }) as typeof http.get;
   m.__nbiGuard = true;
 }
+// Raw sockets: net.connect(port, host) / net.connect({ host }), tls.connect
+// the same (plus servername), http2.connect(authority).
+type Connector = (...a: unknown[]) => unknown;
+function guardConnector<T extends object>(mod: T, names: (keyof T)[]): void {
+  const m = mod as T & { __nbiGuard?: boolean };
+  if (m.__nbiGuard) return;
+  for (const name of names) {
+    const real = mod[name] as unknown as Connector;
+    if (typeof real !== "function") continue;
+    (mod as Record<keyof T, unknown>)[name] = function guarded(this: unknown, ...args: unknown[]) {
+      const [a, b, c] = args;
+      if (typeof a === "number" || (typeof a === "string" && /^\d+$/.test(a))) {
+        // (port, host, options?) form: the host is a bare name, not a URL.
+        if (typeof b === "string" && isNowBookItHost(b)) throw new Error(`${BLOCKED_NBI_MESSAGE} (${b})`);
+        assertNotNbi(undefined, typeof b === "object" ? b : c);
+      } else {
+        assertNotNbi(a, b);
+      }
+      return real.apply(this, args);
+    };
+  }
+  m.__nbiGuard = true;
+}
+guardConnector(net, ["connect", "createConnection"]);
+guardConnector(tls, ["connect"]);
+guardConnector(http2, ["connect"]);
+
 // Named ESM imports (`import { request } from "node:https"`) see the patch too.
 syncBuiltinESMExports();
