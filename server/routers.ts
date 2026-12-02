@@ -1972,6 +1972,18 @@ export const appRouter = router({
               updatedAt: new Date(),
             })
             .where(and(inArray(leads.id, input.ids), eq(leads.ownerId, ctx.user.id)));
+          // As for one enquiry (leads.updateStatus, markLeadLost): moving a
+          // confirmed enquiry to lost, cancelled or back to open cancels its
+          // event, so calendars, BEOs and Now Book It stop showing it.
+          const wasBookedIds = owned.filter(row => ['booked', 'confirmed', 'finished'].includes(row.status ?? '')).map(row => row.id);
+          if (wasBookedIds.length && !['booked', 'confirmed', 'finished'].includes(input.status)) {
+            const { bookings: bookingsT } = await import('../drizzle/schema');
+            const { ne } = await import('drizzle-orm');
+            const cancelled = await db.update(bookingsT).set({ status: 'cancelled' })
+              .where(and(inArray(bookingsT.leadId, wasBookedIds), eq(bookingsT.ownerId, ctx.user.id), ne(bookingsT.status, 'cancelled')))
+              .returning({ id: bookingsT.id });
+            if (cancelled.length) await (await import('./doubleBookings')).reconcileClashFlags(ctx.user.id);
+          }
         }
         const reasonText = isLost && input.lostReason ? ` — ${lostReasonLabel(input.lostReason)}${reasonNote ? `: ${reasonNote}` : ''}` : '';
         // Leaving tentative ends any date hold.
