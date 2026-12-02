@@ -265,6 +265,32 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect((await linksOf(id)).map(l => l.state)).toEqual(["cancelled"]);
   });
 
+  it("\"Send now\" puts VenueFlow's time and guests back after a change in Now Book It's diary", async () => {
+    const id = await event({ guestCount: 4 });
+    await reconcileBooking(OWNER, id);
+    const [link] = await linksOf(id);
+    // Staff move it to 7 pm and make it 6 guests in Now Book It.
+    await fake.fetch(`http://127.0.0.1:5491/api/reservations/venue/1001/reservation/${encodeURIComponent(link.nbiReservationId!)}`, {
+      method: "PATCH", headers: { authorization: `Bearer ${DEMO_KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({ localBookingDateAndTime: `${DAY}T19:00:00`, partySize: 6 }),
+    });
+    await reconcileBooking(OWNER, id, { checkDrift: true });
+    const [drifted] = await linksOf(id);
+    expect(drifted.driftNote).toMatch(/now 7:00 pm, 6 guests/);
+    expect(await alerts("nbi_changed")).toHaveLength(1);
+    // An ordinary run leaves Now Book It's version alone.
+    await reconcileBooking(OWNER, id);
+    expect(live()[0]).toMatchObject({ bookingDateTime: `${DAY}T19:00:00`, partySize: 6 });
+    // "Send now" puts VenueFlow's back.
+    const r = await reconcileBooking(OWNER, id, { retryRefused: true });
+    expect(r.lines.map(l => l.summary).join("\n")).toMatch(/put back VenueFlow's time \(6:00 pm\) and guests \(4\)/);
+    expect(live()[0]).toMatchObject({ id: link.nbiReservationId, bookingDateTime: `${DAY}T18:00:00`, partySize: 4 });
+    const [after] = await linksOf(id);
+    expect(after.driftNote).toBeNull();
+    // Nothing more to send after that.
+    expect((await reconcileBooking(OWNER, id, { retryRefused: true })).lines).toEqual([]);
+  });
+
   it("notes Now Book It won't change yet don't stop the rest of a change", async () => {
     fake = createFakeNbi();
     fake.venue()!.notesPatch501 = true;

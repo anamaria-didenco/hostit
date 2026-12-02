@@ -745,9 +745,15 @@ function describeChanges(c: ReturnType<typeof changesFor>, sent: StoredSent, d: 
 async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<void> {
   const sent = sentOf(link);
   if (!sent || !link.nbiReservationId) return;
-  if (hashFields(fieldsOf(sent)) === d.hash) return;
+  // "Send now" after someone changed the booking in Now Book It's diary puts
+  // VenueFlow's time and guests back.
+  const drift = run.opts.retryRefused && link.driftNote ? driftOf(link, sent) : null;
+  if (hashFields(fieldsOf(sent)) === d.hash && !drift) return;
   if (link.refusedHash === d.hash && !run.opts.retryRefused) return;
-  const c = changesFor(sent, d);
+  const asked = changesFor(sent, d);
+  const c = { ...asked };
+  if (drift?.time && !c.date && !c.section && !c.service) c.time = true;
+  if (drift?.party) c.party = true;
   const reallocate = c.date || c.time || c.service || c.party || c.section;
   // The event moved further ahead than Now Book It takes bookings: the old
   // day is wrong, and the new one can't be booked yet.
@@ -812,7 +818,10 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
     await updateLinkRow(run, link.id, { sent: next, sentHash: hashFields(fieldsOf(next)) });
     return;
   }
-  const what = describeChanges(c, sent, d);
+  const what = [
+    describeChanges(asked, sent, d),
+    drift ? `put back VenueFlow's ${[drift.time ? `time (${timeLabel(d.startTime)})` : null, drift.party ? `guests (${d.partySize})` : null].filter(Boolean).join(" and ")}` : "",
+  ].filter(Boolean).join(", ");
   const resId = link.nbiReservationId;
   // A move to another day: Now Book It answers with a new booking. Mark it
   // first, so a lost answer is looked for on the new day before anything
@@ -887,7 +896,10 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
   const row = await updateLinkRow(run, link.id, {
     ...(moved ? { nbiReservationId: res.id, bookingRef: res.bookingRef ?? link.bookingRef, previousReservationIds: [...(link.previousReservationIds ?? []), link.nbiReservationId!] } : {}),
     linkKey: d.linkKey, sectionId: d.sectionId, sectionName: d.sectionName, serviceId: next.actualServiceId,
-    sent: next, sentHash: hashFields(fieldsOf(next)), observed: observedOf(res), refusedHash: null, driftNote: null,
+    sent: next, sentHash: hashFields(fieldsOf(next)), observed: observedOf(res), refusedHash: null,
+    // What Now Book It answered is what it now has: any difference left is
+    // still worth showing.
+    driftNote: driftText(res, next),
     pendingRefToken: null, pendingRefDate: null, pendingSent: null,
     lastError: null, lastErrorKind: null, requestId: null, attempts: 0,
   });
@@ -1001,6 +1013,30 @@ async function moveFailed(run: Run, link: NbiLink, d: DesiredReservation, why: s
 
 // ─── Checks (reads only) ─────────────────────────────────────────────────────
 
+/** How Now Book It's booking differs from what VenueFlow sent (time, day or
+ *  guests), in words, or null. */
+function driftText(r: Pick<Reservation, "bookingDateTime" | "partySize">, sent: StoredSent): string | null {
+  const diffs: string[] = [];
+  const had: string[] = [];
+  const expected = `${sent.date}T${sent.slotTime}`;
+  if (r.bookingDateTime && r.bookingDateTime !== expected) {
+    const sameDay = r.bookingDateTime.slice(0, 10) === sent.date;
+    diffs.push(sameDay ? timeLabel(r.bookingDateTime.slice(11, 16)) : `${dayLabel(r.bookingDateTime.slice(0, 10))} at ${timeLabel(r.bookingDateTime.slice(11, 16))}`);
+    had.push(sameDay ? timeLabel(sent.slotTime) : `${dayLabel(sent.date)} at ${timeLabel(sent.slotTime)}`);
+  }
+  if (typeof r.partySize === "number" && r.partySize !== sent.partySize) { diffs.push(`${r.partySize} guests`); had.push(`${sent.partySize} guests`); }
+  return diffs.length ? `Changed in Now Book It: now ${diffs.join(", ")}. VenueFlow sent ${had.join(", ")}.` : null;
+}
+
+/** What the last read of Now Book It found changed there, from `observed`. */
+function driftOf(link: Pick<NbiLink, "observed">, sent: StoredSent): { time: boolean; party: boolean } | null {
+  const o = link.observed as { bookingDateTime?: string | null; partySize?: number | null } | null;
+  if (!o) return null;
+  const time = !!o.bookingDateTime && o.bookingDateTime !== `${sent.date}T${sent.slotTime}`;
+  const party = typeof o.partySize === "number" && o.partySize !== sent.partySize;
+  return time || party ? { time, party } : null;
+}
+
 async function checkDrift(run: Run, link: NbiLink): Promise<NbiLink | null> {
   if (link.state !== "live" || !link.nbiReservationId) return link;
   let r: Reservation;
@@ -1013,18 +1049,7 @@ async function checkDrift(run: Run, link: NbiLink): Promise<NbiLink | null> {
   if (r.status === "X") { await markCancelledInNbi(run, link, "cancelled (or moved to another day)"); return null; }
   if (r.status === "NS") { await markCancelledInNbi(run, link, "marked as a no-show"); return null; }
   const sent = sentOf(link);
-  const diffs: string[] = [];
-  const had: string[] = [];
-  if (sent) {
-    const expected = `${sent.date}T${sent.slotTime}`;
-    if (r.bookingDateTime && r.bookingDateTime !== expected) {
-      const sameDay = r.bookingDateTime.slice(0, 10) === sent.date;
-      diffs.push(sameDay ? timeLabel(r.bookingDateTime.slice(11, 16)) : `${dayLabel(r.bookingDateTime.slice(0, 10))} at ${timeLabel(r.bookingDateTime.slice(11, 16))}`);
-      had.push(sameDay ? timeLabel(sent.slotTime) : `${dayLabel(sent.date)} at ${timeLabel(sent.slotTime)}`);
-    }
-    if (typeof r.partySize === "number" && r.partySize !== sent.partySize) { diffs.push(`${r.partySize} guests`); had.push(`${sent.partySize} guests`); }
-  }
-  const driftNote = diffs.length ? `Changed in Now Book It: now ${diffs.join(", ")}. VenueFlow sent ${had.join(", ")}.` : null;
+  const driftNote = sent ? driftText(r, sent) : null;
   const row = await updateLinkRow(run, link.id, { observed: observedOf(r), driftNote });
   if (driftNote && driftNote !== link.driftNote) {
     run.lines.push({ action: "check", outcome: "info", linkId: link.id, summary: `${link.sectionName ?? link.sectionId} · ${driftNote}` });
