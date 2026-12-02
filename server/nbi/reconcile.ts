@@ -57,17 +57,28 @@ export type StoredSent = SentFields & { slotTime: string; actualServiceId: strin
  *  Now Book It answers a date change with a new booking (its
  *  movedFromBookingId is `moveFrom`), so a lost answer is found on the new
  *  day before anything else is sent. */
-type PendingMove = StoredSent & { moveFrom: string };
+type PendingMove = StoredSent & { moveFrom: string; linkKey?: string; sectionName?: string };
+/** `pendingSent` while a create for a new area (Now Book It wouldn't move
+ *  the booking) is out: the area it is for, so a lost answer is filed there. */
+type PendingArea = StoredSent & { linkKey?: string; sectionName?: string };
+type Area = { linkKey: string; sectionId: string; sectionName: string };
 
 function pendingMoveOf(link: Pick<NbiLink, "pendingSent">): PendingMove | null {
   const p = link.pendingSent as PendingMove | null;
   return p && typeof p === "object" && typeof p.moveFrom === "string" && p.moveFrom ? p : null;
 }
 
-function withoutMove(p: PendingMove): StoredSent {
-  const { moveFrom: _m, ...rest } = p;
-  void _m;
+function withoutMove(p: PendingMove | PendingArea): StoredSent {
+  const { moveFrom: _m, linkKey: _k, sectionName: _n, ...rest } = p as PendingMove;
+  void _m; void _k; void _n;
   return rest;
+}
+
+/** The area a stored pending mark was for (older marks: the link's own). */
+function areaOf(p: PendingArea, link: NbiLink): Area {
+  return p.linkKey
+    ? { linkKey: p.linkKey, sectionId: p.sectionId, sectionName: p.sectionName ?? p.sectionId }
+    : { linkKey: link.linkKey, sectionId: link.sectionId, sectionName: link.sectionName ?? link.sectionId };
 }
 
 function sentOf(link: Pick<NbiLink, "sent">): StoredSent | null {
@@ -472,14 +483,16 @@ async function resolvePending(run: Run, link: NbiLink): Promise<NbiLink> {
     found = (move ? open.find(r => r.movedFromBookingId === move.moveFrom) : undefined)
       ?? open.find(r => (r.notes ?? "").includes(link.pendingRefToken!) && r.id !== link.nbiReservationId);
   } catch (e) { rethrow(e, run); }
-  if (found && move) return adoptMoved(run, link, found, withoutMove(move), "found the booking Now Book It moved when its answer didn't arrive");
+  if (found && move) return adoptMoved(run, link, found, withoutMove(move), areaOf(move, link), "found the booking Now Book It moved when its answer didn't arrive");
   if (!found) {
     return updateLinkRow(run, link.id, { pendingRefToken: null, pendingRefDate: null, pendingSent: null });
   }
   const old = link.nbiReservationId;
   const replacing = !!old && old !== found.id;
-  const sent = link.pendingSent as StoredSent | null;
+  const pend = link.pendingSent as PendingArea | null;
+  const sent = pend ? withoutMove(pend) : null;
   const row = await updateLinkRow(run, link.id, {
+    ...(pend?.linkKey ? { ...(await rekeyTo(run, link, areaOf(pend, link))), serviceId: pend.actualServiceId } : {}),
     nbiReservationId: found.id,
     bookingRef: found.bookingRef ?? null,
     refToken: link.pendingRefToken,
@@ -491,15 +504,28 @@ async function resolvePending(run: Run, link: NbiLink): Promise<NbiLink> {
     toCancelIds: replacing ? [...(link.toCancelIds ?? []), old!] : link.toCancelIds,
     sendFrom: null, attempts: 0, lastError: null, lastErrorKind: null, requestId: null,
   });
-  run.lines.push({ action: "adopt", outcome: "ok", linkId: row.id, summary: `${dayLabel(link.pendingRefDate)} · ${link.sectionName ?? link.sectionId} · found the booking Now Book It made when its answer didn't arrive (ref ${found.bookingRef ?? found.id})` });
+  run.lines.push({ action: "adopt", outcome: "ok", linkId: row.id, summary: `${dayLabel(link.pendingRefDate)} · ${row.sectionName ?? row.sectionId} · found the booking Now Book It made when its answer didn't arrive (ref ${found.bookingRef ?? found.id})` });
   return row;
 }
 
+/** The key to file a link under once a booking for `area` is adopted. A
+ *  waiting link (nothing sent yet) holding that key is closed: the adopted
+ *  booking is the one for that area. One that has or may have a booking, or
+ *  is another connection's, keeps it (one key per event while active). */
+async function rekeyTo(run: Run, link: NbiLink, area: Area): Promise<Partial<NbiLink>> {
+  if (area.linkKey === link.linkKey) return {};
+  const holder = [...run.links.values()].find(l => l.id !== link.id && l.linkKey === area.linkKey && ACTIVE.includes(l.state));
+  if (holder && (holder.connectionKey !== link.connectionKey || holder.nbiReservationId || holder.pendingRefToken)) return {};
+  if (holder) await updateLinkRow(run, holder.id, { state: "cancelled" });
+  return { linkKey: area.linkKey, sectionId: area.sectionId, sectionName: area.sectionName };
+}
+
 /** Now Book It moved `link`'s booking to another day (a new booking; it
- *  cancelled the old one itself): follow it. */
-async function adoptMoved(run: Run, link: NbiLink, found: Reservation, sent: StoredSent, said: string): Promise<NbiLink> {
+ *  cancelled the old one itself): follow it, filed under `area`. */
+async function adoptMoved(run: Run, link: NbiLink, found: Reservation, sent: StoredSent, area: Area, said: string): Promise<NbiLink> {
   const old = link.nbiReservationId;
   const row = await updateLinkRow(run, link.id, {
+    ...(await rekeyTo(run, link, area)), serviceId: sent.actualServiceId,
     nbiReservationId: found.id,
     bookingRef: found.bookingRef ?? link.bookingRef,
     pendingRefToken: null, pendingRefDate: null, pendingSent: null,
@@ -508,8 +534,8 @@ async function adoptMoved(run: Run, link: NbiLink, found: Reservation, sent: Sto
     previousReservationIds: old && old !== found.id ? [...(link.previousReservationIds ?? []), old] : link.previousReservationIds,
     sendFrom: null, attempts: 0, lastError: null, lastErrorKind: null, requestId: null, refusedHash: null,
   });
-  run.touched.add(link.linkKey);
-  run.lines.push({ action: "adopt", outcome: "ok", linkId: row.id, summary: `${dayLabel(found.bookingDateTime?.slice(0, 10) ?? sent.date)} · ${link.sectionName ?? link.sectionId} · ${said} (ref ${found.bookingRef ?? found.id})` });
+  run.touched.add(row.linkKey);
+  run.lines.push({ action: "adopt", outcome: "ok", linkId: row.id, summary: `${dayLabel(found.bookingDateTime?.slice(0, 10) ?? sent.date)} · ${row.sectionName ?? row.sectionId} · ${said} (ref ${found.bookingRef ?? found.id})` });
   return row;
 }
 
@@ -865,7 +891,7 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
   // first, so a lost answer is looked for on the new day before anything
   // else is sent (resolvePending).
   if (c.date) {
-    link = await updateLinkRow(run, link.id, { pendingRefToken: link.refToken, pendingRefDate: d.date, pendingSent: { ...next, moveFrom: resId } satisfies PendingMove });
+    link = await updateLinkRow(run, link.id, { pendingRefToken: link.refToken, pendingRefDate: d.date, pendingSent: { ...next, moveFrom: resId, linkKey: d.linkKey, sectionName: d.sectionName } satisfies PendingMove });
   }
   const clearMove = async () => {
     if (c.date) link = await updateLinkRow(run, link.id, { pendingRefToken: null, pendingRefDate: null, pendingSent: null });
@@ -957,7 +983,7 @@ async function afterRefusedUpdate(run: Run, link: NbiLink, d: DesiredReservation
         const list = await run.ctx.client.listReservations({ startDate: d.date, endDate: d.date });
         found = list.find(x => x.movedFromBookingId === link.nbiReservationId && x.status !== "X" && x.status !== "NS");
       } catch (err) { rethrow(err, run); }
-      if (found) { await adoptMoved(run, link, found, attempted, "Now Book It had already moved the booking to this day"); return; }
+      if (found) { await adoptMoved(run, link, found, attempted, d, "Now Book It had already moved the booking to this day"); return; }
     }
     await markCancelledInNbi(run, link, "cancelled (or moved to another day)");
     return;
@@ -993,7 +1019,7 @@ async function makeBeforeBreak(run: Run, link: NbiLink, d: DesiredReservation, r
   }
   const ref = makeRefToken(run.plan.bookingId);
   const attempt: StoredSent = { ...d.fields, statusId: null, slotTime: slot.time, actualServiceId: slot.serviceId };
-  link = await updateLinkRow(run, link.id, { pendingRefToken: ref, pendingRefDate: d.date, pendingSent: attempt });
+  link = await updateLinkRow(run, link.id, { pendingRefToken: ref, pendingRefDate: d.date, pendingSent: { ...attempt, linkKey: d.linkKey, sectionName: d.sectionName } satisfies PendingArea });
   let res: Reservation;
   try {
     res = await run.ctx.client.createReservation(createBody(run, d, slot, ref));

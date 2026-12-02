@@ -266,6 +266,83 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect((await linksOf(id)).map(l => l.state)).toEqual(["cancelled"]);
   });
 
+  describe("a booking followed after a lost answer is filed under its new area", () => {
+    const toMain = (id: number, day: string) => setEvent(id, { spaceName: "Restaurant", eventDate: at(day, "18:00"), eventEndDate: at(day, "21:00") });
+    const keepMainClear = async () => (await db()).update(nbiAreaMappings).set({ keepClear: true }).where(eq(nbiAreaMappings.spaceId, space["Restaurant"]));
+    /** One booking, in Main Dining, under its key; `creates` POSTs in all. */
+    const filedUnderMain = async (id: number, creates = 1) => {
+      expect(posts()).toHaveLength(creates);
+      const mine = (await linksOf(id)).filter(l => l.state === "live");
+      expect(mine).toHaveLength(1);
+      expect(mine[0]).toMatchObject({ linkKey: "section:section_main", sectionId: "section_main", sectionName: "Main Dining", nbiReservationId: live()[0].id });
+      expect(live()).toHaveLength(1);
+      expect(live()[0].requestedSectionId).toBe("section_main");
+      // A space with no Now Book It area added after: nothing is added twice.
+      await setEvent(id, { spaceName: "Restaurant, Garden" });
+      await reconcileBooking(OWNER, id);
+      expect(live()).toHaveLength(1);
+      expect(posts()).toHaveLength(creates);
+    };
+
+    it("a move to another day and area whose answer was lost", async () => {
+      await keepMainClear();
+      const id = await event({ guestCount: 4 });
+      await reconcileBooking(OWNER, id);
+      await toMain(id, DAY2);
+      fake.failNext({ status: 200, method: "PATCH", dropAfterHandling: true });
+      expect((await reconcileBooking(OWNER, id)).outcome).toBe("retry");
+      const r = await reconcileBooking(OWNER, id, { checkAreas: true });
+      expect(r.lines.map(l => l.summary).join("\n")).toMatch(new RegExp(`${dayLabel(DAY2)} · Main Dining · found the booking Now Book It moved`));
+      // The keep-clear check runs for the new area.
+      expect(r.lines.some(l => l.action === "check" && /Main Dining · (can still be booked online|closed to online bookings)/.test(l.summary))).toBe(true);
+      await filedUnderMain(id);
+    });
+
+    it("a booking staff already moved to that day and area in Now Book It", async () => {
+      const id = await event({ guestCount: 4 });
+      await reconcileBooking(OWNER, id);
+      const [orig] = live();
+      await fake.fetch(`http://127.0.0.1:5491/api/reservations/venue/${DEMO_VENUE_ID}/reservation/${orig.id}`, {
+        method: "PATCH", headers: { authorization: `Bearer ${DEMO_KEY}`, "content-type": "application/json" },
+        body: JSON.stringify({ localBookingDateAndTime: `${DAY2}T18:00:00`, sectionId: "section_main", includeDiaryOnlyTables: true }),
+      });
+      await toMain(id, DAY2);
+      const r = await reconcileBooking(OWNER, id);
+      expect(r.lines.map(l => l.summary).join("\n")).toMatch(/had already moved the booking/);
+      await filedUnderMain(id);
+    });
+
+    it("a new area booked first (Now Book It wouldn't move it) whose answer was lost", async () => {
+      const id = await event({ guestCount: 4 });
+      await reconcileBooking(OWNER, id);
+      await setEvent(id, { spaceName: "Restaurant" });
+      fake.failNext({ status: 409, method: "PATCH", body: { detail: "No table can seat 4 at the requested time" } });
+      fake.failNext({ status: 200, method: "POST", pathIncludes: "/reservation", dropAfterHandling: true });
+      expect((await reconcileBooking(OWNER, id)).outcome).toBe("retry");
+      // A space with no Now Book It area added before the next run.
+      await setEvent(id, { spaceName: "Restaurant, Garden" });
+      await reconcileBooking(OWNER, id);
+      await filedUnderMain(id, 2);
+    });
+
+    it("a waiting link for the new area, left by Send now while writes were stopped, is closed instead", async () => {
+      const id = await event({ guestCount: 4 });
+      await reconcileBooking(OWNER, id);
+      await toMain(id, DAY2);
+      fake.failNext({ status: 200, method: "PATCH", dropAfterHandling: true });
+      await reconcileBooking(OWNER, id);
+      vi.stubEnv("NBI_WRITES_DISABLED", "true");
+      try {
+        await reconcileBooking(OWNER, id, { explicitSend: true });
+      } finally {
+        vi.stubEnv("NBI_WRITES_DISABLED", "");
+      }
+      expect((await linksOf(id)).filter(l => l.linkKey === "section:section_main" && l.state === "pending")).toHaveLength(1);
+      expect((await reconcileBooking(OWNER, id)).outcome).toBe("done");
+      await filedUnderMain(id);
+    });
+  });
+
   it("a check (or a Preview sweep) during a lost move leaves it for the next run, which follows the moved booking", async () => {
     const id = await event();
     await reconcileBooking(OWNER, id);
