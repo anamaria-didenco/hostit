@@ -49,6 +49,16 @@ const btnPrimary = `${btn} border-primary bg-primary text-primary-foreground hov
 const linkBtn = "inline-flex items-center gap-1 font-sans text-[13px] font-semibold text-primary hover:underline min-h-[32px] pointer-coarse:min-h-[44px]";
 
 /** Section head: tracked caps title, a 1.5px hairline that fills the row, meta at right. */
+/** Overview words for Now Book It alerts (server/nbi/alerts.ts). */
+const NBI_SIGNALS: Record<string, string> = {
+  nbi_area_open: "Bookable online",
+  nbi_conflict: "Not in Now Book It",
+  nbi_move_failed: "Now Book It move",
+  nbi_changed: "Changed in Now Book It",
+  nbi_needs_mapping: "Now Book It to-do",
+  nbi_auth: "Now Book It key",
+};
+
 export function OvHead({ title, meta, action, as: H = "h2" }: { title: string; meta?: React.ReactNode; action?: React.ReactNode; as?: "h2" | "h3" }) {
   return (
     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
@@ -572,8 +582,9 @@ export function OverviewNeedsToday(p: OverviewNeedsTodayProps) {
     for (const a of alerts.items) {
       if (a.kind === "double_booking" && a.bookingId != null && clashBookingIds.has(a.bookingId)) continue;
       rows.push({
-        key: `alert-${a.id}`, tone: a.kind === "double_booking" ? "red" : "amber",
-        signal: a.kind === "double_booking" ? "Double-booked" : a.kind === "hold_expiring" ? "Hold expiring" : "Check proposal",
+        key: `alert-${a.id}`, tone: a.kind === "double_booking" || a.kind === "nbi_auth" ? "red" : "amber",
+        signal: a.kind === "double_booking" ? "Double-booked" : a.kind === "hold_expiring" ? "Hold expiring"
+          : NBI_SIGNALS[a.kind] ?? "Check proposal",
         initials: initialsOf(a.title),
         name: <span className="block truncate font-sans text-[14.5px] font-semibold text-foreground">{a.title}</span>,
         action: a.link ? (
