@@ -2108,7 +2108,7 @@ export default function RunsheetBuilder() {
     { runsheetId: sheetId! },
     { enabled: !!sheetId }
   );
-  // "Push to NowBookIt" sends through the new Now Book It connection, so it
+  // "Send to Now Book It" sends through the new Now Book It connection, so it
   // shows only while that sends for real (owner only).
   const canManageNbi = !authLoading && !!user && !isStaff && !isTeamMember;
   const { data: nbiConnection } = trpc.nbi.getConnection.useQuery(undefined, {
@@ -3420,7 +3420,7 @@ export default function RunsheetBuilder() {
                         disabled={pushRunsheetToNbi.isPending}
                         className="w-full flex items-center gap-2.5 px-4 py-2 font-dm text-sm text-ink hover:bg-linen/60 transition-colors disabled:opacity-50"
                       >
-                        <ExternalLink className="w-4 h-4 text-forest" /> {pushRunsheetToNbi.isPending ? 'Sending to NowBookIt…' : 'Push to NowBookIt'}
+                        <ExternalLink className="w-4 h-4 text-forest" /> {pushRunsheetToNbi.isPending ? 'Sending to Now Book It…' : 'Send to Now Book It'}
                       </button>
                       )}
                     </>

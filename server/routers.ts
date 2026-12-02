@@ -3273,7 +3273,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
       }),
 
     /**
-     * The event drawer's "Push to Now Book It" button: sends this event
+     * The event drawer's "Send to Now Book It" button: sends this event
      * through the new Now Book It connection now (server/nbi), the same as
      * the event panel's "Send now". Only while that connection sends for
      * real, and for the owner only, like every Now Book It procedure. The

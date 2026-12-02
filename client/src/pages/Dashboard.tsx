@@ -2923,7 +2923,7 @@ export default function Dashboard() {
     onSuccess: (r) => setProposalTemplatePreview(r.html),
     onError: (err) => toast.error(err.message || "Couldn't build the preview"),
   });
-  // The event drawer's "Push to Now Book It" button sends through the new
+  // The event drawer's "Send to Now Book It" button sends through the new
   // connection, so it shows only while that sends for real (owner only).
   const { data: nbiConnection } = trpc.nbi.getConnection.useQuery(undefined, {
     enabled: canManageAccount && isAuthenticated && !loading, retry: false, staleTime: 60_000,
@@ -10826,7 +10826,7 @@ export default function Dashboard() {
                             disabled={pushToNbiMutation.isPending}
                             className="col-span-2 flex items-center gap-2 px-3 py-2 rounded-sm border border-forest/30 text-forest hover:bg-forest/10 transition-colors font-bebas tracking-widest text-xs disabled:opacity-50">
                             <span className="font-bebas text-[11px] tracking-wider">NBI</span>
-                            {pushToNbiMutation.isPending ? 'SENDING…' : 'PUSH TO NOWBOOKIT'}
+                            {pushToNbiMutation.isPending ? 'SENDING…' : 'SEND TO NOW BOOK IT'}
                           </button>
                         </>
                       )}

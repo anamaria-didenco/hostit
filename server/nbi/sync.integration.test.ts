@@ -18,7 +18,7 @@ import { dayLabel } from "./plan";
 /**
  * The Now Book It event panel and Settings procedures, and the places the
  * rest of VenueFlow meets the connection: confirming events, the event
- * drawer's "Push to NowBookIt" button, and bulk status changes. The older
+ * drawer's "Send to Now Book It" button, and bulk status changes. The older
  * booking-widget connection is gone: nothing goes to its host
  * (api.nowbookit.com), even with its old settings still stored. Real
  * database, in-process fake Now Book It, invented data; skipped without
@@ -565,7 +565,7 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     }
   });
 
-  it("Push to NowBookIt sends only through the connection: refused while Off or Preview only, sent while sending for real", async () => {
+  it("Send to Now Book It sends only through the connection: refused while Off or Preview only, sent while sending for real", async () => {
     const id = await event();
     const x = await db();
     await x.update(venueSettings).set(OLD_WIDGET_SETTINGS).where(eq(venueSettings.ownerId, OWNER));
@@ -662,7 +662,7 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     }
   });
 
-  it("Push to NowBookIt is for the owner only", async () => {
+  it("Send to Now Book It is for the owner only", async () => {
     const id = await event();
     await expect(team.bookings.pushToNbi({ id })).rejects.toMatchObject({ code: "FORBIDDEN", message: NBI_OWNER_ONLY });
     expect(fake.requests).toEqual([]);
