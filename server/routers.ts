@@ -193,9 +193,10 @@ export const appRouter = router({
         if (isRealOwner) return withoutOldNbi(vs);
         // Someone else's venue (no login, or another venue's login): only what
         // the public enquiry form shows (server/publicVenue.ts). Every other key
-        // is there but null, so the response keeps its shape.
+        // is there but null, so the response keeps its shape (the older Now
+        // Book It connection's keys aren't, like for everyone else).
         if (ctx.user?.id !== id) {
-          const blank: any = Object.fromEntries(Object.keys(vs).map(k => [k, null]));
+          const blank: any = Object.fromEntries(Object.keys(withoutOldNbi(vs)).map(k => [k, null]));
           return { ...blank, ...publicVenue(vs) };
         }
         // This venue's own team and staff logins: everything but the stored

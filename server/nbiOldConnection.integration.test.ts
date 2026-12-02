@@ -175,12 +175,13 @@ d("the old Now Book It connection, with a database", () => {
     expect(row.nbiSyncEnabled).toBe(STORED.nbiSyncEnabled);
   });
 
-  it("no venue output carries the old connection's settings: owner, team or staff", async () => {
+  it("no venue output carries the old connection's settings: owner, team, staff or someone else", async () => {
     const outputs = [
       await owner.venue.getOwn(),
       await owner.venue.get({}),
       await appRouter.createCaller(ctxFor({ isTeamMember: true })).venue.get({ ownerId: OWNER }),
       await appRouter.createCaller(ctxFor({ isStaff: true })).venue.getOwn(),
+      await appRouter.createCaller({ ...ctxFor(), user: null }).venue.get({ ownerId: OWNER }),
     ];
     for (const v of outputs) {
       expect(v).toBeTruthy();

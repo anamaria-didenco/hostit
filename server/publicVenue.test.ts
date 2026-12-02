@@ -117,6 +117,8 @@ d("public venue settings (DB)", () => {
       for (const [k, val] of Object.entries(v)) {
         if (!(PUBLIC_VENUE_FIELDS as readonly string[]).includes(k)) expect(val, k).toBeNull();
       }
+      // The removed Now Book It connection's columns aren't listed at all.
+      expect(Object.keys(v).filter(k => /^nbi/.test(k))).toEqual([]);
     }
   });
 
