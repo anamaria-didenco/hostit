@@ -445,12 +445,21 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect(live()[0]).toMatchObject({ bookingDateTime: `${DAY}T19:00:00`, partySize: 6 });
     // "Send now" puts VenueFlow's back.
     const r = await reconcileBooking(OWNER, id, { retryRefused: true });
-    expect(r.lines.map(l => l.summary).join("\n")).toMatch(/put back VenueFlow's time \(6:00 pm\) and guests \(4\)/);
+    expect(r.lines.map(l => l.summary)).toContain(`${dayLabel(DAY)} · Courtyard · put back VenueFlow's time (6:00 pm) and guests (4)`);
     expect(live()[0]).toMatchObject({ id: link.nbiReservationId, bookingDateTime: `${DAY}T18:00:00`, partySize: 4 });
     const [after] = await linksOf(id);
     expect(after.driftNote).toBeNull();
     // Nothing more to send after that.
     expect((await reconcileBooking(OWNER, id, { retryRefused: true })).lines).toEqual([]);
+    // Moved again in the diary while the event changes too: both are said.
+    await fake.fetch(`http://127.0.0.1:5491/api/reservations/venue/1001/reservation/${encodeURIComponent(link.nbiReservationId!)}`, {
+      method: "PATCH", headers: { authorization: `Bearer ${DEMO_KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({ localBookingDateAndTime: `${DAY}T19:00:00` }),
+    });
+    await reconcileBooking(OWNER, id, { checkDrift: true });
+    await setEvent(id, { guestCount: 5 });
+    const r2 = await reconcileBooking(OWNER, id, { retryRefused: true });
+    expect(r2.lines.map(l => l.summary)).toContain(`${dayLabel(DAY)} · Courtyard · changed guests 4 → 5, notes; put back VenueFlow's time (6:00 pm)`);
   });
 
   it("notes Now Book It won't change yet don't stop the rest of a change", async () => {

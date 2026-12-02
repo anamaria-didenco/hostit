@@ -917,10 +917,11 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
     await updateLinkRow(run, link.id, { sent: next, sentHash: hashFields(fieldsOf(next)) });
     return;
   }
+  const changed = describeChanges(asked, sent, d);
   const what = [
-    describeChanges(asked, sent, d),
+    changed ? `changed ${changed}` : "",
     drift ? `put back VenueFlow's ${[drift.time ? `time (${timeLabel(d.startTime)})` : null, drift.party ? `guests (${d.partySize})` : null].filter(Boolean).join(" and ")}` : "",
-  ].filter(Boolean).join(", ");
+  ].filter(Boolean).join("; ");
   const resId = link.nbiReservationId;
   // A move to another day: Now Book It answers with a new booking. Mark it
   // first, so a lost answer is looked for on the new day before anything
@@ -1003,7 +1004,7 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
     lastError: null, lastErrorKind: null, requestId: null, attempts: 0,
   });
   if (reallocate) run.touched.add(d.linkKey);
-  run.lines.push({ action: c.date || c.section ? "move" : "update", outcome: "ok", linkId: row.id, summary: `${say(d)} · changed ${what}${moved ? ` (Now Book It gave it a new reference: ${res.bookingRef ?? res.id})` : ""}` });
+  run.lines.push({ action: c.date || c.section ? "move" : "update", outcome: "ok", linkId: row.id, summary: `${say(d)} · ${what}${moved ? ` (Now Book It gave it a new reference: ${res.bookingRef ?? res.id})` : ""}` });
   await settleNbiAlert(run.ctx.ownerId, NBI_ALERT_KINDS.conflict, run.plan.bookingId, d.sectionId, d.hash, "change");
 }
 
