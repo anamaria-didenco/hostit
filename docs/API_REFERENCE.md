@@ -43,7 +43,17 @@ stored encrypted and never returned: only `apiKeyLast4`. Source: `server/nbi/rou
 - **listAreas** `query` _(owner)_ — active VenueFlow spaces, the area chosen for each (with `stale: true` and `chosenFor: { env, venueId }` when it was chosen for another venue or system: never sent), and the areas/services found
 - **saveMappings** `mutation` _(owner)_ — input: `{ rows: [{ spaceId, sectionId | null, serviceId?, keepClear, setupMinutes, packdownMinutes, includeDiaryOnlyTables }] }`; replaces only the listed spaces and stamps them with the current venue and system; needs a saved venue. `setupMinutes`/`packdownMinutes` are extra time the keep-clear check covers (stored as 0 without `keepClear`); Now Book It has no block-out
 - **setOptions** `mutation` _(owner)_ — input: `{ confirmedStatusId?: string | null, functionTagId?: string | null }` (from the venue's own lists; the status must mean confirmed, code `C`)
-- **setMode** `mutation` _(owner)_ — input: `{ mode: "off" | "preview" }` (`"live"` is refused for now)
+- **setMode** `mutation` _(owner)_ — input: `{ mode: "off" | "preview" | "live", confirmLive?: boolean }`. `"live"` (Send for real) needs `confirmLive: true`, a passing connection test, an area for at least one space, and a confirmed status that still means confirmed. `"off"` also empties the queue
+- **syncLog** `query` _(owner)_ — the latest 50 lines of what was sent, or in Preview only what would have been (`preview: true`); no client names, emails or phones
+- **existingEvents** `query` _(owner)_ — confirmed events still to come and, for each, the plan (areas, guests, `sendFrom` when Now Book It doesn't take bookings that far ahead), whether it's already sent and `canSend`. Asks Now Book It nothing
+- **checkEvents** `mutation` _(owner)_ — input: `{ bookingIds: number[] }` (1–25). Works each event out against Now Book It with reads only and returns what would happen; logged as preview lines
+- **sendExisting** `mutation` _(owner, Send for real only)_ — input: `{ bookingIds: number[] }` (1–25). Sends those events now
+- **eventStatus** `query` _(owner)_ — input: `{ bookingId }`. One event's panel: mode, the plan per area (with the keep-clear window and what to do), what was sent (state, Now Book It reference, status, keep-clear check, a change seen in Now Book It, last refusal) and its last 8 log lines
+- **checkEvent** `mutation` _(owner)_ — input: `{ bookingId }`. Preview only: what would be sent (reads only). Send for real: also reads the booking back from Now Book It and runs the keep-clear check
+- **sendNow** `mutation` _(owner)_ — input: `{ bookingId }`. Send for real only: sends any change now, and tries again what Now Book It refused before
+- **sendAgain** `mutation` _(owner, Send for real only)_ — input: `{ bookingId, linkId }`. Re-adds a booking that was cancelled in Now Book It's diary (VenueFlow never does that by itself)
+
+What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every change to an event (a database trigger on `bookings`) queues it while the connection isn't Off; the queue is worked within seconds. Preview only reads from Now Book It and logs "would …" lines. Send for real adds, changes, moves and cancels bookings (cancels only when the event is cancelled or deleted), never lets Now Book It message the client, and raises alerts `nbi_conflict`, `nbi_area_open`, `nbi_auth`, `nbi_move_failed`, `nbi_needs_mapping` and `nbi_changed`. `bookings.pushToNbi` sends through this connection once it sends for real; the older widget push runs only while it is Off or Preview only.
 
 ## spaces
 

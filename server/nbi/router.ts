@@ -3,7 +3,7 @@
  * platform API key, the connection check, the venue's areas, which area each
  * VenueFlow space goes to, the Off / Preview only / Send for real switch,
  * the sync log and "Send existing events"; and each event's Now Book It
- * panel (what is or would be there, Send now, Send again, Check again).
+ * panel (what is or would be there, Check with Now Book It, Send now, Send again).
  *
  * Owner only, for reads as well as changes: the key acts on the venue's real
  * diary. Staff logins are also refused by the "nbi." read prefix (trpc.ts).

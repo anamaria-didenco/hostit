@@ -35,6 +35,7 @@ runs DB migrations automatically on boot. **Push to `main` → Render auto-deplo
 | `REPORT_WEEKDAY` / `REPORT_HOUR` | optional | default Mon / 08 (NZ) |
 | `AI_INTEGRATIONS_OPENAI_API_KEY` + `_BASE_URL` | only for AI helpers | your OpenAI key + `https://api.openai.com/v1` |
 | `NBI_ALLOW_REAL_HOSTS` | leave unset on Render | VenueFlow only contacts Now Book It's platform API (live or test system) from the hosted server, where Render sets `RENDER=true`. Any other copy (a laptop, a local test server, even with `NODE_ENV=production`) refuses, unless this is `true`. For trying things out locally, run `pnpm nbi:fake` and set `NBI_PLATFORM_BASE_URL=http://127.0.0.1:5491` instead. |
+| `NBI_WRITES_DISABLED` | leave unset | Emergency stop: `true` makes this server only read from Now Book It. Nothing is added, changed or cancelled there, whatever the owner chose; what would have been sent is logged as a preview instead. Unset it to carry on (events changed meanwhile are sent then, others on the next daily check). |
 | `APP_SECRETS_KEY` | optional | Encrypts saved integration keys (the NowBookIt API key). Base64 of 32 random bytes: `openssl rand -base64 32`. Set it once by hand and **never change or regenerate it**: keys saved under it can't be read without it (the owner would have to paste them again). Not set = a key derived from `JWT_SECRET` is used, so rotating `JWT_SECRET` has the same effect. |
 
 ## Step-by-step
