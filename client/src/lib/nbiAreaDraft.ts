@@ -7,8 +7,12 @@
  * venue. After a change of venue or system they are cleared, because an area
  * picked from the old venue's list would otherwise be saved as the new
  * venue's choice without the owner checking it.
+ *
+ * Edits made before any venue was saved are the exception: with no venue
+ * there are no lists, so each area was typed by hand for the venue being set
+ * up. They are kept for the first venue saved ("adopt_edits").
  */
-export type AreasLoadAction = "load" | "keep_edits" | "clear_edits";
+export type AreasLoadAction = "load" | "keep_edits" | "adopt_edits" | "clear_edits";
 
 export function areasLoadAction(o: {
   dirty: boolean;
@@ -18,8 +22,9 @@ export function areasLoadAction(o: {
   incomingKey: string | null;
 }): AreasLoadAction {
   if (!o.dirty) return "load";
-  if (o.loadedKey !== undefined && o.loadedKey !== o.incomingKey) return "clear_edits";
-  return "keep_edits";
+  if (o.loadedKey === undefined || o.loadedKey === o.incomingKey) return "keep_edits";
+  if (o.loadedKey === null) return "adopt_edits";
+  return "clear_edits";
 }
 
 /** Unsaved edits kept while the card was away come back only if nothing
