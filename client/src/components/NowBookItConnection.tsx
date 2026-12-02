@@ -38,6 +38,10 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
   const resultRef = useRef<HTMLDivElement>(null);
   const keyRef = useRef<HTMLInputElement>(null);
   const venueRef = useRef<HTMLInputElement>(null);
+  const replaceRef = useRef<HTMLButtonElement>(null);
+  // Where focus goes once the key field / Replace button is back on screen.
+  const focusNext = useRef<"key" | "replace" | null>(null);
+  const testing = useRef(false);
 
   // Take the saved values once they arrive (and after each save).
   useEffect(() => {
@@ -48,6 +52,11 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
   useEffect(() => { if (result) resultRef.current?.focus(); }, [result]);
   // "Replace" swaps its button for the key field: put the cursor there.
   useEffect(() => { if (replacing) keyRef.current?.focus(); }, [replacing]);
+  // "Keep the saved key" and "Remove" swap the control that had focus away.
+  useEffect(() => {
+    if (focusNext.current === "replace" && replaceRef.current) { focusNext.current = null; replaceRef.current.focus(); }
+    else if (focusNext.current === "key" && keyRef.current) { focusNext.current = null; keyRef.current.focus(); }
+  });
 
   const refreshAll = () => {
     utils.nbi.getConnection.invalidate();
@@ -58,18 +67,33 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
     onSuccess: (r) => { setResult({ ok: r.ok, text: r.message }); refreshAll(); },
     onError: (e) => setResult({ ok: false, text: e.message || "Couldn't test the connection. Try again." }),
   });
+  // A double-click mustn't send a second test before the button disables.
+  const runTest = () => {
+    if (testing.current) return;
+    testing.current = true;
+    setResult(null);
+    test.mutate(undefined, { onSettled: () => { testing.current = false; } });
+  };
   const saveKey = trpc.nbi.saveKey.useMutation({
     onSuccess: (v) => {
       setApiKey("");
       setReplacing(false);
       refreshAll();
       // Check the new details straight away.
-      if (v.keySaved) { setResult(null); test.mutate(); }
+      if (v.keySaved) runTest();
     },
     onError: (e) => toast.error(e.message || "Couldn't save. Try again."),
   });
   const removeKey = trpc.nbi.removeKey.useMutation({
-    onSuccess: () => { setResult(null); setReplacing(false); refreshAll(); toast.success("Key removed. The new connection is off."); },
+    onSuccess: (v) => {
+      setResult(null);
+      setReplacing(false);
+      // The key field takes the Remove button's place: put the cursor there.
+      focusNext.current = "key";
+      utils.nbi.getConnection.setData(undefined, v);
+      refreshAll();
+      toast.success("Key removed. The new connection is off.");
+    },
     onError: (e) => toast.error(e.message || "Couldn't remove the key. Try again."),
   });
   // Choices show at once (held here until the server answers); a refusal
@@ -140,10 +164,28 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
     setErrors(next);
     if (next.venueId) { venueRef.current?.focus(); return; }
     if (next.apiKey) { keyRef.current?.focus(); return; }
-    saveKey.mutate({ venueId: v, apiKey: k || undefined, env: uat ? "uat" : "production" });
+    // Moving to another venue or system forgets what was found for this one.
+    const toUat = uat ? "uat" : "production";
+    if (conn.venueId && (v !== conn.venueId || toUat !== conn.env)) {
+      const system = (e: string) => (e === "uat" ? "Now Book It's test system" : "the live Now Book It");
+      const from = `venue ${conn.venueId}${conn.env === "uat" ? " on Now Book It's test system" : ""}`;
+      const question = v !== conn.venueId
+        ? `Change from venue ${conn.venueId} to venue ${v}${toUat !== conn.env ? ` on ${system(toUat)}` : ""}?`
+        : `Switch venue ${v} from ${system(conn.env)} to ${system(toUat)}?`;
+      const ok = confirm(
+        `${question}\n\n`
+        + `VenueFlow will forget the booking statuses, tag and areas it found for ${from}, and turn the new connection off. `
+        + "Your area choices are kept, but each one is marked for you to check before anything is sent.",
+      );
+      if (!ok) return;
+    }
+    saveKey.mutate({ venueId: v, apiKey: k || undefined, env: toUat });
   };
 
-  const statusTone = conn.status === "ok" ? "ok" : ["not_set", "untested"].includes(conn.status) ? "neutral" : "bad";
+  // A result just shown wins over the saved status (a network error leaves
+  // the saved status as it was).
+  const statusTone = result ? (result.ok ? "ok" : "bad")
+    : conn.status === "ok" ? "ok" : ["not_set", "untested"].includes(conn.status) ? "neutral" : "bad";
   const mode = (draft.mode ?? conn.mode) as Mode;
   const confirmedStatusId = draft.confirmedStatusId !== undefined ? draft.confirmedStatusId : conn.confirmedStatusId;
   const functionTagId = draft.functionTagId !== undefined ? draft.functionTagId : conn.functionTagId;
@@ -155,20 +197,23 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
   const statusProblem = chosenMissing ? "missing" : chosenStatus && chosenStatus.code !== "C" ? "not_confirmed" : null;
   const suggested = conn.statuses.find(s => s.id === conn.suggestedConfirmedStatusId);
   const modeBadge = !conn.keySaved ? "Not set up" : mode === "preview" ? "Preview only" : mode === "live" ? "Sending" : "Off";
+  // Preview stays on through a new key or a failed test, so the owner doesn't
+  // have to turn it on again; say plainly that it can't do anything meanwhile.
+  const previewStuck = mode === "preview" && conn.status !== "ok";
 
   return (
     <section aria-labelledby={`${uid}-title`} className="dante-card overflow-hidden">
       <div className="p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-3 min-w-0 flex-1 basis-64">
           <div className="w-10 h-10 rounded bg-[#e8f0fb] flex items-center justify-center flex-shrink-0" aria-hidden="true">
             <span className="font-bebas text-[#2f5488] text-sm tracking-wider">NBI</span>
           </div>
           <div className="min-w-0">
             <h2 id={`${uid}-title`} className="font-cormorant font-semibold text-base text-ink">Now Book It — new connection</h2>
-            <p className="font-dm text-xs text-ink/70">Puts your confirmed events into the right area of your Now Book It diary, using your own Now Book It key.</p>
+            <p className="font-dm text-xs text-ink/70">Puts each confirmed event into the right area of your Now Book It diary as a booking, using your own Now Book It key.</p>
           </div>
         </div>
-        <span className={`font-dm text-[12px] font-semibold px-2.5 py-1 rounded-full ${mode === "preview" ? "bg-blue-100 text-blue-900" : conn.keySaved ? "bg-stone-200 text-ink" : "bg-stone-100 text-ink/80"}`}>
+        <span className={`flex-shrink-0 whitespace-nowrap font-dm text-[12px] font-semibold px-2.5 py-1 rounded-full ${mode === "preview" ? "bg-blue-100 text-blue-900" : conn.keySaved ? "bg-stone-200 text-ink" : "bg-stone-100 text-ink/80"}`}>
           {modeBadge}
         </span>
       </div>
@@ -199,12 +244,12 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
             <div className="min-w-0">
               <label htmlFor={`${uid}-venue`} className={LABEL}>Now Book It venue ID</label>
               <input id={`${uid}-venue`} ref={venueRef} value={venueId} onChange={e => setVenueId(e.target.value)}
-                inputMode="numeric" autoComplete="off" spellCheck={false} placeholder="e.g. 1001"
+                autoComplete="off" autoCapitalize="off" spellCheck={false} placeholder="e.g. 1001"
                 aria-invalid={!!errors.venueId} aria-describedby={`${uid}-venue-help${errors.venueId ? ` ${uid}-venue-err` : ""}`}
                 className={`${FIELD} font-mono`} />
               {errors.venueId && <p id={`${uid}-venue-err`} className="font-dm text-[12px] text-red-700 mt-1">{errors.venueId}</p>}
               <p id={`${uid}-venue-help`} className={HELP}>
-                The number Now Book It uses for your venue.
+                The ID Now Book It uses for your venue (usually a number).
                 {widgetVenueId && !conn.venueId ? <> Your older booking-widget connection uses <span className="font-mono">{widgetVenueId}</span>; check it's the same in Now Book It.</> : null}
               </p>
             </div>
@@ -212,14 +257,14 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
               {showKeyInput ? (
                 <>
                   <label htmlFor={`${uid}-key`} className={LABEL}>{conn.keySaved ? "New API key" : "API key"}</label>
-                  <input id={`${uid}-key`} ref={keyRef} type="password" value={apiKey} onChange={e => setApiKey(e.target.value)}
-                    autoComplete="off" spellCheck={false} disabled={!conn.canStoreKeys}
+                  <input id={`${uid}-key`} ref={keyRef} type="password" name="nbi-api-key" value={apiKey} onChange={e => setApiKey(e.target.value)}
+                    autoComplete="new-password" data-1p-ignore="" data-lpignore="true" spellCheck={false} disabled={!conn.canStoreKeys}
                     aria-invalid={!!errors.apiKey} aria-describedby={`${uid}-key-help${errors.apiKey ? ` ${uid}-key-err` : ""}`}
                     className={`${FIELD} font-mono`} />
                   {errors.apiKey && <p id={`${uid}-key-err`} className="font-dm text-[12px] text-red-700 mt-1">{errors.apiKey}</p>}
                   <p id={`${uid}-key-help`} className={HELP}>Saved encrypted. VenueFlow never shows it again, only its last 4 characters.</p>
                   {replacing && (
-                    <button type="button" onClick={() => { setReplacing(false); setApiKey(""); setErrors({}); }}
+                    <button type="button" onClick={() => { focusNext.current = "replace"; setReplacing(false); setApiKey(""); setErrors({}); }}
                       className="mt-1 min-h-[44px] font-dm text-[13px] text-forest underline underline-offset-2">Keep the saved key</button>
                   )}
                 </>
@@ -232,7 +277,7 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
                   </p>
                   {conn.apiKeySetAt && <p className={HELP}>Saved {fmtWhen(conn.apiKeySetAt)}</p>}
                   <div className="flex flex-wrap gap-2 mt-1">
-                    <button type="button" onClick={() => setReplacing(true)}
+                    <button type="button" ref={replaceRef} onClick={() => setReplacing(true)}
                       className={`${BTN} border border-gold/50 text-ink hover:bg-gold/10`}>Replace</button>
                     <button type="button" disabled={removeKey.isPending}
                       onClick={() => { if (confirm("Remove the saved Now Book It key? The new connection turns off until you paste a key again. If you no longer need the key, delete it in Now Book It too.")) removeKey.mutate(); }}
@@ -245,9 +290,9 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
 
           <label htmlFor={`${uid}-uat`} className="flex items-start gap-3 cursor-pointer min-h-[44px] py-1">
             <input id={`${uid}-uat`} type="checkbox" checked={uat} onChange={e => setUat(e.target.checked)}
-              aria-describedby={`${uid}-uat-help`} className="w-5 h-5 mt-0.5 accent-[#2f5488] flex-shrink-0" />
+              aria-labelledby={`${uid}-uat-name`} aria-describedby={`${uid}-uat-help`} className="w-5 h-5 mt-0.5 accent-[#2f5488] flex-shrink-0" />
             <span>
-              <span className="font-dm text-sm text-ink">Use Now Book It's test system</span>
+              <span id={`${uid}-uat-name`} className="font-dm text-sm text-ink">Use Now Book It's test system</span>
               <span id={`${uid}-uat-help`} className={`${HELP} block`}>For trying things out without touching your real diary. Test-system keys come from Now Book It separately.</span>
             </span>
           </label>
@@ -257,7 +302,7 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
               className={`${BTN} bg-forest text-cream hover:bg-forest/90`}>
               {saveKey.isPending ? "Saving…" : "Save"}
             </button>
-            <button type="button" onClick={() => { setResult(null); test.mutate(); }} disabled={busy || !conn.keySaved}
+            <button type="button" onClick={runTest} disabled={busy || !conn.keySaved}
               className={`${BTN} border border-[#2f5488] text-[#2f5488] hover:bg-[#2f5488]/10`}>
               {test.isPending ? "Testing…" : "Test connection"}
             </button>
@@ -358,12 +403,14 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
           )}
         </section>
 
-        {/* ── 4. Off / Preview only ── */}
-        <fieldset className="border-t border-gold/20 pt-5 space-y-2 min-w-0">
-          <legend className="font-cormorant text-lg font-semibold text-ink">What VenueFlow does with Now Book It</legend>
+        {/* ── 4. Off / Preview only ── (the rule sits above the fieldset, so it
+            doesn't run through the legend) */}
+        <div className="border-t border-gold/20 pt-5">
+        <fieldset className="space-y-2 min-w-0">
+          <legend className="font-cormorant text-lg font-semibold text-ink mb-1">What VenueFlow does with Now Book It</legend>
           {([
             ["off", "Off", "Nothing is sent. Your older booking-widget connection, if it's on, keeps working as before."],
-            ["preview", "Preview only", "VenueFlow works out what it would put in Now Book It, so you can check it, but sends nothing. The list of what it would send appears here in the next update."],
+            ["preview", "Preview only", "VenueFlow works out what it would put in Now Book It, so you can check it, but sends nothing. The list of what it would send appears here in the next update. Your older booking-widget connection, if it's on, keeps working while this is on."],
             ["live", "Send for real", "Coming in the next update."],
           ] as [Mode, string, string][]).map(([value, label, help]) => {
             const disabled = value === "live" || (value === "preview" && conn.status !== "ok" && mode !== "preview");
@@ -371,19 +418,32 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
               <label key={value} htmlFor={`${uid}-mode-${value}`}
                 className={`flex items-start gap-3 min-h-[44px] py-1.5 ${disabled ? "cursor-not-allowed opacity-70" : "cursor-pointer"}`}>
                 <input id={`${uid}-mode-${value}`} type="radio" name={`${uid}-mode`} value={value} checked={mode === value} disabled={disabled}
-                  onChange={() => chooseMode(value)} aria-describedby={`${uid}-mode-${value}-help`}
+                  onChange={() => chooseMode(value)}
+                  aria-labelledby={`${uid}-mode-${value}-name`}
+                  aria-describedby={`${uid}-mode-${value}-help${value === "preview" && previewStuck ? ` ${uid}-mode-warn` : ""}`}
                   className="w-5 h-5 mt-0.5 accent-[#2f5488] flex-shrink-0" />
                 <span className="min-w-0">
-                  <span className="font-dm text-sm font-semibold text-ink">{label}</span>
+                  <span id={`${uid}-mode-${value}-name`} className="font-dm text-sm font-semibold text-ink">{label}</span>
                   <span id={`${uid}-mode-${value}-help`} className={`${HELP} block`}>{help}</span>
                 </span>
               </label>
             );
           })}
+          {previewStuck && (
+            <p id={`${uid}-mode-warn`} className="font-dm text-[12px] text-amber-950 bg-amber-50 border border-amber-300 rounded px-3 py-2 flex gap-2">
+              <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                Preview only is on, but the connection to Now Book It isn't working right now
+                {conn.status === "untested" ? " (the new details haven't been tested yet)" : ""}, so VenueFlow can't work out
+                what it would send. Check the connection above. Nothing is sent either way.
+              </span>
+            </p>
+          )}
           {conn.status !== "ok" && mode === "off" && (
             <p className="font-dm text-[12px] text-ink/70">Preview only can be turned on once the connection test works.</p>
           )}
         </fieldset>
+        </div>
       </div>
     </section>
   );
