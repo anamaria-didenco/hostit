@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { getDb } from "../db";
 import {
   bookings, eventSpaces, nbiAreaMappings, nbiConnections, nbiLinks, nbiQueue, nbiSyncLog, venueNotifications, venueSettings,
@@ -78,7 +78,6 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     __setNbiLimiterForTests(null);
     const x = await db();
     await x.insert(venueSettings).values({
-      id: sql`(select coalesce(max(id), 0) + 1 from venue_settings)` as any,
       ownerId: OWNER, name: "NBI Sync Test Venue", slug: `nbi-sync-${OWNER}`, timezone: TZ,
     });
     for (const [name, cap] of [["Courtyard", 16], ["Restaurant", 26], ["Function Room", 24], ["Garden", 20]] as const) {

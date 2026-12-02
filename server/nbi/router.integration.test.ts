@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { appRouter } from "../routers";
 import { userFacingMessage } from "../_core/trpc";
 import type { TrpcContext } from "../_core/context";
@@ -45,7 +45,6 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     __setNbiLimiterForTests(null);
     const db = (await getDb())!;
     await db.insert(venueSettings).values({
-      id: sql`(select coalesce(max(id), 0) + 1 from venue_settings)` as any,
       ownerId: OWNER, name: "NBI Test Venue", slug: `nbi-test-${OWNER}`, bufferTime: "45 minutes", timezone: "Pacific/Auckland",
     });
     for (const [name, isActive] of [["Restaurant", true], ["Courtyard Garden", true], ["Function Room", true], ["Old Bar", false]] as const) {

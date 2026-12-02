@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { appRouter } from "../routers";
 import type { TrpcContext } from "../_core/context";
 import { getDb } from "../db";
@@ -92,7 +92,6 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     __setNbiLimiterForTests(null);
     const x = await db();
     await x.insert(venueSettings).values({
-      id: sql`(select coalesce(max(id), 0) + 1 from venue_settings)` as any,
       ownerId: OWNER, name: "NBI Panel Test Venue", slug: `nbi-panel-${OWNER}`, timezone: TZ, nbiWebhookSecret: WEBHOOK_SECRET,
     });
     for (const [name, cap] of [["Courtyard", 16], ["Restaurant", 26]] as const) {
