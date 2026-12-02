@@ -741,7 +741,9 @@ d("Now Book It: reconcile against the fake (DB)", () => {
   it("the queue: a change made while an event is being worked on isn't lost", async () => {
     await connect("preview");
     const id = await event();
-    const [claimed] = await claimDue(10, new Date(), OWNER);
+    // A second ahead: the database stamps the row to the microsecond, and a
+    // Date taken straight after the insert can still be in that millisecond.
+    const [claimed] = await claimDue(10, new Date(Date.now() + 1000), OWNER);
     expect(claimed.bookingId).toBe(id);
     await setEvent(id, { guestCount: 13 }); // arrives mid-run
     // Due again, but a second worker doesn't take it while it is being worked on.
