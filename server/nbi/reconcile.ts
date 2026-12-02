@@ -455,7 +455,9 @@ export async function learnHorizon(ctx: NbiContext): Promise<number | null> {
     lo = hi;
     hi *= 2;
   }
-  while (hi - lo > 1 && hi <= MAX) {
+  // Also when the doubling went past the last window: the end is between lo
+  // and MAX + 1 (every window up to MAX open means about a year ahead).
+  while (hi - lo > 1) {
     const mid = Math.floor((lo + hi) / 2);
     if (await openFrom(mid)) lo = mid; else hi = mid;
   }
@@ -1945,9 +1947,20 @@ export async function linksFor(ownerId: number, bookingId: number): Promise<NbiL
 
 /** Bookings with something sent to (or waiting for) the current connection. */
 export async function bookingIdsWithActiveLinks(ownerId: number, connectionKey: string): Promise<number[]> {
+  return bookingIdsWithLinks(ownerId, connectionKey, ACTIVE);
+}
+
+/** Events an area change can affect: those in Now Book It or waiting to be,
+ *  and those Now Book It refused (the refusal may have said to choose another
+ *  area or service; a run with the same details doesn't try again). */
+export async function bookingIdsForAreaChange(ownerId: number, connectionKey: string): Promise<number[]> {
+  return bookingIdsWithLinks(ownerId, connectionKey, [...ACTIVE, "failed"]);
+}
+
+async function bookingIdsWithLinks(ownerId: number, connectionKey: string, states: string[]): Promise<number[]> {
   const db = await getDb();
   if (!db) return [];
   const rows = await db.selectDistinct({ bookingId: nbiLinks.bookingId }).from(nbiLinks)
-    .where(and(eq(nbiLinks.ownerId, ownerId), eq(nbiLinks.connectionKey, connectionKey), inArray(nbiLinks.state, ACTIVE)));
+    .where(and(eq(nbiLinks.ownerId, ownerId), eq(nbiLinks.connectionKey, connectionKey), inArray(nbiLinks.state, states)));
   return rows.map(r => r.bookingId);
 }

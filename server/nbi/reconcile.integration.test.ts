@@ -9,7 +9,7 @@ import { NBI_IMPORT_EVENT_TYPE } from "@shared/conversion";
 import { __setNbiLimiterForTests, __setNbiTransportForTests, saveConnection, sealApiKey } from "./connection";
 import { catalogStatuses, catalogTags } from "./catalog";
 import { createFakeNbi, demoStatuses, demoTags, demoVenue, DEMO_KEY, DEMO_VENUE_ID, type FakeNbi } from "./testing/fakeNbi";
-import { reconcileBooking } from "./reconcile";
+import { bookingIdsForAreaChange, bookingIdsWithActiveLinks, reconcileBooking } from "./reconcile";
 import { claimDue, finishClaim } from "./queue";
 import { nbiDailySweep, processNbiQueue, reconcileLocked, RUN_BUSY_MESSAGE } from "./jobs";
 import { nbiDedupeKey, raiseNbiAlert, NBI_ALERT_KINDS } from "./alerts";
@@ -1696,6 +1696,50 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     await (await db()).update(venueNotifications).set({ readAt: new Date() }).where(eq(venueNotifications.id, back[0].id));
     await reconcileBooking(OWNER, id, { checkAreas: true });
     expect((await alerts(NBI_ALERT_KINDS.areaOpen))[0].readAt).not.toBeNull();
+  });
+
+  it("how far ahead: a venue taking bookings a year ahead isn't cut short at about 8 months", async () => {
+    const v = demoVenue(new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(new Date()));
+    v.horizonDays = 365;
+    fake = createFakeNbi({ venues: [v] });
+    __setNbiTransportForTests(fake.fetch);
+    // A 4 pm function 300 days ahead (nothing offered near it) makes VenueFlow learn the limit.
+    const far = nzDay(300);
+    const id = await event({ eventDate: at(far, "16:00"), eventEndDate: at(far, "19:00") });
+    await reconcileBooking(OWNER, id);
+    const [conn] = await (await db()).select().from(nbiConnections).where(eq(nbiConnections.ownerId, OWNER));
+    expect(conn.horizonDays).toBe(365);
+    // Within how far ahead it takes bookings, so it isn't put off to a later day.
+    expect((await linksOf(id)).some(l => l.sendFrom)).toBe(false);
+  });
+
+  it("keep clear: a new end time is checked at the next queue pass, even when the booking stays as it is", async () => {
+    await (await db()).update(nbiAreaMappings).set({ keepClear: true }).where(eq(nbiAreaMappings.ownerId, OWNER));
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    expect((await linksOf(id))[0].areaOpen).toBe(true);
+    // Blocked out in Now Book It meanwhile; then the function is made to run later.
+    __setNbiTransportForTests(async (input: any, init: any) => {
+      const u = new URL(String(input));
+      if (u.pathname.endsWith("/availability") && u.searchParams.get("partySize") === "2" && u.searchParams.get("sectionId") === "section_courtyard") {
+        return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return fake.fetch(input, init);
+    });
+    await setEvent(id, { eventEndDate: at(DAY, "23:00") });
+    await processNbiQueue({ ownerId: OWNER, now: new Date(Date.now() + 5000) });
+    expect((await linksOf(id))[0].areaOpen).toBe(false);
+  });
+
+  it("an event Now Book It refused is looked at again when an area choice changes", async () => {
+    fake.failNext({ status: 409, method: "POST", body: { detail: "This service needs a set menu" } });
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    const links = await linksOf(id);
+    expect(links.map(l => l.state)).toEqual(["failed"]);
+    const key = links[0].connectionKey;
+    expect(await bookingIdsWithActiveLinks(OWNER, key)).not.toContain(id);
+    expect(await bookingIdsForAreaChange(OWNER, key)).toContain(id);
   });
 
   it("keep clear: an area nobody can book online during the event is marked clear, no alert", async () => {
