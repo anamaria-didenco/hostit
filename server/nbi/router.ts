@@ -21,7 +21,7 @@
  */
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { protectedProcedure, router, isAccountManager } from "../_core/trpc";
 import { getDb, getEventSpaces, getVenueSettings } from "../db";
 import { eventSpaces, nbiAreaMappings, nbiConnections, type NbiConnection } from "../../drizzle/schema";
@@ -232,11 +232,15 @@ export const nbiRouter = router({
       return { ok: false, ...f, connection: connectionView(saved) };
     }
     const probe = await probeWebhooks(client);
-    const catalog: NbiCatalog = { ...readCatalog(row.catalog), statuses: catalogStatuses(statuses), tags: catalogTags(tags) };
+    const found = { statuses: catalogStatuses(statuses), tags: catalogTags(tags) };
+    const catalog: NbiCatalog = { ...readCatalog(row.catalog), ...found };
     const where = client.isLocal ? " (a local test copy)" : row.env === "uat" ? " (test system)" : "";
     const message = `Connected to Now Book It${where} for venue ${row.venueId}. Found ${catalog.statuses.length} booking statuses and ${catalog.tags.length} tags.`;
     const saved = await saveConnectionIfUnchanged(row, {
-      status: "ok", statusMessage: message, lastTestedAt: new Date(), webhooksStatus: probe.state, catalog,
+      status: "ok", statusMessage: message, lastTestedAt: new Date(), webhooksStatus: probe.state,
+      // Only the statuses and tags, onto the catalog as it is now: an area
+      // scan that finished while this test waited keeps the areas it found.
+      catalog: sql`coalesce(${nbiConnections.catalog}, '{}'::jsonb) || ${JSON.stringify(found)}::jsonb`,
     });
     if (!saved) return testOvertaken(ownerId);
     return { ok: true, status: "ok" as NbiStatus, message, connection: connectionView(saved) };
