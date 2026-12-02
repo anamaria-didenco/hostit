@@ -1247,7 +1247,7 @@ async function makeBeforeBreak(run: Run, link: NbiLink, d: DesiredReservation, r
   const slot = found.slot;
   if (!slot) {
     // Only when the event's own day changed (see update).
-    if (sent.date !== d.date) await moveFailed(run, link, d, r.text, null, !!current);
+    if (sent.date !== d.date) await moveFailed(run, link, d, r.text, null, current);
     else await refuseUpdate(run, link, d, r, e, c);
     return;
   }
@@ -1263,7 +1263,7 @@ async function makeBeforeBreak(run: Run, link: NbiLink, d: DesiredReservation, r
     if (k === "maybe_sent") rethrow(err, run);
     await updateLinkRow(run, link.id, { pendingRefToken: null, pendingRefDate: null, pendingSent: null });
     const r2 = refusal(err as NbiError, d);
-    if (sent.date !== d.date) await moveFailed(run, link, d, r2.text, null, !!current);
+    if (sent.date !== d.date) await moveFailed(run, link, d, r2.text, null, current);
     else await refuseUpdate(run, run.links.get(link.id)!, d, r2, err as NbiError, c);
     return;
   }
@@ -1283,12 +1283,23 @@ async function makeBeforeBreak(run: Run, link: NbiLink, d: DesiredReservation, r
 /** The event moved to a day Now Book It won't take it on: the old booking is
  *  on a day the event no longer uses, so it is cancelled, and the owner told.
  *  A paid booking is left as it is (Now Book It wouldn't cancel it, and a new
- *  one would be added beside it later): the owner is told to move it. */
-async function moveFailed(run: Run, link: NbiLink, d: DesiredReservation, why: string, sendFrom: string | null, paidChecked = false) {
+ *  one would be added beside it later): the owner is told to move it. One
+ *  staff already moved to the event's new day in Now Book It's diary is
+ *  followed, never cancelled: its own tables are why no table was free.
+ *  `read`: the booking as just read from Now Book It, if it was. */
+async function moveFailed(run: Run, link: NbiLink, d: DesiredReservation, why: string, sendFrom: string | null, read: Reservation | null = null) {
   const sent = sentOf(link)!;
-  let current: Reservation | null = null;
-  if (!paidChecked) {
+  let current = read;
+  if (!current) {
     try { current = await run.ctx.client.getReservation(link.nbiReservationId!); } catch (err) { if (failureKind(err) !== "refused") rethrow(err, run); }
+  }
+  if (current && !run.followed.has(link.id)) {
+    const there = current.status === "X" ? await findMoved(run, link, d.date) : current.status !== "NS" ? current : null;
+    if (there && there.bookingDateTime?.slice(0, 10) === d.date) {
+      run.followed.add(link.id);
+      await update(run, await followMoved(run, link, there, d), d);
+      return;
+    }
   }
   if ((current && hasPayment(current)) || !(await cancelLink(run, link, "the event moved to another day"))) {
     await refuseUpdate(run, run.links.get(link.id) ?? link, d, { code: "other", text: PAID_CHANGE }, null, changesFor(sent, d));

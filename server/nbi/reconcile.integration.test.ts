@@ -850,6 +850,41 @@ d("Now Book It: reconcile against the fake (DB)", () => {
       expect((await linksOf(id))[0].driftNote).toBeNull();
     });
 
+    describe("the event moves to the day staff already moved its booking to, and the area is full there (by that booking): it stays", () => {
+      const kept = async (id: number, moved: string) => {
+        expect(fake.writes().filter(w => w.path.endsWith("/cancel"))).toEqual([]);
+        expect(posts()).toHaveLength(1);
+        expect(live().map(x => [x.id, x.status, x.bookingDateTime])).toEqual([[moved, "C", `${DAY2}T18:00:00`]]);
+        expect(await linksOf(id)).toMatchObject([{ state: "live", nbiReservationId: moved, driftNote: null }]);
+        expect(await alerts(NBI_ALERT_KINDS.moveFailed)).toEqual([]);
+        expect((await alerts(NBI_ALERT_KINDS.changed)).filter(a => !a.readAt)).toEqual([]);
+        // Nothing more to send.
+        expect((await reconcileBooking(OWNER, id)).lines).toEqual([]);
+      };
+
+      it("before anything read the move", async () => {
+        const id = await event();
+        await reconcileBooking(OWNER, id);
+        const moved = await staffMove(live()[0].id, DAY2);
+        await setEvent(id, { eventDate: at(DAY2, "18:00"), eventEndDate: at(DAY2, "21:00") });
+        const r = await reconcileBooking(OWNER, id);
+        expect(r.lines.map(l => `${l.outcome}: ${l.summary}`)).toEqual([`ok: Courtyard · followed the booking moved to ${dayLabel(DAY2)} in Now Book It (ref ${live()[0].bookingRef})`]);
+        await kept(id, moved);
+      });
+
+      it("after the sweep followed it, and the owner then changed the event to match", async () => {
+        const id = await event();
+        await reconcileBooking(OWNER, id);
+        const moved = await staffMove(live()[0].id, DAY2);
+        await nbiDailySweep({ ownerId: OWNER });
+        expect(await linksOf(id)).toMatchObject([{ state: "live", nbiReservationId: moved }]);
+        expect(await alerts(NBI_ALERT_KINDS.changed)).toHaveLength(1);
+        await setEvent(id, { eventDate: at(DAY2, "18:00"), eventEndDate: at(DAY2, "21:00") });
+        await reconcileBooking(OWNER, id);
+        await kept(id, moved);
+      });
+    });
+
     describe("\"Send now\" can't put a booking moved by hand back when the event's day is full: the moved booking stays", () => {
       /** Moved by hand to DAY2, followed by the sweep; then (`full`) another
        *  party takes the Courtyard on the event's own day. */
