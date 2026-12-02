@@ -215,7 +215,9 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect(r.lines.map(l => l.summary).join("\n")).toMatch(/not changed \(day .*\): Now Book It won't change a booking with a payment on it/);
     expect(posts()).toHaveLength(1);
     expect(live().map(x => x.bookingDateTime)).toEqual([`${DAY}T18:00:00`]);
-    expect(await alerts(NBI_ALERT_KINDS.conflict)).toHaveLength(1);
+    const [a] = await alerts(NBI_ALERT_KINDS.conflict);
+    // Send now can't get round a payment, so it isn't offered.
+    expect(a.body).toBe("Now Book It won't change a booking with a payment on it. Make this change in Now Book It yourself.");
   });
 
   it("a paid booking Now Book It refused to move for want of a table isn't replaced either", async () => {

@@ -473,7 +473,8 @@ async function alertRefused(run: Run, d: DesiredReservation, r: Refusal, doing: 
   await raiseNbiAlert(run.ctx.ownerId, {
     kind: NBI_ALERT_KINDS.conflict,
     title: `Now Book It couldn't ${doing} ${midSentence(run.who)} in ${d.sectionName} (${dayLabel(d.date)})`,
-    body: `${r.text}\n\nVenueFlow won't try this again until the event changes. To try again now, open the event and press "Send now".`,
+    // Pressing "Send now" can't get round a payment: Now Book It refuses again.
+    body: r.text.startsWith(PAID_CHANGE) ? r.text : `${r.text}\n\nVenueFlow won't try this again until the event changes. To try again now, open the event and press "Send now".`,
     bookingId: b?.id ?? null,
     dedupe: [run.plan.bookingId, d.sectionId, d.hash, doing],
   });
