@@ -1077,6 +1077,10 @@ function driftOf(link: Pick<NbiLink, "observed">, sent: StoredSent): { time: boo
 
 async function checkDrift(run: Run, link: NbiLink): Promise<NbiLink | null> {
   if (link.state !== "live" || !link.nbiReservationId) return link;
+  // A move whose answer was lost: the old booking reads as cancelled because
+  // Now Book It moved it. The next run that sends finds the moved one
+  // (resolvePending) before anything else; a live run always has by now.
+  if (link.pendingRefToken) return link;
   let r: Reservation;
   try {
     r = await run.ctx.client.getReservation(link.nbiReservationId);

@@ -266,6 +266,25 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect((await linksOf(id)).map(l => l.state)).toEqual(["cancelled"]);
   });
 
+  it("a check (or a Preview sweep) during a lost move leaves it for the next run, which follows the moved booking", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    await setEvent(id, { eventDate: at(DAY2, "18:00"), eventEndDate: at(DAY2, "21:00") });
+    fake.failNext({ status: 200, method: "PATCH", dropAfterHandling: true });
+    expect((await reconcileBooking(OWNER, id)).outcome).toBe("retry");
+    // "Check with Now Book It" before the retry: the old booking reads as cancelled.
+    await reconcileBooking(OWNER, id, { forcePreview: true, checkAreas: true, checkDrift: true, recordChecks: true, explicitSend: true });
+    expect((await linksOf(id))[0]).toMatchObject({ state: "live", pendingRefDate: DAY2 });
+    expect(await alerts(NBI_ALERT_KINDS.changed)).toEqual([]);
+    const r = await reconcileBooking(OWNER, id);
+    expect(r.lines.map(l => l.summary).join("\n")).toMatch(/found the booking Now Book It moved/);
+    const links = await linksOf(id);
+    expect(links).toHaveLength(1);
+    expect(live()).toHaveLength(1);
+    expect(links[0]).toMatchObject({ state: "live", nbiReservationId: live()[0].id, pendingRefToken: null });
+    expect(live()[0].bookingDateTime).toBe(`${DAY2}T18:00:00`);
+  });
+
   it("\"Send now\" puts VenueFlow's time and guests back after a change in Now Book It's diary", async () => {
     const id = await event({ guestCount: 4 });
     await reconcileBooking(OWNER, id);
