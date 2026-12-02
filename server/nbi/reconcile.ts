@@ -218,6 +218,9 @@ export type ReconcileResult = {
   lines: SyncLine[];
   plan: NbiPlan | null;
   preview: boolean;
+  /** Sending for real, but NBI_WRITES_DISABLED stopped every write: the
+   *  event must stay queued so it goes out once writes are allowed again. */
+  writesPaused?: boolean;
 };
 
 class RetryLater extends Error {
@@ -1163,7 +1166,8 @@ export async function reconcileBooking(ownerId: number, bookingId: number, opts:
     ctx, data, plan, opts, lines: [], links: new Map(data.links.map(l => [l.id, l])), touched: new Set(),
     today: localStamp(ctx.now, ctx.tz).slice(0, 10), who: eventName(data.booking?.firstName),
   };
-  let result: ReconcileResult = { outcome: "done", lines: run.lines, plan, preview: ctx.preview };
+  const writesPaused = ctx.writesPaused && ctx.row.mode === "live" && !opts.forcePreview;
+  let result: ReconcileResult = { outcome: "done", lines: run.lines, plan, preview: ctx.preview, writesPaused };
   try {
     if (ctx.preview) await previewRun(run); else await liveRun(run);
   } catch (e) {

@@ -373,17 +373,28 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect(await alerts()).toEqual([]);
   });
 
-  it("NBI_WRITES_DISABLED=true stops every write even when sending for real", async () => {
+  it("NBI_WRITES_DISABLED=true stops every write even when sending for real; queued events go out after", async () => {
     vi.stubEnv("NBI_WRITES_DISABLED", "true");
+    let id = 0;
     try {
-      const id = await event();
+      id = await event();
       const r = await reconcileBooking(OWNER, id);
       expect(r.preview).toBe(true);
+      expect(r.writesPaused).toBe(true);
       expect(fake.writes()).toEqual([]);
       expect(r.lines.map(l => l.summary).join(" ")).toMatch(/paused on this VenueFlow server/);
+      // The queue keeps it while writes are stopped.
+      const out = await processNbiQueue({ ownerId: OWNER });
+      expect(out.paused).toBe(1);
+      expect((await (await db()).select().from(nbiQueue).where(eq(nbiQueue.ownerId, OWNER))).length).toBe(1);
+      expect(fake.writes()).toEqual([]);
     } finally {
       vi.stubEnv("NBI_WRITES_DISABLED", "");
     }
+    // Writes allowed again: it goes out on the next pass.
+    await (await db()).update(nbiQueue).set({ nextAttemptAt: new Date(Date.now() - 1000) }).where(eq(nbiQueue.ownerId, OWNER));
+    expect((await processNbiQueue({ ownerId: OWNER })).done).toBe(1);
+    expect(live()).toHaveLength(1);
   });
 
   it("a refused key pauses sending with one alert", async () => {

@@ -59,7 +59,9 @@ export async function processNbiQueue(opts: { limit?: number; now?: Date; ownerI
         const at = new Date(Math.max(r.retryAt?.getTime() ?? 0, now.getTime() + backoffMs(row.attempts)));
         await retryClaim(row, at);
         out.retried++;
-      } else if (r.outcome === "paused") {
+      } else if (r.outcome === "paused" || r.writesPaused) {
+        // Bad key, broken connection, or writes stopped on this server: keep
+        // it queued, so it goes out once sending works again.
         await retryClaim(row, new Date(now.getTime() + 15 * 60_000));
         out.paused++;
       } else {
