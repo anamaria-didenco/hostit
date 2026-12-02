@@ -473,4 +473,9 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     }
   });
 
+  it("the older Push to NowBookIt button sends through the new connection for the owner only", async () => {
+    const id = await event();
+    await expect(team.bookings.pushToNbi({ id })).rejects.toMatchObject({ code: "FORBIDDEN", message: NBI_OWNER_ONLY });
+    expect(fake.requests).toEqual([]);
+  });
 });
