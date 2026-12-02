@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
 import { appRouter } from "../routers";
+import { userFacingMessage } from "../_core/trpc";
 import type { TrpcContext } from "../_core/context";
 import { getDb } from "../db";
 import { eventSpaces, nbiAreaMappings, nbiConnections, venueSettings } from "../../drizzle/schema";
@@ -98,6 +99,15 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     await expect(owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, env: "uat" })).rejects.toMatchObject({ code: "BAD_REQUEST", message: "Paste your Now Book It API key." });
     await expect(owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: "has spaces in it", env: "uat" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
     await expect(owner.nbi.saveKey({ venueId: "12 34", apiKey: DEMO_KEY, env: "uat" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    // "." and ".." would send the key to another address on Now Book It.
+    for (const venueId of [".", "..", ".hidden"]) {
+      await expect(owner.nbi.saveKey({ venueId, apiKey: DEMO_KEY, env: "uat" }), venueId).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+    // A pasted key that's far too long is named in plain words (the words
+    // the browser gets, from the error formatter).
+    const tooLong = await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: `test_key_${"x".repeat(600)}`, env: "uat" }).catch(e => e);
+    expect(tooLong).toMatchObject({ code: "BAD_REQUEST" });
+    expect(userFacingMessage(tooLong)).toBe("API key is too long (500 characters at most).");
   });
 
   it("stores the key encrypted, shows only its last 4 characters, and never returns it", async () => {

@@ -37,6 +37,8 @@ export function isDatabaseError(error: { message: string; cause?: unknown }): bo
 const FIELD_LABELS: Record<string, string> = {
   firstName: "First name", lastName: "Last name", email: "Email", phone: "Phone",
   company: "Company", message: "Message", guestCount: "Guest count", eventDate: "Event date",
+  // Settings → Integrations → Now Book It.
+  apiKey: "API key", venueId: "Venue ID",
   ...ENQUIRY_FIELD_LABELS,
 };
 

@@ -293,11 +293,16 @@ function daysBetween(a: string, b: string): number {
 
 export type PlatformClient = ReturnType<typeof createPlatformClient>;
 
+/** A venue ID as Now Book It writes them ("6247"). Never "." or "..", which
+ *  would change the path the key is sent to. */
+export const NBI_VENUE_ID_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$/;
+
 export function createPlatformClient(opts: PlatformClientOptions) {
   const apiKey = (opts.apiKey ?? "").trim();
   const venueId = (opts.venueId ?? "").trim();
   if (!apiKey || !/^[\x21-\x7e]+$/.test(apiKey)) throw new NbiError("config", "The API key is missing or has characters a key can't contain.");
-  if (!venueId || venueId.length > 100) throw new NbiError("config", "The Now Book It venue ID is missing.");
+  if (!venueId) throw new NbiError("config", "The Now Book It venue ID is missing.");
+  if (!NBI_VENUE_ID_RE.test(venueId)) throw new NbiError("config", "The Now Book It venue ID isn't one Now Book It would use.");
   const { origin, local } = resolveNbiOrigin(opts.env, opts.origin ?? originOptionsFromEnv());
   const transport: NbiTransport = opts.transport ?? ((url, init) => fetch(url, init));
   const timeoutMs = opts.timeoutMs ?? 15_000;

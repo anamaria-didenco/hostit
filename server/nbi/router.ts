@@ -14,7 +14,7 @@ import { protectedProcedure, router, isAccountManager } from "../_core/trpc";
 import { getDb, getEventSpaces, getVenueSettings } from "../db";
 import { eventSpaces, nbiAreaMappings, type NbiConnection } from "../../drizzle/schema";
 import { currentKeyId, open, SecretBoxConfigError } from "./secretBox";
-import { probeWebhooks } from "./platformClient";
+import { NBI_VENUE_ID_RE, probeWebhooks } from "./platformClient";
 import {
   catalogStatuses, catalogTags, defaultConfirmedStatusId, readCatalog, scanCatalog, venueToday, type CatalogStatus, type NbiCatalog,
 } from "./catalog";
@@ -129,8 +129,9 @@ export const nbiRouter = router({
 
   saveKey: ownerProcedure
     .input(z.object({
+      // Not "." or "..": in the address they would send the key to another endpoint.
       venueId: z.string().trim().min(1, "Enter your Now Book It venue ID.").max(100, "That venue ID is too long.")
-        .regex(/^[A-Za-z0-9._-]+$/, "use the venue ID exactly as Now Book It shows it (letters and numbers, no spaces)"),
+        .regex(NBI_VENUE_ID_RE, "use the venue ID exactly as Now Book It shows it (letters and numbers, no spaces)"),
       apiKey: z.preprocess(blankToUndefined, z.string().trim().max(500, "That key is too long.")
         .regex(/^[\x21-\x7e]{8,}$/, "paste the whole key exactly as Now Book It showed it, with no spaces").optional()),
       env: z.enum(["production", "uat"]),

@@ -36,6 +36,17 @@ beforeEach(() => {
   seen = [];
 });
 
+describe("venue IDs", () => {
+  it("never lets a venue ID change the path the key is sent to", () => {
+    for (const venueId of [".", "..", "../x", "a/b", "a b", ".1001"]) {
+      expect(() => client({ venueId }), venueId).toThrow(NbiError);
+    }
+    for (const venueId of ["1001", "6247", "venue_1", "a.b", "A-1"]) {
+      expect(client({ venueId }).venueId, venueId).toBe(venueId);
+    }
+  });
+});
+
 describe("where requests go", () => {
   it("uses the documented hosts for each system", () => {
     expect(resolveNbiOrigin("production", { nodeEnv: "production", allowRealHosts: true })).toEqual({ origin: "https://platform.nowbookit.com", local: false });

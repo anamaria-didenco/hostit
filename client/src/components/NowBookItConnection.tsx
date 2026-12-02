@@ -15,7 +15,9 @@ const HELP = "font-dm text-[12px] font-normal text-ink/70 mt-1";
 const FIELD = "w-full min-w-0 min-h-[44px] font-dm text-sm border border-gold/40 rounded px-3 py-2 bg-white text-ink focus:outline-none focus:border-forest";
 const BTN = "inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 font-bebas tracking-widest text-xs rounded disabled:opacity-50";
 const KEY_RE = /^[\x21-\x7e]{8,}$/;
-const VENUE_RE = /^[A-Za-z0-9._-]{1,100}$/;
+// Not "." or "..": they would change the address the key is sent to.
+const VENUE_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$/;
+const KEY_MAX = 500;
 
 const fmtWhen = (d: Date | string | null | undefined) =>
   d ? new Date(d).toLocaleString("en-NZ", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : null;
@@ -133,6 +135,7 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
     if (!v) next.venueId = "Enter your Now Book It venue ID.";
     else if (!VENUE_RE.test(v)) next.venueId = "Use the venue ID exactly as Now Book It shows it: letters and numbers, no spaces.";
     if (showKeyInput && !k && !conn.keySaved) next.apiKey = "Paste your Now Book It API key.";
+    else if (k.length > KEY_MAX) next.apiKey = "That key is too long. Paste only the key Now Book It showed you.";
     else if (k && !KEY_RE.test(k)) next.apiKey = "Paste the whole key exactly as Now Book It showed it, with no spaces.";
     setErrors(next);
     if (next.venueId) { venueRef.current?.focus(); return; }
