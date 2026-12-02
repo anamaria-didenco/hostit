@@ -221,6 +221,16 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     expect(down.message).toMatch(/problem on their side/);
   });
 
+  it("a long refusal from Now Book It is saved and shown, not lost to a database error", async () => {
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" });
+    fake.failNext({ status: 400, pathIncludes: "/reservation-statuses", body: { code: "ValidationError", message: "Refused. ".repeat(60), requestId: "req-long-1" } });
+    const r = await owner.nbi.testConnection();
+    expect(r).toMatchObject({ ok: false, status: "error" });
+    expect(r.message).toMatch(/^Now Book It refused the check: Refused\./);
+    expect(r.message).toMatch(/\(Now Book It reference req-long-1\)\.$/);
+    expect((await dbRow()).statusMessage).toBe(r.message);
+  });
+
   it("a saved key that can't be read any more asks the owner to paste it again, without crashing", async () => {
     await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" });
     const db = (await getDb())!;

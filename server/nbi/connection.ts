@@ -165,8 +165,12 @@ export function describeFailure(e: unknown, venueId: string | null): { status: N
       return { status: "error", message: `Now Book It had a problem on their side${ref}. Try again later.` };
     case "config":
       return { status: "error", message: e.message };
-    default:
-      return { status: "error", message: `Now Book It refused the check${e.detail ? `: ${e.detail}` : ""}${ref}.` };
+    default: {
+      // Saved as the status message (500 characters at most): Now Book It's
+      // words are cut short so its reference still fits.
+      const detail = e.detail && e.detail.length > 300 ? `${e.detail.slice(0, 300).trimEnd()}…` : e.detail;
+      return { status: "error", message: `Now Book It refused the check${detail ? `: ${detail}` : ""}${ref}.` };
+    }
   }
 }
 
