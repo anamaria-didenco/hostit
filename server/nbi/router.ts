@@ -214,7 +214,9 @@ export async function sendEventNow(ownerId: number, bookingId: number): Promise<
   if (row?.mode !== "live") return { ok: false, message: NOT_LIVE, lines: [] };
   if (!(await ownsBooking(ownerId, bookingId))) return { ok: false, message: "Event not found", lines: [] };
   const r = await reconcileLocked(ownerId, bookingId, { retryRefused: true, checkAreas: true, explicitSend: true });
-  if (r.outcome === "retry") await enqueueBookings(ownerId, [bookingId], "retry");
+  // Not before the run said it can be tried again (a lost answer is given a
+  // minute to arrive before anything is sent again).
+  if (r.outcome === "retry") await enqueueBookings(ownerId, [bookingId], "retry", { at: r.retryAt });
   const lines = r.lines.map(l => ({ outcome: l.outcome, summary: l.summary }));
   if (r.writesPaused && r.outcome === "done") {
     // Nothing went out: it waits in the queue (reconcile.ts keepForLater).
@@ -620,7 +622,7 @@ export const nbiRouter = router({
       for (const id of [...new Set(input.bookingIds)]) {
         if (!(await ownsBooking(ctx.user.id, id))) continue;
         const r = await reconcileLocked(ctx.user.id, id, { explicitSend: true });
-        if (r.outcome === "retry") await enqueueBookings(ctx.user.id, [id], "retry");
+        if (r.outcome === "retry") await enqueueBookings(ctx.user.id, [id], "retry", { at: r.retryAt });
         if (r.writesPaused && r.outcome === "done") {
           await enqueueBookings(ctx.user.id, [id], "send_existing");
           results.push({ bookingId: id, outcome: "paused", message: WRITES_PAUSED_LATER, lines: [] });

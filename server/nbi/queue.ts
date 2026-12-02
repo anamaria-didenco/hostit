@@ -17,9 +17,10 @@ export const LEASE_MS = 5 * 60_000;
 export type Claimed = { id: number; ownerId: number; bookingId: number; version: number; attempts: number; reason: string | null; requestedAt: Date | null };
 
 /** Queue events for the owner, if the new connection isn't Off. A row
- *  already queued is due at once with its tries counted afresh, unless
- *  `ifAbsent` (then it is left as it is). */
-export async function enqueueBookings(ownerId: number, bookingIds: number[], reason: string, opts: { ifAbsent?: boolean } = {}): Promise<number> {
+ *  already queued is due at once (or at `at`: a run that has to wait, such
+ *  as for a lost answer) with its tries counted afresh, unless `ifAbsent`
+ *  (then it is left as it is). */
+export async function enqueueBookings(ownerId: number, bookingIds: number[], reason: string, opts: { ifAbsent?: boolean; at?: Date } = {}): Promise<number> {
   const ids = [...new Set(bookingIds.filter(n => Number.isInteger(n) && n > 0))];
   if (ids.length === 0) return 0;
   const db = await getDb();
@@ -27,7 +28,8 @@ export async function enqueueBookings(ownerId: number, bookingIds: number[], rea
   const [conn] = await db.select({ mode: nbiConnections.mode }).from(nbiConnections).where(eq(nbiConnections.ownerId, ownerId)).limit(1);
   if (!conn || conn.mode === "off") return 0;
   const now = new Date();
-  const rows = ids.map(bookingId => ({ ownerId, bookingId, reason: reason.slice(0, 40), requestedAt: now, nextAttemptAt: now }));
+  const due = opts.at && opts.at.getTime() > now.getTime() ? opts.at : now;
+  const rows = ids.map(bookingId => ({ ownerId, bookingId, reason: reason.slice(0, 40), requestedAt: now, nextAttemptAt: due }));
   if (opts.ifAbsent) {
     await db.insert(nbiQueue).values(rows).onConflictDoNothing({ target: [nbiQueue.ownerId, nbiQueue.bookingId] });
     return ids.length;

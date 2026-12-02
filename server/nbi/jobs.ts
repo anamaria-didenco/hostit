@@ -225,7 +225,7 @@ export async function nbiDailySweep(opts: { now?: Date; ownerId?: number } = {})
         out.events++;
         // Queued if it isn't already: a row the queue is trying keeps its
         // tries and time, so it isn't tried six more times a day.
-        if (r.outcome === "retry") await enqueueBookings(conn.ownerId, [id], "retry", { ifAbsent: true });
+        if (r.outcome === "retry") await enqueueBookings(conn.ownerId, [id], "retry", { ifAbsent: true, at: r.retryAt });
         if (r.outcome === "paused") break;
       } catch (err) {
         console.error(`[nbi] daily sweep: event ${id} of owner ${conn.ownerId} failed:`, err);

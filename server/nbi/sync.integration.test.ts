@@ -276,6 +276,20 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     expect(await queued()).toEqual([]);
   });
 
+  it("Send now after a lost create answer queues the event for a minute later, not at once", async () => {
+    const id = await event();
+    __setNbiTransportForTests(async (url: any, init: any) => {
+      if (init?.method === "POST" && /\/reservation$/.test(String(url))) throw new TypeError("fetch failed");
+      return fake.fetch(url, init);
+    });
+    const r = await owner.nbi.sendNow({ bookingId: id });
+    expect(r).toMatchObject({ ok: false, message: expect.stringMatching(/will try again in a few minutes/) });
+    const [row] = await (await db()).select().from(nbiQueue).where(eq(nbiQueue.ownerId, OWNER));
+    expect(row.nextAttemptAt.getTime()).toBeGreaterThan(Date.now() + 55_000);
+    // The nudge a couple of seconds later finds nothing due.
+    expect(await processNbiQueue({ ownerId: OWNER, now: new Date(Date.now() + 2000) })).toMatchObject({ done: 0, retried: 0 });
+  });
+
   it("while sending is stopped on the server, Send now and Send existing events say so, and the events go out once it's allowed", async () => {
     await connect("live", { liveSince: new Date(Date.now() - 60_000) });
     const a = await event({ confirmedAt: new Date(Date.now() - 3600_000) });

@@ -480,9 +480,15 @@ async function pauseForAuth(ctx: NbiContext, e: NbiError) {
 
 // ─── Live steps ──────────────────────────────────────────────────────────────
 
+/** How long after a lost answer Now Book It may still be saving the booking:
+ *  until then, not finding it doesn't mean it isn't coming. */
+const PENDING_GRACE_MS = 60_000;
+
 /** A create (or a move to another day) whose answer was lost: find it on
  *  its day, by Now Book It's link to the booking it moved or by our
- *  reference, or forget it. */
+ *  reference, or forget it. Not forgotten in the first minute, whoever asks
+ *  (the queue, "Send now" pressed again, a change, a cancel): a second
+ *  create sent while the first is still being saved would double it. */
 async function resolvePending(run: Run, link: NbiLink): Promise<NbiLink> {
   if (!link.pendingRefToken || !link.pendingRefDate) return link;
   const move = pendingMoveOf(link);
@@ -495,6 +501,10 @@ async function resolvePending(run: Run, link: NbiLink): Promise<NbiLink> {
   } catch (e) { rethrow(e, run); }
   if (found && move) return adoptMoved(run, link, found, withoutMove(move), areaOf(move, link), "found the booking Now Book It moved when its answer didn't arrive");
   if (!found) {
+    const since = new Date(link.updatedAt).getTime();
+    if (run.ctx.now.getTime() - since < PENDING_GRACE_MS) {
+      throw new RetryLater(new Date(since + PENDING_GRACE_MS + 1000), "Waiting to see whether Now Book It added it.");
+    }
     return updateLinkRow(run, link.id, { pendingRefToken: null, pendingRefDate: null, pendingSent: null });
   }
   const old = link.nbiReservationId;

@@ -640,14 +640,58 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect(posts()).toHaveLength(1);
   });
 
-  it("a create that never reached Now Book It is sent again after one look", async () => {
+  it("a create that never reached Now Book It is sent again after one look, a minute on", async () => {
     const id = await event();
     fake.failNext({ method: "POST", pathIncludes: "/reservation", status: 503, body: { code: "AppError", message: "down", requestId: "req-1" } });
     expect((await reconcileBooking(OWNER, id)).outcome).toBe("retry");
     expect(fake.reservations()).toHaveLength(0);
-    await reconcileBooking(OWNER, id);
+    await reconcileBooking(OWNER, id, { now: new Date(Date.now() + 61_000) });
     expect(live()).toHaveLength(1);
     expect(fake.requests.filter(r => r.method === "GET" && /\/venue\/1001$/.test(r.path))).toHaveLength(1); // the one look
+  });
+
+  it("a lost create isn't sent again within the minute Now Book It may still be saving it, whoever runs the event", async () => {
+    const id = await event({ guestCount: 4 });
+    let held: { url: string; init: RequestInit } | null = null;
+    __setNbiTransportForTests(async (url: any, init: any) => {
+      if (!held && init?.method === "POST" && /\/reservation$/.test(String(url))) {
+        held = { url: String(url), init: { ...init, signal: undefined } };
+        throw new TypeError("fetch failed"); // dropped while Now Book It is still working on it
+      }
+      return fake.fetch(url, init);
+    });
+    const first = await reconcileLocked(OWNER, id, { retryRefused: true, explicitSend: true });
+    expect(first).toMatchObject({ outcome: "retry" });
+    expect(first.retryAt!.getTime()).toBeGreaterThan(Date.now() + 55_000);
+    // Pressed again, the queue nudged after it, and a cancel-and-restore all wait.
+    const again = await reconcileLocked(OWNER, id, { retryRefused: true, explicitSend: true });
+    expect(again).toMatchObject({ outcome: "retry", message: "Waiting to see whether Now Book It added it." });
+    await reconcileBooking(OWNER, id, { now: new Date(Date.now() + 2000) });
+    expect(posts()).toEqual([]); // the lost one never reached the fake's log; nothing else was sent
+    // Now Book It finishes the first request: it is found, and there is one booking.
+    await fake.fetch(held!.url, held!.init);
+    await reconcileBooking(OWNER, id, { now: new Date(Date.now() + 61_000) });
+    expect(posts()).toHaveLength(1);
+    expect(live()).toHaveLength(1);
+    expect((await linksOf(id))[0]).toMatchObject({ state: "live", nbiReservationId: live()[0].id, pendingRefToken: null });
+  });
+
+  it("cancelling an event whose create answer was lost moments ago waits for it, then cancels it", async () => {
+    const id = await event({ guestCount: 4 });
+    let held: { url: string; init: RequestInit } | null = null;
+    __setNbiTransportForTests(async (url: any, init: any) => {
+      if (!held && init?.method === "POST" && /\/reservation$/.test(String(url))) {
+        held = { url: String(url), init: { ...init, signal: undefined } };
+        throw new TypeError("fetch failed");
+      }
+      return fake.fetch(url, init);
+    });
+    expect((await reconcileBooking(OWNER, id)).outcome).toBe("retry");
+    await setEvent(id, { status: "cancelled" });
+    expect((await reconcileBooking(OWNER, id)).outcome).toBe("retry");
+    await fake.fetch(held!.url, held!.init);
+    await reconcileBooking(OWNER, id, { now: new Date(Date.now() + 61_000) });
+    expect(live()).toEqual([]);
   });
 
   it("another server working on the same event: this one sends nothing and tries again in a minute, not as a failed try", async () => {
