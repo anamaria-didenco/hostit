@@ -31,7 +31,7 @@ import {
   catalogStatuses, catalogTags, defaultConfirmedStatusId, readCatalog, scanCatalog, scanStart, venueToday, type CatalogStatus, type NbiCatalog,
 } from "./catalog";
 import {
-  apiKeyContext, canReachNbi, clientFor, describeFailure, describeWebhooks, getConnectionRow, nbiConnectionKey, parseBufferMinutes,
+  apiKeyContext, canReachNbi, clientFor, describeFailure, describeWebhooks, getConnectionRow, nbiConnectionKey, nbiReachProblem, parseBufferMinutes,
   parseConnectionKey, readApiKey, saveConnection, saveConnectionIfUnchanged, sealApiKey, UNREADABLE_KEY_MESSAGE, usingLocalTestServer, type NbiMode, type NbiStatus,
 } from "./connection";
 
@@ -104,6 +104,9 @@ function connectionView(row: NbiConnection | null) {
     /** False on a copy of VenueFlow that may not contact Now Book It at all
      *  (not the hosted server, and no local test copy). */
     canReachNbi: canReachNbi(),
+    /** Why not: "bad_override" (NBI_PLATFORM_BASE_URL set to an address
+     *  VenueFlow won't use) or "real_hosts_refused" (not the hosted server). */
+    reachProblem: nbiReachProblem(),
     /** False when APP_SECRETS_KEY is set but not valid. */
     canStoreKeys: canStoreKeys(),
   };

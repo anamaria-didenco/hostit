@@ -228,7 +228,11 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
         {!conn.localTestServer && !conn.canReachNbi && (
           <p className="font-dm text-[12px] text-amber-950 bg-amber-50 border border-amber-300 rounded px-3 py-2 flex gap-2">
             <Info className="w-4 h-4 flex-shrink-0 mt-0.5" aria-hidden="true" />
-            <span>This copy of VenueFlow can't contact Now Book It, so a connection test here won't reach it. Only the live VenueFlow server can.</span>
+            <span>
+              {conn.reachProblem === "bad_override"
+                ? "NBI_PLATFORM_BASE_URL is set to an address VenueFlow won't use, so a connection test here won't reach Now Book It. Ask whoever runs VenueFlow to remove it."
+                : "This copy of VenueFlow can't contact Now Book It, so a connection test here won't reach it. Only the live VenueFlow server can."}
+            </span>
           </p>
         )}
         {!conn.canStoreKeys && (

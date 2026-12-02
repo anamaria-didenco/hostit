@@ -152,7 +152,7 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     vi.stubEnv("RENDER", "");
     vi.stubEnv("NBI_ALLOW_REAL_HOSTS", "");
     try {
-      expect(await owner.nbi.getConnection()).toMatchObject({ localTestServer: false, canReachNbi: false });
+      expect(await owner.nbi.getConnection()).toMatchObject({ localTestServer: false, canReachNbi: false, reachProblem: "real_hosts_refused" });
       const r = await owner.nbi.testConnection();
       expect(r).toMatchObject({ ok: false, status: "error" });
       expect(r.message).toMatch(/isn't allowed to contact Now Book It/);
@@ -160,11 +160,19 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
       expect(fake.requests).toEqual([]);
       // An override that isn't on this computer doesn't count as a local test copy.
       vi.stubEnv("NBI_PLATFORM_BASE_URL", "https://example.test");
-      expect(await owner.nbi.getConnection()).toMatchObject({ localTestServer: false, canReachNbi: false });
+      expect(await owner.nbi.getConnection()).toMatchObject({ localTestServer: false, canReachNbi: false, reachProblem: "bad_override" });
+      // On the hosted server too: the card names the setting, not "only the live server can".
+      vi.stubEnv("RENDER", "true");
+      vi.stubEnv("NODE_ENV", "production");
+      vi.stubEnv("NBI_PLATFORM_BASE_URL", "https://platform.uat.nowbookit.com");
+      expect(await owner.nbi.getConnection()).toMatchObject({ localTestServer: false, canReachNbi: false, reachProblem: "bad_override" });
+      expect(fake.requests).toEqual([]);
     } finally {
+      vi.stubEnv("RENDER", "");
+      vi.stubEnv("NODE_ENV", "test");
       vi.stubEnv("NBI_PLATFORM_BASE_URL", "http://127.0.0.1:5491");
     }
-    expect(await owner.nbi.getConnection()).toMatchObject({ localTestServer: true, canReachNbi: true });
+    expect(await owner.nbi.getConnection()).toMatchObject({ localTestServer: true, canReachNbi: true, reachProblem: null });
   });
 
   it("reports updates switched on, or a key without that permission", async () => {

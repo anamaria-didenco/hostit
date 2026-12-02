@@ -7,7 +7,7 @@ import { getDb } from "../db";
 import { nbiConnections, type NbiConnection } from "../../drizzle/schema";
 import { open, seal, UNREADABLE_KEY_MESSAGE } from "./secretBox";
 import {
-  createPlatformClient, defaultNbiLimiter, NbiError, resolveNbiOrigin, type NbiRateLimiter, type NbiTransport, type PlatformClient, type WebhooksProbe,
+  createPlatformClient, defaultNbiLimiter, NbiError, originOptionsFromEnv, resolveNbiOrigin, type NbiRateLimiter, type NbiTransport, type PlatformClient, type WebhooksProbe,
 } from "./platformClient";
 import type { NbiEnv } from "./types";
 
@@ -120,10 +120,19 @@ export function usingLocalTestServer(): boolean {
   try { return resolveNbiOrigin("uat").local; } catch { return false; }
 }
 
-/** False when this server may not contact Now Book It at all: no local test
- *  copy, and the real hosts are refused (not the hosted server). */
+/** Why this server may not contact Now Book It at all, or null when it may.
+ *  "bad_override": NBI_PLATFORM_BASE_URL is set, but not to a local test
+ *  copy, so it is refused (even on the hosted server).
+ *  "real_hosts_refused": not the hosted server, and no local test copy. */
+export type NbiReachProblem = "bad_override" | "real_hosts_refused";
+export function nbiReachProblem(): NbiReachProblem | null {
+  const opts = originOptionsFromEnv();
+  try { resolveNbiOrigin("uat", opts); return null; } catch { return opts.override.trim() ? "bad_override" : "real_hosts_refused"; }
+}
+
+/** False when this server may not contact Now Book It at all. */
 export function canReachNbi(): boolean {
-  try { resolveNbiOrigin("uat"); return true; } catch { return false; }
+  return nbiReachProblem() === null;
 }
 
 // ─── Words for the owner ─────────────────────────────────────────────────────
