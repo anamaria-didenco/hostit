@@ -385,6 +385,8 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     await reconcileBooking(OWNER, id);
     expect(live()).toHaveLength(1);
     expect(live()[0].partySize).toBe(13);
+    // Back in Now Book It: the alert has done its job.
+    expect((await alerts(NBI_ALERT_KINDS.changed)).map(a => !!a.readAt)).toEqual([true]);
   });
 
   it("a create whose answer was lost is found and adopted, never sent twice", async () => {
@@ -561,6 +563,11 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect(fake.writes().filter(w => w.path.endsWith("/cancel"))).toEqual([]);
     expect(live()).toHaveLength(1);
     expect(await alerts(NBI_ALERT_KINDS.needsMapping)).toHaveLength(1);
+    // Named back: the held change goes out and the to-do is marked read.
+    await (await db()).update(eventSpaces).set({ name: "Courtyard" }).where(eq(eventSpaces.id, space["Courtyard"]));
+    await reconcileBooking(OWNER, id);
+    expect(live()[0].partySize).toBe(13);
+    expect((await alerts(NBI_ALERT_KINDS.needsMapping)).map(a => !!a.readAt)).toEqual([true]);
   });
 
   it("an area no longer used is cancelled only when every space was worked out", async () => {
@@ -583,10 +590,11 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     await reconcileBooking(OWNER, id);
     expect(fake.requests.length).toBe(before);
     expect(await alerts(NBI_ALERT_KINDS.conflict)).toHaveLength(1);
-    // Fewer guests: tried again, and it fits.
+    // Fewer guests: tried again, and it fits; "couldn't add" is marked read.
     await setEvent(id, { guestCount: 12 });
     await reconcileBooking(OWNER, id);
     expect(live()).toHaveLength(1);
+    expect((await alerts(NBI_ALERT_KINDS.conflict)).map(a => !!a.readAt)).toEqual([true]);
   });
 
   it("an event further ahead than Now Book It takes bookings waits, and says from when", async () => {
@@ -676,6 +684,43 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     const check = fake.requests.filter(r => r.path.endsWith("/availability") && r.query.partySize === "2").at(-1)!;
     expect(check.query).toMatchObject({ sectionId: "section_courtyard" });
     expect(check.query.includeDiaryOnlyTables).toBeUndefined();
+  });
+
+  it("keep clear: the alert follows the event's times, clears when the area is closed, and comes back if it opens again", async () => {
+    await (await db()).update(nbiAreaMappings).set({ keepClear: true, setupMinutes: 30, packdownMinutes: 30 }).where(eq(nbiAreaMappings.ownerId, OWNER));
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    expect((await alerts(NBI_ALERT_KINDS.areaOpen))[0].title).toMatch(/5:30–9:30 pm/);
+    // The function moves to 7 pm: the same alert, with the new window.
+    await setEvent(id, { eventDate: at(DAY, "19:00"), eventEndDate: at(DAY, "22:00") });
+    await reconcileBooking(OWNER, id);
+    const moved = await alerts(NBI_ALERT_KINDS.areaOpen);
+    expect(moved).toHaveLength(1);
+    expect(moved[0].title).toMatch(/6:30–10:30 pm/);
+    expect(moved[0].readAt).toBeNull();
+    // Blocked out in Now Book It: marked closed, and the alert read.
+    let closed = true;
+    __setNbiTransportForTests(async (input: any, init: any) => {
+      const u = new URL(String(input));
+      if (closed && u.pathname.endsWith("/availability") && u.searchParams.get("partySize") === "2" && u.searchParams.get("sectionId") === "section_courtyard") {
+        return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return fake.fetch(input, init);
+    });
+    await reconcileBooking(OWNER, id, { checkAreas: true });
+    expect((await linksOf(id))[0].areaOpen).toBe(false);
+    expect((await alerts(NBI_ALERT_KINDS.areaOpen))[0].readAt).not.toBeNull();
+    // Opened again: the same alert is unread again.
+    closed = false;
+    await reconcileBooking(OWNER, id, { checkAreas: true });
+    expect((await linksOf(id))[0].areaOpen).toBe(true);
+    const back = await alerts(NBI_ALERT_KINDS.areaOpen);
+    expect(back).toHaveLength(1);
+    expect(back[0].readAt).toBeNull();
+    // Still open at the next check: left as the owner left it.
+    await (await db()).update(venueNotifications).set({ readAt: new Date() }).where(eq(venueNotifications.id, back[0].id));
+    await reconcileBooking(OWNER, id, { checkAreas: true });
+    expect((await alerts(NBI_ALERT_KINDS.areaOpen))[0].readAt).not.toBeNull();
   });
 
   it("keep clear: an area nobody can book online during the event is marked clear, no alert", async () => {

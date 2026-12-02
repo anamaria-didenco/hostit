@@ -42,7 +42,7 @@ import type { Reservation, UpdateReservationRequest } from "./types";
 import { clientFor, describeFailure, getConnectionRow, nbiConnectionKey, readApiKey, saveConnection, UNREADABLE_KEY_MESSAGE } from "./connection";
 import { defaultConfirmedStatusId, readCatalog, venueToday, type CatalogService } from "./catalog";
 import { checkAreaOpen, areaOpenTitle, areaOpenWhatToDo } from "./blockoutCheck";
-import { eventName, NBI_ALERT_KINDS, raiseNbiAlert, settleNbiAlert } from "./alerts";
+import { eventName, NBI_ALERT_KINDS, raiseNbiAlert, settleBookingAlerts, settleNbiAlert } from "./alerts";
 import { writeSyncLines, type SyncLine } from "./syncLog";
 
 export const SETTINGS_LINK = "/dashboard?tab=settings&sub=integrations";
@@ -1113,17 +1113,20 @@ async function checkArea(run: Run, d: DesiredReservation, link: NbiLink | null) 
     rethrow(e, run);
   }
   const title = areaOpenTitle(d, run.who);
+  const wasOpen = link?.areaOpen === true;
   if (link) await updateLinkRow(run, link.id, { areaOpen: result.open, areaCheckedAt: new Date(), areaNote: result.open ? title.slice(0, 300) : null });
   if (result.open) {
     run.lines.push({ action: "check", outcome: "info", linkId: link?.id ?? null, summary: `${say(d)} · can still be booked online ${rangeLabel(d.clearFrom, d.clearTo)}: block it out in Now Book It` });
     if (raisesAlerts(run) && link) {
+      // One alert per event, area and day: kept up to date with the event's
+      // times, and unread again if the area was closed and is open again.
       await raiseNbiAlert(run.ctx.ownerId, {
         kind: NBI_ALERT_KINDS.areaOpen,
         title,
         body: areaOpenWhatToDo(d, result.times),
         bookingId: run.plan.bookingId,
         dedupe: [run.plan.bookingId, d.sectionId, d.date],
-      });
+      }, { refresh: true, reopen: !wasOpen });
     }
   } else {
     run.lines.push({ action: "check", outcome: "info", linkId: link?.id ?? null, summary: `${say(d)} · closed to online bookings during the function` });
@@ -1137,13 +1140,35 @@ async function raiseProblems(run: Run) {
   const { plan } = run;
   if (run.ctx.preview || plan.problems.length === 0 || !run.data.booking) return;
   const day = plan.reservations[0]?.date;
-  await raiseNbiAlert(run.ctx.ownerId, {
+  const { dedupeKey } = await raiseNbiAlert(run.ctx.ownerId, {
     kind: NBI_ALERT_KINDS.needsMapping,
     title: `${run.who}${day ? ` (${dayLabel(day)})` : ""} needs a fix before Now Book It can be kept up to date`,
     body: `${plan.problems.map(p => p.message).join("\n\n")}\n\nVenueFlow hasn't cancelled or changed anything in Now Book It because of this.`,
     bookingId: run.data.booking.id,
     dedupe: [plan.bookingId, ...plan.problems.map(p => p.message)],
   });
+  // An older to-do for this event about something else is out of date.
+  await settleBookingAlerts(run.ctx.ownerId, run.data.booking.id, [NBI_ALERT_KINDS.needsMapping], dedupeKey);
+}
+
+/** After a run that sends for real (or a check while sending for real):
+ *  alerts whose problem has gone are marked read, so they leave the bell
+ *  and the Overview. */
+async function settleAfterRun(run: Run) {
+  const b = run.data.booking;
+  if (!b || !raisesAlerts(run)) return;
+  const { plan } = run;
+  const mine = [...run.links.values()].filter(l => l.connectionKey === run.ctx.connectionKey);
+  const kinds: (typeof NBI_ALERT_KINDS)[keyof typeof NBI_ALERT_KINDS][] = [];
+  // Every area the event needs is in Now Book It (or waiting for its day).
+  const inPlace = (key: string) => mine.some(l => l.linkKey === key && (l.state === "live" || (l.state === "pending" && !!l.sendFrom)));
+  if (plan.kind === "send" && plan.reservations.length > 0 && plan.reservations.every(d => inPlace(d.linkKey))) {
+    kinds.push(NBI_ALERT_KINDS.conflict, NBI_ALERT_KINDS.moveFailed);
+  }
+  if (plan.problems.length === 0) kinds.push(NBI_ALERT_KINDS.needsMapping);
+  // Nothing cancelled or changed in Now Book It's diary is left unanswered.
+  if (!mine.some(l => l.state === "nbi_cancelled") && !mine.some(l => ACTIVE.includes(l.state) && l.driftNote)) kinds.push(NBI_ALERT_KINDS.changed);
+  await settleBookingAlerts(run.ctx.ownerId, b.id, kinds);
 }
 
 /** A cancelled event the older booking widget sent: VenueFlow can't cancel
@@ -1184,6 +1209,7 @@ async function liveRun(run: Run) {
   if (plan.kind === "leave") {
     if (active().length) await raiseProblems(run);
     if (plan.reason === "legacy" && run.data.booking?.status === "cancelled") await legacyCancelled(run);
+    await settleAfterRun(run);
     return;
   }
   // "Send now": what Now Book It refused before is tried again.
@@ -1239,6 +1265,7 @@ async function liveRun(run: Run) {
     if (!link) continue;
     if (run.touched.has(d.linkKey) || run.opts.checkAreas) await checkArea(run, d, link);
   }
+  await settleAfterRun(run);
 }
 
 function latestFailed(run: Run, key: string): NbiLink | undefined {
@@ -1311,6 +1338,7 @@ async function previewRun(run: Run) {
       if (link) await checkArea(run, d, link);
     }
   }
+  await settleAfterRun(run);
 }
 
 // ─── Entry point ─────────────────────────────────────────────────────────────

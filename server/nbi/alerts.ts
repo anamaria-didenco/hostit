@@ -7,7 +7,7 @@
  * is swallowed by notifyVenue, so the alert would silently be lost.
  */
 import { createHash } from "node:crypto";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne } from "drizzle-orm";
 import { getDb } from "../db";
 import { venueNotifications } from "../../drizzle/schema";
 import { notifyVenue, bookingLink } from "../notify";
@@ -51,7 +51,13 @@ export type NbiAlert = {
   dedupe: (string | number | null | undefined)[];
 };
 
-export async function raiseNbiAlert(ownerId: number, a: NbiAlert): Promise<{ created: boolean; dedupeKey: string }> {
+/**
+ * Raise an alert once. When it was raised before: `refresh` brings its
+ * title and text up to date (the window or time may have moved), and
+ * `reopen` makes it unread again (the problem had gone and is back). Neither
+ * sends its email again.
+ */
+export async function raiseNbiAlert(ownerId: number, a: NbiAlert, opts: { refresh?: boolean; reopen?: boolean } = {}): Promise<{ created: boolean; dedupeKey: string }> {
   const dedupeKey = nbiDedupeKey(a.kind, ...a.dedupe);
   const r = await notifyVenue(ownerId, {
     kind: a.kind,
@@ -62,7 +68,36 @@ export async function raiseNbiAlert(ownerId: number, a: NbiAlert): Promise<{ cre
     link: a.link ?? (a.bookingId ? bookingLink(a.bookingId) : null),
     dedupeKey,
   });
+  if (!r.created && (opts.refresh || opts.reopen)) {
+    try {
+      const db = await getDb();
+      if (db) {
+        await db.update(venueNotifications).set({
+          ...(opts.refresh ? { title: a.title.slice(0, 255), body: a.body } : {}),
+          ...(opts.reopen ? { readAt: null } : {}),
+        }).where(and(eq(venueNotifications.ownerId, ownerId), eq(venueNotifications.dedupeKey, dedupeKey)));
+      }
+    } catch (err) {
+      console.error(`[nbi] couldn't refresh a ${a.kind} alert for owner ${ownerId} (non-fatal):`, err);
+    }
+  }
   return { created: r.created, dedupeKey };
+}
+
+/** Every unread alert of these kinds about one event has been dealt with
+ *  (optionally all but the one with `keepKey`): mark them read. */
+export async function settleBookingAlerts(ownerId: number, bookingId: number, kinds: NbiAlertKind[], keepKey?: string): Promise<void> {
+  try {
+    const db = await getDb();
+    if (!db || kinds.length === 0) return;
+    await db.update(venueNotifications).set({ readAt: new Date() }).where(and(
+      eq(venueNotifications.ownerId, ownerId), eq(venueNotifications.bookingId, bookingId),
+      inArray(venueNotifications.kind, kinds), isNull(venueNotifications.readAt),
+      keepKey ? ne(venueNotifications.dedupeKey, keepKey) : undefined,
+    ));
+  } catch (err) {
+    console.error(`[nbi] couldn't settle alerts for owner ${ownerId} (non-fatal):`, err);
+  }
 }
 
 /** The problem an alert was about has gone: mark it read so it leaves the
