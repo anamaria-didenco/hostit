@@ -36,7 +36,7 @@ import { dayLabel, rangeLabel, timeLabel } from "./plan";
 import { areaOpenWhatToDo } from "./blockoutCheck";
 import { gte, asc } from "drizzle-orm";
 import { currentKeyId, open, SecretBoxConfigError } from "./secretBox";
-import { NBI_VENUE_ID_RE, probeWebhooks } from "./platformClient";
+import { NBI_VENUE_ID_RE, probeWebhooks, WRITES_PAUSED_MESSAGE } from "./platformClient";
 import {
   catalogStatuses, catalogTags, defaultConfirmedStatusId, readCatalog, scanCatalog, scanStart, venueToday, type CatalogStatus, type NbiCatalog,
 } from "./catalog";
@@ -49,6 +49,7 @@ export const NBI_OWNER_ONLY = "Only the venue owner can set up the Now Book It c
 export const LIVE_NEEDS_CONFIRM = "Confirm that VenueFlow may add, move and cancel bookings in your Now Book It diary.";
 export const LIVE_NEEDS_AREAS = "Choose a Now Book It area for at least one space first.";
 export const NOT_LIVE = "Turn on \"Send for real\" in Settings → Integrations → Now Book It first.";
+export const WRITES_PAUSED_LATER = `${WRITES_PAUSED_MESSAGE} Nothing was sent yet: VenueFlow sends it once sending is allowed again.`;
 /** Events at a time for "Send existing events" (each takes a few requests). */
 export const BATCH_MAX = 25;
 
@@ -171,6 +172,11 @@ export async function sendEventNow(ownerId: number, bookingId: number): Promise<
   const r = await reconcileLocked(ownerId, bookingId, { retryRefused: true, checkAreas: true, explicitSend: true });
   if (r.outcome === "retry") await enqueueBookings(ownerId, [bookingId], "retry");
   const lines = r.lines.map(l => ({ outcome: l.outcome, summary: l.summary }));
+  if (r.writesPaused && r.outcome === "done") {
+    // Nothing went out: it waits in the queue (reconcile.ts keepForLater).
+    await enqueueBookings(ownerId, [bookingId], "send_now");
+    return { ok: false, message: WRITES_PAUSED_LATER, lines };
+  }
   if (r.outcome === "paused" || r.outcome === "off") return { ok: false, message: r.message ?? "Sending to Now Book It is paused.", lines };
   if (r.outcome === "retry") return { ok: false, message: `Now Book It didn't answer just now. VenueFlow will try again in a few minutes.${r.message ? ` (${r.message})` : ""}`, lines };
   const failed = lines.find(l => l.outcome === "failed");
@@ -535,6 +541,11 @@ export const nbiRouter = router({
         if (!(await ownsBooking(ctx.user.id, id))) continue;
         const r = await reconcileLocked(ctx.user.id, id, { explicitSend: true });
         if (r.outcome === "retry") await enqueueBookings(ctx.user.id, [id], "retry");
+        if (r.writesPaused && r.outcome === "done") {
+          await enqueueBookings(ctx.user.id, [id], "send_existing");
+          results.push({ bookingId: id, outcome: "paused", message: WRITES_PAUSED_LATER, lines: [] });
+          continue;
+        }
         results.push({ bookingId: id, outcome: r.outcome, message: r.message ?? null, lines: r.lines.map(l => ({ outcome: l.outcome, summary: l.summary })) });
         if (r.outcome === "paused" || r.outcome === "off") break;
       }

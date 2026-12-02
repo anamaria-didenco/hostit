@@ -1315,6 +1315,25 @@ async function previewRun(run: Run) {
 
 // ─── Entry point ─────────────────────────────────────────────────────────────
 
+/** The owner chose to send this event while writes are stopped on this
+ *  server: a waiting link per area it needs records that choice, so the
+ *  queue sends it once writes are allowed again (and it counts as chosen,
+ *  even if it was confirmed before "Send for real"). */
+async function keepForLater(run: Run) {
+  if (run.plan.kind !== "send") return;
+  const db = (await getDb())!;
+  const active = new Set([...run.links.values()].filter(l => l.connectionKey === run.ctx.connectionKey && ACTIVE.includes(l.state)).map(l => l.linkKey));
+  for (const d of run.plan.reservations) {
+    if (active.has(d.linkKey) || blockedKey(run, d.linkKey) === "nbi_cancelled") continue;
+    const [row] = await db.insert(nbiLinks).values({
+      ownerId: run.ctx.ownerId, bookingId: run.plan.bookingId, linkKey: d.linkKey, connectionKey: run.ctx.connectionKey,
+      sectionId: d.sectionId, sectionName: d.sectionName, serviceId: d.serviceId, refToken: makeRefToken(run.plan.bookingId),
+      state: "pending", sendFrom: d.sendFrom,
+    }).onConflictDoNothing().returning();
+    if (row) run.links.set(row.id, row);
+  }
+}
+
 /** "a function" inside a sentence; a client's name as it is. */
 export function midSentence(who: string): string {
   return /^A [a-z]/.test(who) ? `a${who.slice(1)}` : who;
@@ -1345,6 +1364,7 @@ export async function reconcileBooking(ownerId: number, bookingId: number, opts:
   let result: ReconcileResult = { outcome: "done", lines: run.lines, plan, preview: ctx.preview, writesPaused, who: run.who, where };
   try {
     if (ctx.preview) await previewRun(run); else await liveRun(run);
+    if (writesPaused && opts.explicitSend) await keepForLater(run);
   } catch (e) {
     if (e instanceof AuthStop) {
       await pauseForAuth(ctx, e.err);

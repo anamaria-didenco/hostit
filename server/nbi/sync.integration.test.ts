@@ -11,7 +11,7 @@ import { NBI_IMPORT_EVENT_TYPE } from "@shared/conversion";
 import { __setNbiLimiterForTests, __setNbiTransportForTests, saveConnection, sealApiKey } from "./connection";
 import { catalogStatuses, catalogTags } from "./catalog";
 import { createFakeNbi, demoStatuses, demoTags, DEMO_KEY, DEMO_VENUE_ID, type FakeNbi } from "./testing/fakeNbi";
-import { LIVE_NEEDS_AREAS, LIVE_NEEDS_CONFIRM, NBI_OWNER_ONLY, NOT_LIVE } from "./router";
+import { LIVE_NEEDS_AREAS, LIVE_NEEDS_CONFIRM, NBI_OWNER_ONLY, NOT_LIVE, WRITES_PAUSED_LATER } from "./router";
 import { pushBookingToNbi } from "../nowbookit";
 import { handleNbiWebhook } from "../nbiWebhook";
 import { processNbiQueue } from "./jobs";
@@ -240,6 +240,34 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     const r = await owner.nbi.sendNow({ bookingId: id });
     expect(r.ok).toBe(true);
     expect(live()).toHaveLength(1);
+  });
+
+  it("while sending is stopped on the server, Send now and Send existing events say so, and the events go out once it's allowed", async () => {
+    await connect("live", { liveSince: new Date(Date.now() - 60_000) });
+    const a = await event({ confirmedAt: new Date(Date.now() - 3600_000) });
+    const b = await event({ firstName: "Wiremu", eventDate: at(nzDay(17), "18:00"), eventEndDate: at(nzDay(17), "21:00"), confirmedAt: new Date(Date.now() - 3600_000) });
+    vi.stubEnv("NBI_WRITES_DISABLED", "true");
+    try {
+      const r = await owner.nbi.sendNow({ bookingId: a });
+      expect(r).toMatchObject({ ok: false, message: WRITES_PAUSED_LATER });
+      const s = await owner.nbi.sendExisting({ bookingIds: [b] });
+      expect(s.results).toEqual([{ bookingId: b, outcome: "paused", message: WRITES_PAUSED_LATER, lines: [] }]);
+      expect(fake.writes()).toEqual([]);
+      expect((await queued()).sort()).toEqual([a, b].sort());
+      // The panel says it is waiting.
+      const p = await owner.nbi.eventStatus({ bookingId: a });
+      expect(p.links).toMatchObject([{ state: "pending" }]);
+      await drain();
+      expect(fake.writes()).toEqual([]);
+      expect((await queued()).sort()).toEqual([a, b].sort());
+    } finally {
+      vi.stubEnv("NBI_WRITES_DISABLED", "false");
+    }
+    // Allowed again: the queue sends both, although they were confirmed
+    // before "Send for real" (the owner chose them).
+    await processNbiQueue({ ownerId: OWNER, now: new Date(Date.now() + 20 * 60_000) });
+    expect(live()).toHaveLength(2);
+    expect(await queued()).toEqual([]);
   });
 
   it("Send now adds the event; the panel then shows it with Now Book It's reference", async () => {

@@ -128,7 +128,7 @@ export default function NbiExistingEvents({ live }: { live: boolean }) {
           {results && (
             <div className="font-dm text-[13px] border border-gold/30 rounded bg-white px-3 py-2 space-y-2">
               <p className="m-0 font-semibold text-ink">
-                {results.kind === "check" ? "What Now Book It said (nothing was sent):" : "Sent:"}
+                {results.kind === "check" ? "What Now Book It said (nothing was sent):" : results.list.every(r => r.outcome === "done") ? "Sent:" : "What happened:"}
               </p>
               <ul className="m-0 p-0 list-none space-y-1.5">
                 {results.list.map((r, i) => (
