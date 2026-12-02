@@ -210,7 +210,8 @@ export function planFor(ctx: NbiContext, data: BookingData, bookingId: number, o
     runsheetEndTime: data.runsheetEndTime,
     statusId: ctx.statusId,
     functionTagId: ctx.functionTagId,
-    horizonDays: ctx.row.horizonDays ?? null,
+    // An old answer isn't trusted to hold events back (venues change it).
+    horizonDays: ctx.row.horizonCheckedAt && ctx.now.getTime() - new Date(ctx.row.horizonCheckedAt).getTime() < HORIZON_MAX_AGE_MS ? ctx.row.horizonDays ?? null : null,
     eventServiceIds: ctx.services.filter(s => s.isEvent).map(s => s.serviceId),
     hasLinks: mine.length > 0,
     // Only while sending for real: Preview only shows every confirmed event.
@@ -353,14 +354,24 @@ async function findSlot(run: Run, d: DesiredReservation): Promise<{ slot: Chosen
   return { slot, dayHasServices };
 }
 
+/** The stored "how far ahead" was found out in the last 20 hours. */
+export function horizonFresh(row: Pick<NbiConnection, "horizonCheckedAt">, now: Date): boolean {
+  return !!row.horizonCheckedAt && now.getTime() - new Date(row.horizonCheckedAt).getTime() < 20 * 3600_000;
+}
+
+/** A stored "how far ahead" older than this isn't used to hold events back. */
+export const HORIZON_MAX_AGE_MS = 7 * 86_400_000;
+
 /**
  * How many days ahead Now Book It takes bookings, found by asking for
- * 14-day windows (a party of 1, any table) further and further out. At most
- * once a day per connection; about 6 to 8 reads.
+ * 14-day windows (a party of 1, any table) further and further out. A
+ * window counts as past the limit only when it and the next two are all
+ * closed, so a closed fortnight (a holiday) isn't taken for the end; the
+ * answer is the latest open day seen. At most once a day per connection;
+ * about 8 to 12 reads.
  */
 export async function learnHorizon(ctx: NbiContext): Promise<number | null> {
-  const fresh = ctx.row.horizonCheckedAt && ctx.now.getTime() - new Date(ctx.row.horizonCheckedAt).getTime() < 20 * 3600_000;
-  if (fresh) return ctx.row.horizonDays ?? null;
+  if (horizonFresh(ctx.row, ctx.now)) return ctx.row.horizonDays ?? null;
   const today = venueToday(ctx.tz, ctx.now);
   const lastOpenIn = async (k: number): Promise<string | null> => {
     const start = addDaysYmd(today, 1 + 14 * k);
@@ -373,24 +384,36 @@ export async function learnHorizon(ctx: NbiContext): Promise<number | null> {
       throw e;
     }
   };
-  let lastDate = await lastOpenIn(0);
-  if (!lastDate) return ctx.row.horizonDays ?? null;
+  const MAX = 26; // about a year
+  const seen = new Map<number, string | null>();
+  let latest: string | null = null;
+  const probe = async (k: number): Promise<string | null> => {
+    if (!seen.has(k)) {
+      const d = await lastOpenIn(k);
+      seen.set(k, d);
+      if (d && (!latest || d > latest)) latest = d;
+    }
+    return seen.get(k) ?? null;
+  };
+  /** Window k, or one of the two after it, has an open day. */
+  const openFrom = async (k: number): Promise<boolean> => {
+    for (let j = k; j <= Math.min(MAX, k + 2); j++) if (await probe(j)) return true;
+    return false;
+  };
+  if (!(await openFrom(0))) return ctx.row.horizonDays ?? null;
   let lo = 0;
   let hi = 1;
-  const MAX = 26; // about a year
   for (;;) {
     if (hi > MAX) { hi = MAX + 1; break; }
-    const d = await lastOpenIn(hi);
-    if (!d) break;
+    if (!(await openFrom(hi))) break;
     lo = hi;
-    lastDate = d;
     hi *= 2;
   }
   while (hi - lo > 1 && hi <= MAX) {
     const mid = Math.floor((lo + hi) / 2);
-    const d = await lastOpenIn(mid);
-    if (d) { lo = mid; lastDate = d; } else hi = mid;
+    if (await openFrom(mid)) lo = mid; else hi = mid;
   }
+  const lastDate: string = latest!;
   const days = Math.round((Date.parse(`${lastDate}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
   const row = await saveConnection(ctx.ownerId, { horizonDays: days, horizonCheckedAt: ctx.now });
   ctx.row = row;
@@ -544,7 +567,12 @@ async function patchStatus(run: Run, link: NbiLink, d: DesiredReservation): Prom
 /** Send a create for `d` (on `existing`, a pending row, or a new one). */
 async function create(run: Run, d: DesiredReservation, existing: NbiLink | null): Promise<void> {
   const { ctx } = run;
-  const later = d.sendFrom && d.sendFrom > run.today ? d.sendFrom : null;
+  // How far ahead Now Book It takes bookings changes (and a guess can be
+  // wrong): once the stored limit is a day old, ask about the event itself
+  // before holding it back, and learn the limit again if it can't be booked.
+  const recheck = !!d.sendFrom && !horizonFresh(ctx.row, ctx.now);
+  const want = recheck ? { ...d, sendFrom: null } : d;
+  const later = want.sendFrom && want.sendFrom > run.today ? want.sendFrom : null;
   if (later) {
     if (existing?.sendFrom === later) return;
     await waitRow(run, d, existing, later);
@@ -556,11 +584,16 @@ async function create(run: Run, d: DesiredReservation, existing: NbiLink | null)
   } catch (e) {
     if (failureKind(e) !== "refused") rethrow(e, run);
     const r = refusal(e as NbiError, d);
+    if (recheck && r.code === "horizon") {
+      const from = await deferredFrom(run, want);
+      if (from && from > run.today) { if (existing?.sendFrom !== from) await waitRow(run, d, existing, from); return; }
+    }
     await refuseCreate(run, d, existing, r, e as NbiError);
     return;
   }
   if (!found.slot) {
-    const from = await deferredFrom(run, d);
+    const from = await deferredFrom(run, want);
+    if (recheck && from && from > run.today && existing?.sendFrom === from) return;
     if (from && from > run.today) { await waitRow(run, d, existing, from); return; }
     await refuseCreate(run, d, existing, { code: "no_table", text: `Now Book It has no table free for ${d.partySize} in ${d.sectionName} within an hour of ${timeLabel(d.startTime)} on ${dayLabel(d.date)}.` }, null);
     return;

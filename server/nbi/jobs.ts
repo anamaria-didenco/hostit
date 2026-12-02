@@ -104,9 +104,10 @@ export async function processNbiQueue(opts: { limit?: number; now?: Date; ownerI
 }
 
 /** Events to look at again for one connection: those with a booking in Now
- *  Book It (or waiting to be sent), from yesterday to 90 days ahead; any
- *  waiting to be sent whose day to send has come, however far ahead; and
- *  deleted events that still have one. */
+ *  Book It (or waiting to be sent), from yesterday to 90 days ahead; every
+ *  one waiting until Now Book It takes bookings that far ahead, however far
+ *  ahead (its day may have come, or the limit changed); and deleted events
+ *  that still have one. */
 async function sweepBookingIds(ownerId: number, connectionKey: string, now: Date): Promise<number[]> {
   const db = (await getDb())!;
   const rows = await db.selectDistinct({ bookingId: nbiLinks.bookingId, eventDate: bookings.eventDate, state: nbiLinks.state, sendFrom: nbiLinks.sendFrom }).from(nbiLinks)
@@ -114,9 +115,9 @@ async function sweepBookingIds(ownerId: number, connectionKey: string, now: Date
     .where(and(eq(nbiLinks.ownerId, ownerId), eq(nbiLinks.connectionKey, connectionKey), inArray(nbiLinks.state, ["pending", "live"])));
   const from = now.getTime() - 86_400_000;
   const to = now.getTime() + HORIZON_DAYS * 86_400_000;
-  // Venue-local dates; a day early in UTC only means one extra look.
-  const tomorrow = new Date(now.getTime() + 86_400_000).toISOString().slice(0, 10);
-  const due = (r: { state: string; sendFrom: string | null }) => r.state === "pending" && !!r.sendFrom && r.sendFrom <= tomorrow;
+  // Waiting ones cost nothing while the limit is fresh, and one read once
+  // it is a day old (reconcile.ts create()).
+  const due = (r: { state: string; sendFrom: string | null }) => r.state === "pending" && !!r.sendFrom;
   return [...new Set(rows.filter(r => !r.eventDate || due(r) || (new Date(r.eventDate).getTime() >= from && new Date(r.eventDate).getTime() <= to)).map(r => r.bookingId))];
 }
 

@@ -606,6 +606,43 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect(await alerts(NBI_ALERT_KINDS.conflict)).toEqual([]);
   });
 
+  it("a closed fortnight isn't taken for the end of how far ahead Now Book It takes bookings", async () => {
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const plus = (n: number) => { const x = new Date(`${today}T00:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+    const [closedFrom, closedTo] = [plus(29), plus(42)];
+    // The venue is closed for a fortnight (no times offered at all).
+    __setNbiTransportForTests(async (input: any, init: any) => {
+      const u = new URL(String(input));
+      const start = (u.searchParams.get("startDate") ?? "").slice(0, 10);
+      if (u.pathname.endsWith("/availability") && !u.searchParams.get("sectionId") && start >= closedFrom && start <= closedTo) {
+        return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return fake.fetch(input, init);
+    });
+    // A 4 pm function 60 days ahead (nothing offered near it) makes VenueFlow learn the limit.
+    const a = await event({ eventDate: at(nzDay(60), "16:00"), eventEndDate: at(nzDay(60), "19:00") });
+    await reconcileBooking(OWNER, a);
+    const [conn] = await (await db()).select().from(nbiConnections).where(eq(nbiConnections.ownerId, OWNER));
+    expect(conn.horizonDays).toBe(90);
+    // An ordinary dinner 50 days ahead goes straight in.
+    const b = await event({ firstName: "Hemi", eventDate: at(nzDay(50), "18:00"), eventEndDate: at(nzDay(50), "21:00") });
+    await reconcileBooking(OWNER, b);
+    expect((await linksOf(b))[0]).toMatchObject({ state: "live", sendFrom: null });
+  });
+
+  it("a limit learned a day ago or more never holds back an event Now Book It would take", async () => {
+    // Stored wrongly (28 days) two days ago.
+    await connect("live", { horizonDays: 28, horizonCheckedAt: new Date(Date.now() - 2 * 86_400_000) });
+    const id = await event({ eventDate: at(nzDay(50), "18:00"), eventEndDate: at(nzDay(50), "21:00") });
+    expect((await reconcileBooking(OWNER, id)).lines.map(l => l.summary).join(" ")).toMatch(/added 12 guests/);
+    expect(live()).toHaveLength(1);
+    // A limit older than a week isn't used to plan at all.
+    await connect("live", { horizonDays: 28, horizonCheckedAt: new Date(Date.now() - 8 * 86_400_000) });
+    const s = await reconcileBooking(OWNER, await event({ firstName: "Hemi", eventDate: at(nzDay(57), "18:00"), eventEndDate: at(nzDay(57), "21:00") }));
+    expect(s.plan?.reservations[0].sendFrom).toBeNull();
+    expect(live()).toHaveLength(2);
+  });
+
   it("the daily sweep sends a waiting event once Now Book It takes it, however far ahead the event is", async () => {
     const far = nzDay(120);
     const id = await event({ eventDate: at(far, "18:00"), eventEndDate: at(far, "21:00") });
