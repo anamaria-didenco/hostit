@@ -1,0 +1,344 @@
+import { useEffect, useId, useRef, useState } from "react";
+import { toast } from "sonner";
+import { AlertTriangle, CheckCircle2, ChevronDown, Info, KeyRound } from "lucide-react";
+import { trpc } from "@/lib/trpc";
+import NbiAreaMappings from "@/components/NbiAreaMappings";
+
+/**
+ * Settings → Integrations → "Now Book It — new connection" (owner only).
+ * Uses the venue's own Now Book It API key (the platform API). The older
+ * booking-widget connection is a separate card below and keeps working.
+ */
+
+const LABEL = "font-dm text-[13px] font-semibold text-ink block mb-1";
+const HELP = "font-dm text-[12px] font-normal text-ink/70 mt-1";
+const FIELD = "w-full min-w-0 min-h-[44px] font-dm text-sm border border-gold/40 rounded px-3 py-2 bg-white text-ink focus:outline-none focus:border-forest";
+const BTN = "inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 font-bebas tracking-widest text-xs rounded disabled:opacity-50";
+const KEY_RE = /^[\x21-\x7e]{8,}$/;
+const VENUE_RE = /^[A-Za-z0-9._-]{1,100}$/;
+
+const fmtWhen = (d: Date | string | null | undefined) =>
+  d ? new Date(d).toLocaleString("en-NZ", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : null;
+
+type Mode = "off" | "preview" | "live";
+
+export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?: string | null }) {
+  const utils = trpc.useUtils();
+  const uid = useId();
+  const { data: conn, isLoading, isError } = trpc.nbi.getConnection.useQuery();
+
+  const [venueId, setVenueId] = useState("");
+  const [uat, setUat] = useState(false);
+  const [apiKey, setApiKey] = useState("");
+  const [replacing, setReplacing] = useState(false);
+  const [errors, setErrors] = useState<{ venueId?: string; apiKey?: string }>({});
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const resultRef = useRef<HTMLDivElement>(null);
+  const keyRef = useRef<HTMLInputElement>(null);
+  const venueRef = useRef<HTMLInputElement>(null);
+
+  // Take the saved values once they arrive (and after each save).
+  useEffect(() => {
+    if (!conn) return;
+    setVenueId(conn.venueId ?? "");
+    setUat(conn.env === "uat");
+  }, [conn?.venueId, conn?.env]);
+  useEffect(() => { if (result) resultRef.current?.focus(); }, [result]);
+  // "Replace" swaps its button for the key field: put the cursor there.
+  useEffect(() => { if (replacing) keyRef.current?.focus(); }, [replacing]);
+
+  const refreshAll = () => {
+    utils.nbi.getConnection.invalidate();
+    utils.nbi.listAreas.invalidate();
+  };
+
+  const test = trpc.nbi.testConnection.useMutation({
+    onSuccess: (r) => { setResult({ ok: r.ok, text: r.message }); refreshAll(); },
+    onError: (e) => setResult({ ok: false, text: e.message || "Couldn't test the connection. Try again." }),
+  });
+  const saveKey = trpc.nbi.saveKey.useMutation({
+    onSuccess: (v) => {
+      setApiKey("");
+      setReplacing(false);
+      refreshAll();
+      // Check the new details straight away.
+      if (v.keySaved) { setResult(null); test.mutate(); }
+    },
+    onError: (e) => toast.error(e.message || "Couldn't save. Try again."),
+  });
+  const removeKey = trpc.nbi.removeKey.useMutation({
+    onSuccess: () => { setResult(null); setReplacing(false); refreshAll(); toast.success("Key removed. The new connection is off."); },
+    onError: (e) => toast.error(e.message || "Couldn't remove the key. Try again."),
+  });
+  // Choices show at once (held here until the server answers); a refusal
+  // puts the saved value back.
+  const [draft, setDraft] = useState<{ mode?: Mode; confirmedStatusId?: string | null; functionTagId?: string | null }>({});
+  const clearDraft = (k: keyof typeof draft) => setDraft(d => { const n = { ...d }; delete n[k]; return n; });
+  const setOptions = trpc.nbi.setOptions.useMutation({
+    onSuccess: (v) => { utils.nbi.getConnection.setData(undefined, v); toast.success("Saved"); },
+    onError: (e) => { utils.nbi.getConnection.invalidate(); toast.error(e.message || "Couldn't save. Try again."); },
+  });
+  const setMode = trpc.nbi.setMode.useMutation({
+    onSuccess: (v) => {
+      utils.nbi.getConnection.setData(undefined, v);
+      toast.success(v.mode === "preview" ? "Preview only is on. Nothing is sent to Now Book It." : "The new connection is off.");
+    },
+    onError: (e) => { utils.nbi.getConnection.invalidate(); toast.error(e.message || "Couldn't change that. Try again."); },
+  });
+  const chooseOption = (k: "confirmedStatusId" | "functionTagId", value: string | null) => {
+    setDraft(d => ({ ...d, [k]: value }));
+    setOptions.mutate({ [k]: value }, { onSettled: () => clearDraft(k) });
+  };
+  const chooseMode = (value: Mode) => {
+    if (setMode.isPending) return;
+    setDraft(d => ({ ...d, mode: value }));
+    setMode.mutate({ mode: value }, { onSettled: () => clearDraft("mode") });
+  };
+
+  if (isLoading) {
+    return <div className="dante-card p-4 font-dm text-sm text-ink/60">Loading the Now Book It connection…</div>;
+  }
+  if (isError || !conn) {
+    return <div className="dante-card p-4 font-dm text-sm text-red-700">Couldn't load the Now Book It connection. Reload the page to try again.</div>;
+  }
+
+  const showKeyInput = !conn.keySaved || replacing;
+  const venueChanged = venueId.trim() !== (conn.venueId ?? "") || uat !== (conn.env === "uat");
+  const canSave = showKeyInput ? true : venueChanged;
+  const busy = saveKey.isPending || test.isPending;
+
+  const onSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    const next: typeof errors = {};
+    const v = venueId.trim();
+    const k = apiKey.trim();
+    if (!v) next.venueId = "Enter your Now Book It venue ID.";
+    else if (!VENUE_RE.test(v)) next.venueId = "Use the venue ID exactly as Now Book It shows it: letters and numbers, no spaces.";
+    if (showKeyInput && !k && !conn.keySaved) next.apiKey = "Paste your Now Book It API key.";
+    else if (k && !KEY_RE.test(k)) next.apiKey = "Paste the whole key exactly as Now Book It showed it, with no spaces.";
+    setErrors(next);
+    if (next.venueId) { venueRef.current?.focus(); return; }
+    if (next.apiKey) { keyRef.current?.focus(); return; }
+    saveKey.mutate({ venueId: v, apiKey: k || undefined, env: uat ? "uat" : "production" });
+  };
+
+  const statusTone = conn.status === "ok" ? "ok" : ["not_set", "untested"].includes(conn.status) ? "neutral" : "bad";
+  const mode = (draft.mode ?? conn.mode) as Mode;
+  const confirmedStatusId = draft.confirmedStatusId !== undefined ? draft.confirmedStatusId : conn.confirmedStatusId;
+  const functionTagId = draft.functionTagId !== undefined ? draft.functionTagId : conn.functionTagId;
+  const visibleStatuses = conn.statuses.filter(s => !s.hide || s.id === confirmedStatusId);
+  const suggested = conn.statuses.find(s => s.id === conn.suggestedConfirmedStatusId);
+  const modeBadge = !conn.keySaved ? "Not set up" : mode === "preview" ? "Preview only" : mode === "live" ? "Sending" : "Off";
+
+  return (
+    <section aria-labelledby={`${uid}-title`} className="dante-card overflow-hidden">
+      <div className="p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded bg-[#e8f0fb] flex items-center justify-center flex-shrink-0" aria-hidden="true">
+            <span className="font-bebas text-[#2f5488] text-sm tracking-wider">NBI</span>
+          </div>
+          <div className="min-w-0">
+            <h2 id={`${uid}-title`} className="font-cormorant font-semibold text-base text-ink">Now Book It — new connection</h2>
+            <p className="font-dm text-xs text-ink/70">Puts your confirmed events into the right area of your Now Book It diary, using your own Now Book It key.</p>
+          </div>
+        </div>
+        <span className={`font-dm text-[12px] font-semibold px-2.5 py-1 rounded-full ${mode === "preview" ? "bg-blue-100 text-blue-900" : conn.keySaved ? "bg-stone-200 text-ink" : "bg-stone-100 text-ink/80"}`}>
+          {modeBadge}
+        </span>
+      </div>
+
+      <div className="border-t border-gold/20 bg-cream/40 p-4 sm:p-5 space-y-5">
+        {conn.localTestServer && (
+          <p className="font-dm text-[12px] text-blue-900 bg-blue-50 border border-blue-200 rounded px-3 py-2 flex gap-2">
+            <Info className="w-4 h-4 flex-shrink-0 mt-0.5" aria-hidden="true" />
+            <span>This VenueFlow server talks to a local test copy of Now Book It, not the real one.</span>
+          </p>
+        )}
+        {!conn.canStoreKeys && (
+          <p role="alert" className="font-dm text-[13px] text-red-800 bg-red-50 border border-red-300 rounded px-3 py-2">
+            VenueFlow's server isn't set up to store keys safely yet, so a key can't be saved. Ask whoever runs VenueFlow to check APP_SECRETS_KEY.
+          </p>
+        )}
+
+        {/* ── 1. Connection ── */}
+        <form onSubmit={onSave} noValidate className="space-y-4" aria-labelledby={`${uid}-conn`}>
+          <h3 id={`${uid}-conn`} className="font-cormorant text-lg font-semibold text-ink">Connection</h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="min-w-0">
+              <label htmlFor={`${uid}-venue`} className={LABEL}>Now Book It venue ID</label>
+              <input id={`${uid}-venue`} ref={venueRef} value={venueId} onChange={e => setVenueId(e.target.value)}
+                inputMode="numeric" autoComplete="off" spellCheck={false} placeholder="e.g. 1001"
+                aria-invalid={!!errors.venueId} aria-describedby={`${uid}-venue-help${errors.venueId ? ` ${uid}-venue-err` : ""}`}
+                className={`${FIELD} font-mono`} />
+              {errors.venueId && <p id={`${uid}-venue-err`} className="font-dm text-[12px] text-red-700 mt-1">{errors.venueId}</p>}
+              <p id={`${uid}-venue-help`} className={HELP}>
+                The number Now Book It uses for your venue.
+                {widgetVenueId && !conn.venueId ? <> Your older booking-widget connection uses <span className="font-mono">{widgetVenueId}</span>; check it's the same in Now Book It.</> : null}
+              </p>
+            </div>
+            <div className="min-w-0">
+              {showKeyInput ? (
+                <>
+                  <label htmlFor={`${uid}-key`} className={LABEL}>{conn.keySaved ? "New API key" : "API key"}</label>
+                  <input id={`${uid}-key`} ref={keyRef} type="password" value={apiKey} onChange={e => setApiKey(e.target.value)}
+                    autoComplete="off" spellCheck={false} disabled={!conn.canStoreKeys}
+                    aria-invalid={!!errors.apiKey} aria-describedby={`${uid}-key-help${errors.apiKey ? ` ${uid}-key-err` : ""}`}
+                    className={`${FIELD} font-mono`} />
+                  {errors.apiKey && <p id={`${uid}-key-err`} className="font-dm text-[12px] text-red-700 mt-1">{errors.apiKey}</p>}
+                  <p id={`${uid}-key-help`} className={HELP}>Saved encrypted. VenueFlow never shows it again, only its last 4 characters.</p>
+                  {replacing && (
+                    <button type="button" onClick={() => { setReplacing(false); setApiKey(""); setErrors({}); }}
+                      className="mt-1 min-h-[44px] font-dm text-[13px] text-forest underline underline-offset-2">Keep the saved key</button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <p className={LABEL}>API key</p>
+                  <p className="font-dm text-sm text-ink flex items-center gap-2 min-h-[44px]">
+                    <KeyRound className="w-4 h-4 text-ink/60 flex-shrink-0" aria-hidden="true" />
+                    <span>Key saved · ends in <span className="font-mono">{conn.apiKeyLast4}</span></span>
+                  </p>
+                  {conn.apiKeySetAt && <p className={HELP}>Saved {fmtWhen(conn.apiKeySetAt)}</p>}
+                  <div className="flex flex-wrap gap-2 mt-1">
+                    <button type="button" onClick={() => setReplacing(true)}
+                      className={`${BTN} border border-gold/50 text-ink hover:bg-gold/10`}>Replace</button>
+                    <button type="button" disabled={removeKey.isPending}
+                      onClick={() => { if (confirm("Remove the saved Now Book It key? The new connection turns off until you paste a key again. If you no longer need the key, delete it in Now Book It too.")) removeKey.mutate(); }}
+                      className={`${BTN} border border-red-300 text-red-800 hover:bg-red-50`}>Remove</button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          <label htmlFor={`${uid}-uat`} className="flex items-start gap-3 cursor-pointer min-h-[44px] py-1">
+            <input id={`${uid}-uat`} type="checkbox" checked={uat} onChange={e => setUat(e.target.checked)}
+              aria-describedby={`${uid}-uat-help`} className="w-5 h-5 mt-0.5 accent-[#2f5488] flex-shrink-0" />
+            <span>
+              <span className="font-dm text-sm text-ink">Use Now Book It's test system</span>
+              <span id={`${uid}-uat-help`} className={`${HELP} block`}>For trying things out without touching your real diary. Test-system keys come from Now Book It separately.</span>
+            </span>
+          </label>
+
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" disabled={busy || !canSave || !conn.canStoreKeys}
+              className={`${BTN} bg-forest text-cream hover:bg-forest/90`}>
+              {saveKey.isPending ? "Saving…" : "Save"}
+            </button>
+            <button type="button" onClick={() => { setResult(null); test.mutate(); }} disabled={busy || !conn.keySaved}
+              className={`${BTN} border border-[#2f5488] text-[#2f5488] hover:bg-[#2f5488]/10`}>
+              {test.isPending ? "Testing…" : "Test connection"}
+            </button>
+          </div>
+
+          {/* Latest result, in plain words. */}
+          <div ref={resultRef} tabIndex={-1} role="status" aria-live="polite" className="focus:outline-none">
+            {test.isPending ? (
+              <p className="font-dm text-[13px] text-ink/70">Checking with Now Book It…</p>
+            ) : (result || conn.statusMessage) ? (
+              <div className={`font-dm text-[13px] px-3 py-2 border rounded flex gap-2 ${statusTone === "ok" ? "bg-green-50 border-green-200 text-green-900" : statusTone === "bad" ? "bg-amber-50 border-amber-300 text-amber-950" : "bg-white border-gold/30 text-ink/80"}`}>
+                {statusTone === "ok" ? <CheckCircle2 className="w-4 h-4 flex-shrink-0 mt-0.5" aria-hidden="true" />
+                  : statusTone === "bad" ? <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" aria-hidden="true" />
+                  : <Info className="w-4 h-4 flex-shrink-0 mt-0.5" aria-hidden="true" />}
+                <span>
+                  {result?.text ?? conn.statusMessage}
+                  {conn.lastTestedAt && <span className="block text-[12px] opacity-80">Checked {fmtWhen(conn.lastTestedAt)}</span>}
+                </span>
+              </div>
+            ) : null}
+          </div>
+          {conn.webhooksMessage && conn.status === "ok" && (
+            <p className="font-dm text-[12px] text-ink/75 max-w-prose">
+              <strong className="text-ink/90">Changes made in Now Book It:</strong> {conn.webhooksMessage}
+            </p>
+          )}
+
+          <details className="group border border-gold/30 rounded bg-white/60">
+            <summary className="list-none [&::-webkit-details-marker]:hidden cursor-pointer min-h-[44px] px-3 py-2 flex items-center justify-between gap-2 font-dm text-sm font-semibold text-ink">
+              How to create your Now Book It API key
+              <ChevronDown className="w-4 h-4 transition-transform group-open:rotate-180 flex-shrink-0" aria-hidden="true" />
+            </summary>
+            <div className="px-3 pb-3 font-dm text-[13px] text-ink/85 space-y-2">
+              <p>You need to be an organisation admin in Now Book It.</p>
+              <ol className="list-decimal pl-5 space-y-1">
+                <li>Click your profile icon (bottom left), then <strong>Organisation settings</strong>.</li>
+                <li>Click the <strong>Settings</strong> icon (bottom left), then <strong>Integrations</strong> &rarr; <strong>API Keys</strong>.</li>
+                <li>Click <strong>Issue a key</strong>, then <strong>Your own integration</strong>.</li>
+                <li>Name it &ldquo;VenueFlowHQ&rdquo;, choose <strong>One venue</strong>, pick your venue, then <strong>Continue</strong>.</li>
+                <li>Tick <strong>Reservations</strong> only, then <strong>Create key</strong>.</li>
+                <li>Click <strong>Copy key</strong> and paste it above. Now Book It shows it only once.</li>
+              </ol>
+              <p className="text-red-900 bg-red-50 border border-red-200 rounded px-2 py-1.5">
+                <strong>Never email this key</strong> or paste it anywhere else. Anyone who has it can change your diary.
+              </p>
+            </div>
+          </details>
+        </form>
+
+        {/* ── 2. Areas ── */}
+        <NbiAreaMappings keySaved={conn.keySaved} />
+
+        {/* ── 3. How function bookings look in Now Book It ── */}
+        <section aria-labelledby={`${uid}-opts`} className="border-t border-gold/20 pt-5 space-y-3">
+          <h3 id={`${uid}-opts`} className="font-cormorant text-lg font-semibold text-ink">Function bookings in Now Book It</h3>
+          <p className="font-dm text-[12px] text-ink/70 max-w-prose">
+            Only confirmed events are sent, under the client's name and email. Now Book It never sends them any messages about it.
+          </p>
+          {conn.statuses.length === 0 && conn.tags.length === 0 ? (
+            <p className="font-dm text-[13px] text-ink/70">Test the connection to fill these lists from Now Book It.</p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="min-w-0">
+                <label htmlFor={`${uid}-status`} className={LABEL}>Status for confirmed events</label>
+                <select id={`${uid}-status`} value={confirmedStatusId ?? ""}
+                  onChange={e => chooseOption("confirmedStatusId", e.target.value || null)}
+                  aria-describedby={`${uid}-status-help`} className={FIELD}>
+                  <option value="">{suggested ? `Suggested: ${suggested.name}` : "Choose a status"}</option>
+                  {visibleStatuses.filter(s => s.code !== "X" && s.code !== "NS").map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+                <p id={`${uid}-status-help`} className={HELP}>The status each event gets in your Now Book It diary.</p>
+              </div>
+              <div className="min-w-0">
+                <label htmlFor={`${uid}-tag`} className={LABEL}>Tag for functions</label>
+                <select id={`${uid}-tag`} value={functionTagId ?? ""}
+                  onChange={e => chooseOption("functionTagId", e.target.value || null)}
+                  aria-describedby={`${uid}-tag-help`} className={FIELD}>
+                  <option value="">No tag</option>
+                  {conn.tags.map(t => <option key={t.id} value={t.id}>{t.name}{t.group ? ` (${t.group})` : ""}</option>)}
+                </select>
+                <p id={`${uid}-tag-help`} className={HELP}>Helps your team spot functions in the diary.</p>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* ── 4. Off / Preview only ── */}
+        <fieldset className="border-t border-gold/20 pt-5 space-y-2 min-w-0">
+          <legend className="font-cormorant text-lg font-semibold text-ink">What VenueFlow does with Now Book It</legend>
+          {([
+            ["off", "Off", "Nothing is sent. Your older booking-widget connection, if it's on, keeps working as before."],
+            ["preview", "Preview only", "VenueFlow works out what it would put in Now Book It, so you can check it, but sends nothing. The list of what it would send appears here in the next update."],
+            ["live", "Send for real", "Coming in the next update."],
+          ] as [Mode, string, string][]).map(([value, label, help]) => {
+            const disabled = value === "live" || (value === "preview" && conn.status !== "ok" && mode !== "preview");
+            return (
+              <label key={value} htmlFor={`${uid}-mode-${value}`}
+                className={`flex items-start gap-3 min-h-[44px] py-1.5 ${disabled ? "cursor-not-allowed opacity-70" : "cursor-pointer"}`}>
+                <input id={`${uid}-mode-${value}`} type="radio" name={`${uid}-mode`} value={value} checked={mode === value} disabled={disabled}
+                  onChange={() => chooseMode(value)} aria-describedby={`${uid}-mode-${value}-help`}
+                  className="w-5 h-5 mt-0.5 accent-[#2f5488] flex-shrink-0" />
+                <span className="min-w-0">
+                  <span className="font-dm text-sm font-semibold text-ink">{label}</span>
+                  <span id={`${uid}-mode-${value}-help`} className={`${HELP} block`}>{help}</span>
+                </span>
+              </label>
+            );
+          })}
+          {conn.status !== "ok" && mode === "off" && (
+            <p className="font-dm text-[12px] text-ink/70">Preview only can be turned on once the connection test works.</p>
+          )}
+        </fieldset>
+      </div>
+    </section>
+  );
+}

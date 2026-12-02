@@ -219,7 +219,7 @@ export const nbiRouter = router({
     const seenNow = catalog.sections.filter(s => !previous.sections.some(p => p.sectionId === s.sectionId && p.lastSeenAt === s.lastSeenAt)).length;
     const message = catalog.sections.length === 0
       ? "Now Book It didn't show any areas for the next 4 weeks. If you know an area's ID, enter it by hand."
-      : `Found ${seenNow} area${seenNow === 1 ? "" : "s"} and ${catalog.services.length} service${catalog.services.length === 1 ? "" : "s"} in Now Book It for the next 4 weeks${fresh ? ` (${fresh} new)` : ""}.`;
+      : `Found ${seenNow} area${seenNow === 1 ? "" : "s"} and ${catalog.services.length} service${catalog.services.length === 1 ? "" : "s"} in Now Book It for the next 4 weeks${fresh && previous.sections.length ? ` (${fresh} new)` : ""}.`;
     return { ok: true, message, sectionCount: catalog.sections.length, serviceCount: catalog.services.length };
   }),
 
