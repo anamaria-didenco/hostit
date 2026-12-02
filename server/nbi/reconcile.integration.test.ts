@@ -564,6 +564,71 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect(fake.requests.length).toBe(before);
   });
 
+  describe("what staff add to a booking in Now Book It is kept when VenueFlow changes it", () => {
+    /** Staff change a booking in Now Book It's diary. */
+    async function staffPatch(id: string, body: Record<string, unknown>) {
+      const r = await fake.fetch(`http://127.0.0.1:5491/api/reservations/venue/1001/reservation/${encodeURIComponent(id)}`, {
+        method: "PATCH", headers: { authorization: `Bearer ${DEMO_KEY}`, "content-type": "application/json" }, body: JSON.stringify(body),
+      });
+      expect(r.status).toBe(200);
+    }
+
+    it("notes staff added stay when the guests change; VenueFlow's part and its reference are brought up to date", async () => {
+      const id = await event();
+      await reconcileBooking(OWNER, id);
+      const [res] = live();
+      await staffPatch(res.id, { notes: `${res.notes} | Staff: nut allergy at table 4` });
+      await setEvent(id, { guestCount: 14 });
+      await reconcileBooking(OWNER, id);
+      const notes = live()[0].notes!;
+      expect(notes).toContain(" | Staff: nut allergy at table 4");
+      expect(notes).toContain("14 guests");
+      expect(notes).not.toContain("12 guests");
+      expect(notes).toMatch(REF_TOKEN_RE);
+      expect(live()[0].partySize).toBe(14);
+    });
+
+    it("staff edits inside VenueFlow's part of the notes are left alone, and the log says so", async () => {
+      const id = await event();
+      await reconcileBooking(OWNER, id);
+      const [res] = live();
+      const edited = res.notes!.replace("Corporate dinner", "Corporate dinner (all vegan)");
+      await staffPatch(res.id, { notes: edited });
+      await setEvent(id, { guestCount: 14 });
+      const r = await reconcileBooking(OWNER, id);
+      expect(live()[0]).toMatchObject({ notes: edited, partySize: 14 });
+      expect(r.lines.map(l => l.summary)).toContain(`${dayLabel(DAY)} · Courtyard · notes left as they are: they were changed in Now Book It`);
+    });
+
+    it("long staff notes: VenueFlow's part is cut to fit Now Book It's 1000 characters, never the staff text or the reference", async () => {
+      const id = await event();
+      await reconcileBooking(OWNER, id);
+      const [res] = live();
+      const staff = ` | Staff: ${"x".repeat(1000 - res.notes!.length - 10)}`;
+      await staffPatch(res.id, { notes: `${res.notes}${staff}` });
+      await setEvent(id, { guestCount: 14, eventType: "Corporate dinner and awards night for the whole regional team" });
+      await reconcileBooking(OWNER, id);
+      const notes = live()[0].notes!;
+      expect(notes.length).toBeLessThanOrEqual(1000);
+      expect(notes.endsWith(staff)).toBe(true);
+      expect(notes).toMatch(new RegExp(`… \\[${REF_TOKEN_RE.source}\\]`));
+      expect(live()[0].partySize).toBe(14);
+    });
+
+    it("tags staff added stay when the Function tag changes or is cleared", async () => {
+      const id = await event();
+      await reconcileBooking(OWNER, id);
+      const [res] = live();
+      await staffPatch(res.id, { tagIds: ["tag_function", "tag_vip", "tag_allergy_nuts"] });
+      await (await db()).update(nbiConnections).set({ functionTagId: "tag_birthday" }).where(eq(nbiConnections.ownerId, OWNER));
+      await reconcileBooking(OWNER, id);
+      expect([...live()[0].tagIds].sort()).toEqual(["tag_allergy_nuts", "tag_birthday", "tag_vip"]);
+      await (await db()).update(nbiConnections).set({ functionTagId: null }).where(eq(nbiConnections.ownerId, OWNER));
+      await reconcileBooking(OWNER, id);
+      expect([...live()[0].tagIds].sort()).toEqual(["tag_allergy_nuts", "tag_vip"]);
+    });
+  });
+
   it("\"Send now\" tries again what Now Book It refused", async () => {
     const id = await event();
     fake.failNext({ method: "POST", pathIncludes: "/reservation", status: 409, body: { detail: "No table can seat 12 at the requested time" } });

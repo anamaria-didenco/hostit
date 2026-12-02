@@ -322,10 +322,11 @@ export function makeRefToken(bookingId: number, random: () => number = Math.rand
 
 export const REF_TOKEN_RE = /VF#\d+-[a-z0-9]{4}/;
 
-/** The notes Now Book It gets: the body, cut to fit, then the reference. */
-export function notesWithRef(body: string, ref: string): string {
+/** The notes Now Book It gets: the body, cut to fit (`max` characters in
+ *  all), then the reference. */
+export function notesWithRef(body: string, ref: string, max: number = NOTES_MAX): string {
   const tail = ` [${ref}]`;
-  const room = NOTES_MAX - tail.length;
+  const room = max - tail.length;
   const b = body.length > room ? `${body.slice(0, Math.max(0, room - 1)).trimEnd()}…` : body;
   return `${b}${tail}`;
 }

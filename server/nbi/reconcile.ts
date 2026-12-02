@@ -34,7 +34,7 @@ import {
   type NbiConnection, type NbiLink,
 } from "../../drizzle/schema";
 import {
-  addDaysYmd, chooseSlot, dayLabel, hashFields, localStamp, makeRefToken, notesWithRef, planNbi, rangeLabel, safeTz, timeLabel,
+  addDaysYmd, chooseSlot, dayLabel, hashFields, localStamp, makeRefToken, notesWithRef, NOTES_MAX, planNbi, rangeLabel, safeTz, timeLabel,
   type ChosenSlot, type DesiredReservation, type NbiPlan, type PlanBooking, type PlanMapping, type PlanSpace, type SentFields,
 } from "./plan";
 import { isNbiError, nbiWritesDisabled, WRITES_PAUSED_MESSAGE, type NbiError, type PlatformClient } from "./platformClient";
@@ -1050,6 +1050,7 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
   if (c.notes) body.notes = notesWithRef(d.fields.notesBody, link.refToken);
   if (c.tags) body.tagIds = d.fields.tagIds;
   if (c.status && d.fields.statusId) body.status = d.fields.statusId;
+  if (body.notes !== undefined || body.tagIds !== undefined) await keepStaffEdits(run, link, sent, d, body);
   const next: StoredSent = { ...d.fields, statusId: c.status || !d.fields.statusId ? d.fields.statusId : sent.statusId, slotTime: slot?.time ?? sent.slotTime, actualServiceId: slot?.serviceId ?? sent.actualServiceId };
   if (Object.keys(body).length === 0) {
     // Only something Now Book It can't change (a cleared phone number).
@@ -1145,6 +1146,41 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
   if (reallocate) run.touched.add(d.linkKey);
   run.lines.push({ action: c.date || c.section ? "move" : "update", outcome: "ok", linkId: row.id, summary: `${say(d)} · ${what}${moved ? ` (Now Book It gave it a new reference: ${res.bookingRef ?? res.id})` : ""}` });
   await settleNbiAlert(run.ctx.ownerId, NBI_ALERT_KINDS.conflict, run.plan.bookingId, d.sectionId, d.hash, "change");
+}
+
+/**
+ * Now Book It replaces a booking's notes and tags outright, so what staff
+ * added there is kept: the notes VenueFlow sent last are swapped for the
+ * new ones inside the rest (VenueFlow's part made shorter if the whole
+ * would pass Now Book It's limit; the [VF#…] reference always stays), and
+ * if staff changed VenueFlow's part itself, the notes are left alone. Tags
+ * are the booking's own, less the one VenueFlow sent before, plus VenueFlow's.
+ */
+async function keepStaffEdits(run: Run, link: NbiLink, sent: StoredSent, d: DesiredReservation, body: UpdateReservationRequest) {
+  let current: Reservation;
+  try {
+    current = await run.ctx.client.getReservation(link.nbiReservationId!);
+  } catch (e) {
+    if (failureKind(e) !== "refused") rethrow(e, run);
+    return; // the PATCH that follows says what is wrong
+  }
+  if (body.notes !== undefined) {
+    const now = current.notes ?? "";
+    const prev = notesWithRef(sent.notesBody ?? "", link.refToken);
+    if (now !== prev) {
+      const room = NOTES_MAX - (now.length - prev.length);
+      if (now.includes(prev) && room >= link.refToken.length + 3) {
+        body.notes = now.replace(prev, notesWithRef(d.fields.notesBody, link.refToken, room));
+      } else {
+        delete body.notes;
+        run.lines.push({ action: "update", outcome: "info", linkId: link.id, summary: `${say(d)} · notes left as they are: they were changed in Now Book It` });
+      }
+    }
+  }
+  if (body.tagIds !== undefined && Array.isArray(current.tagIds)) {
+    const before = new Set(sent.tagIds ?? []);
+    body.tagIds = [...new Set([...current.tagIds.filter(t => !before.has(t)), ...d.fields.tagIds])].slice(0, 20);
+  }
 }
 
 async function afterRefusedUpdate(run: Run, link: NbiLink, d: DesiredReservation, e: NbiError, c: ReturnType<typeof changesFor>, attempted: StoredSent) {
