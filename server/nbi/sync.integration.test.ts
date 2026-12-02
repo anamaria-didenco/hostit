@@ -226,7 +226,7 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     expect(live()).toHaveLength(1);
     expect(live()[0].partySize).toBe(12);
     // An event confirmed after Send for real goes by itself.
-    const after = await event({ firstName: "Hine" });
+    const after = await event({ firstName: "Hine", eventDate: at(nzDay(17), "18:00"), eventEndDate: at(nzDay(17), "21:00") });
     await drain();
     expect(live()).toHaveLength(2);
     expect((await linksOf(after))[0].state).toBe("live");
