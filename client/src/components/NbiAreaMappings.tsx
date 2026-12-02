@@ -46,7 +46,7 @@ const fmtWhen = (d: Date | string | null | undefined) =>
 const fmtDay = (d: string | null | undefined) =>
   d ? new Date(d).toLocaleDateString("en-NZ", { day: "numeric", month: "short" }) : null;
 
-export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
+export default function NbiAreaMappings({ keySaved, onDirtyChange }: { keySaved: boolean; onDirtyChange?: (dirty: boolean) => void }) {
   const utils = trpc.useUtils();
   const uid = useId();
   const { data, isLoading, isError } = trpc.nbi.listAreas.useQuery();
@@ -89,6 +89,9 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
   }, [data, sectionIds]);
   const serial = (r: Row[]) => JSON.stringify(r);
   const dirty = rows.length > 0 && serial(rows) !== baseline;
+  // For the connection card above: its question before a change of venue
+  // says these changes will be cleared.
+  useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => {
     if (!data) return;
     // Unsaved edits stay through a reload for the same venue, but not
@@ -242,6 +245,7 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
     fetchedAt && new Date(lastSeenAt).getTime() < fetchedAt - 60_000 ? ` (not seen since ${fmtDay(lastSeenAt)})` : "";
   const staleCount = rows.filter(r => r.stale).length;
   const saveBlocked = save.isPending || !dirty;
+  const showCleared = cleared && !dirty;
 
   return (
     <section aria-labelledby={`${uid}-h`} className="border-t border-gold/20 pt-5 space-y-3">
@@ -294,11 +298,11 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
           </span>
         </p>
       )}
-      {cleared && !dirty && (
-        <p role="status" className="font-dm text-[13px] text-amber-950 bg-amber-50 border border-amber-300 rounded px-3 py-2">
-          Your unsaved area changes were for the venue or system connected before, so they were cleared.
-        </p>
-      )}
+      {/* On the page from the start and filled later, so screen readers
+          announce it (a status added with its words already in it may not be). */}
+      <p role="status" className={showCleared ? "font-dm text-[13px] text-amber-950 bg-amber-50 border border-amber-300 rounded px-3 py-2" : "sr-only"}>
+        {showCleared ? "Your unsaved area changes were for the venue or system connected before, so they were cleared." : null}
+      </p>
       {restored && dirty && (
         <p role="status" className="font-dm text-[13px] text-blue-950 bg-blue-50 border border-blue-200 rounded px-3 py-2">
           Your unsaved changes to the areas are back. Press &ldquo;Save areas&rdquo; to keep them.

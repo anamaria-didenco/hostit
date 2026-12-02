@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { AlertTriangle, CheckCircle2, ChevronDown, Info, KeyRound } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import NbiAreaMappings from "@/components/NbiAreaMappings";
+import { venueChangeQuestion } from "@/lib/nbiVenueChange";
 
 /**
  * Settings → Integrations → "Now Book It — new connection" (owner only).
@@ -42,6 +43,8 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
   // Where focus goes once the key field / Replace button is back on screen.
   const focusNext = useRef<"key" | "replace" | null>(null);
   const testing = useRef(false);
+  // The Areas card below has unsaved changes (a change of venue clears them).
+  const [areasDirty, setAreasDirty] = useState(false);
 
   // Take the saved values once they arrive (and after each save).
   useEffect(() => {
@@ -167,16 +170,9 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
     // Moving to another venue or system forgets what was found for this one.
     const toUat = uat ? "uat" : "production";
     if (conn.venueId && (v !== conn.venueId || toUat !== conn.env)) {
-      const system = (e: string) => (e === "uat" ? "Now Book It's test system" : "the live Now Book It");
-      const from = `venue ${conn.venueId}${conn.env === "uat" ? " on Now Book It's test system" : ""}`;
-      const question = v !== conn.venueId
-        ? `Change from venue ${conn.venueId} to venue ${v}${toUat !== conn.env ? ` on ${system(toUat)}` : ""}?`
-        : `Switch venue ${v} from ${system(conn.env)} to ${system(toUat)}?`;
-      const ok = confirm(
-        `${question}\n\n`
-        + `VenueFlow will forget the booking statuses, tag and areas it found for ${from}, and turn the new connection off. `
-        + "Your area choices are kept, but each one is marked for you to check before anything is sent.",
-      );
+      const ok = confirm(venueChangeQuestion({
+        from: { venueId: conn.venueId, env: conn.env }, to: { venueId: v, env: toUat }, unsavedAreaChanges: areasDirty,
+      }));
       if (!ok) return;
     }
     saveKey.mutate({ venueId: v, apiKey: k || undefined, env: toUat });
@@ -357,7 +353,7 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
         </form>
 
         {/* ── 2. Areas ── */}
-        <NbiAreaMappings keySaved={conn.keySaved} />
+        <NbiAreaMappings keySaved={conn.keySaved} onDirtyChange={setAreasDirty} />
 
         {/* ── 3. How function bookings look in Now Book It ── */}
         <section aria-labelledby={`${uid}-opts`} className="border-t border-gold/20 pt-5 space-y-3">
