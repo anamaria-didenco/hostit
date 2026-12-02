@@ -2934,10 +2934,14 @@ export default function Dashboard() {
       toast.success(data.message || "Sent to Now Book It.");
       utils.bookings.list.invalidate();
       utils.bookings.byMonth.invalidate();
+    },
+    onError: (err) => toast.error(err.message || "Couldn't send to Now Book It. Try again."),
+    // A refused send is stored on the event too, so the drawer's Now Book It
+    // panel is refreshed either way, as after its own "Send now".
+    onSettled: () => {
       utils.nbi.eventStatus.invalidate();
       utils.nbi.syncLog.invalidate();
     },
-    onError: (err) => toast.error(err.message || "Couldn't send to Now Book It. Try again."),
   });
   const createSpace = trpc.spaces.create.useMutation({
     onSuccess: () => { refetchSpaces(); utils.quickstart.setupStatus.invalidate(); setShowAddSpace(false); setSpaceForm({ name: "", description: "", minCapacity: "", maxCapacity: "", minSpend: "", minSpendWeekend: "", packagesFromPp: "", showPricingOnForm: false, color: "" }); toast.success("Space added!"); },
