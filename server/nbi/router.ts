@@ -224,7 +224,9 @@ export async function sendEventNow(ownerId: number, bookingId: number, opts: { s
     return { ok: false, message: WRITES_PAUSED_LATER, lines };
   }
   if (r.outcome === "paused" || r.outcome === "off") return { ok: false, message: r.message ?? "Sending to Now Book It is paused.", lines };
-  if (r.outcome === "retry" && r.busy) return { ok: false, message: `${r.message} VenueFlow will send it in a minute.`, lines };
+  // The queue's run won't carry this press (an event confirmed before "Send
+  // for real", a change Now Book It refused): the owner presses again.
+  if (r.outcome === "retry" && r.busy) return { ok: false, message: `${r.message} Try again in a minute.`, lines };
   if (r.outcome === "retry") return { ok: false, message: `Now Book It didn't answer just now. VenueFlow will try again in a few minutes.${r.message ? ` (${r.message})` : ""}`, lines };
   // Nothing was sent: a space of the event can't be worked out.
   if (r.held) return { ok: false, message: r.message ?? "A space of this event can't be worked out, so nothing was sent.", lines };

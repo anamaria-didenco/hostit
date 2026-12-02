@@ -290,6 +290,22 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     expect(await processNbiQueue({ ownerId: OWNER, now: new Date(Date.now() + 2000) })).toMatchObject({ done: 0, retried: 0 });
   });
 
+  it("Send now while another server is working on the event asks the owner to try again, without promising a send", async () => {
+    await connect("live", { liveSince: new Date(Date.now() - 60_000) });
+    const id = await event({ confirmedAt: new Date(Date.now() - 3600_000) });
+    const other = await (await db()).$client.connect();
+    try {
+      await other.query("SELECT pg_advisory_lock(hashtext('nbi-run'), $1::int)", [id]);
+      const r = await owner.nbi.sendNow({ bookingId: id });
+      expect(r).toEqual({ ok: false, message: "Another update of this event is running right now. Try again in a minute.", lines: [] });
+    } finally {
+      await other.query("SELECT pg_advisory_unlock(hashtext('nbi-run'), $1::int)", [id]);
+      other.release();
+    }
+    expect((await owner.nbi.sendNow({ bookingId: id })).ok).toBe(true);
+    expect(live()).toHaveLength(1);
+  });
+
   it("while sending is stopped on the server, Send now and Send existing events say so, and the events go out once it's allowed", async () => {
     await connect("live", { liveSince: new Date(Date.now() - 60_000) });
     const a = await event({ confirmedAt: new Date(Date.now() - 3600_000) });
