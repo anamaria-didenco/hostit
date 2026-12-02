@@ -138,3 +138,55 @@ DROP TRIGGER IF EXISTS "bookings_nbi_enqueue" ON "bookings";
 --> statement-breakpoint
 CREATE TRIGGER "bookings_nbi_enqueue" AFTER INSERT OR UPDATE OR DELETE ON "bookings"
   FOR EACH ROW EXECUTE FUNCTION vf_nbi_enqueue_booking();
+--> statement-breakpoint
+-- Also sent: the client's phone number (the contact's, or the enquiry's
+-- when the contact has none) and the run sheet's end time. A change to
+-- either queues the event the same way.
+CREATE OR REPLACE FUNCTION vf_nbi_enqueue_ids(o integer, ids integer[], why text) RETURNS void AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM "nbi_connections" c WHERE c."ownerId" = o AND c."mode" <> 'off') THEN
+    RETURN;
+  END IF;
+  INSERT INTO "nbi_queue" ("ownerId", "bookingId", "reason", "requestedAt", "nextAttemptAt")
+  SELECT DISTINCT o, b."id", why, (now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC')
+  FROM "bookings" b WHERE b."ownerId" = o AND b."id" = ANY(ids)
+  ON CONFLICT ("ownerId", "bookingId") DO UPDATE SET
+    "version" = "nbi_queue"."version" + 1,
+    "reason" = EXCLUDED."reason",
+    "requestedAt" = EXCLUDED."requestedAt",
+    "nextAttemptAt" = EXCLUDED."nextAttemptAt",
+    "attempts" = 0;
+END;
+$$ LANGUAGE plpgsql;
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION vf_nbi_enqueue_related() RETURNS trigger AS $$
+BEGIN
+  IF TG_TABLE_NAME = 'contacts' THEN
+    PERFORM vf_nbi_enqueue_ids(NEW."ownerId", ARRAY(SELECT b."id" FROM "bookings" b WHERE b."ownerId" = NEW."ownerId" AND b."contactId" = NEW."id"), 'phone');
+  ELSIF TG_TABLE_NAME = 'leads' THEN
+    PERFORM vf_nbi_enqueue_ids(NEW."ownerId", ARRAY(SELECT b."id" FROM "bookings" b WHERE b."ownerId" = NEW."ownerId" AND b."leadId" = NEW."id"), 'phone');
+  ELSIF TG_OP = 'INSERT' THEN
+    PERFORM vf_nbi_enqueue_ids(NEW."ownerId", ARRAY[NEW."bookingId"], 'runsheet');
+  ELSIF TG_OP = 'DELETE' THEN
+    PERFORM vf_nbi_enqueue_ids(OLD."ownerId", ARRAY[OLD."bookingId"], 'runsheet');
+  ELSIF NEW."eventEndTime" IS DISTINCT FROM OLD."eventEndTime" OR NEW."bookingId" IS DISTINCT FROM OLD."bookingId" THEN
+    PERFORM vf_nbi_enqueue_ids(NEW."ownerId", ARRAY[NEW."bookingId", OLD."bookingId"], 'runsheet');
+  END IF;
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS "contacts_nbi_enqueue" ON "contacts";
+--> statement-breakpoint
+CREATE TRIGGER "contacts_nbi_enqueue" AFTER UPDATE OF "phone" ON "contacts"
+  FOR EACH ROW WHEN (NEW."phone" IS DISTINCT FROM OLD."phone") EXECUTE FUNCTION vf_nbi_enqueue_related();
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS "leads_nbi_enqueue" ON "leads";
+--> statement-breakpoint
+CREATE TRIGGER "leads_nbi_enqueue" AFTER UPDATE OF "phone" ON "leads"
+  FOR EACH ROW WHEN (NEW."phone" IS DISTINCT FROM OLD."phone") EXECUTE FUNCTION vf_nbi_enqueue_related();
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS "runsheets_nbi_enqueue" ON "runsheets";
+--> statement-breakpoint
+CREATE TRIGGER "runsheets_nbi_enqueue" AFTER INSERT OR UPDATE OF "eventEndTime", "bookingId" OR DELETE ON "runsheets"
+  FOR EACH ROW EXECUTE FUNCTION vf_nbi_enqueue_related();

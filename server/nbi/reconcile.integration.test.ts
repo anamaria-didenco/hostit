@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vites
 import { and, eq } from "drizzle-orm";
 import { getDb } from "../db";
 import {
-  bookings, eventSpaces, nbiAreaMappings, nbiConnections, nbiLinks, nbiQueue, nbiSyncLog, venueNotifications, venueSettings,
+  bookings, contacts, eventSpaces, leads, nbiAreaMappings, nbiConnections, nbiLinks, nbiQueue, nbiSyncLog, runsheets, venueNotifications, venueSettings,
 } from "../../drizzle/schema";
 import { zonedWallTimeToDate } from "@shared/eventDate";
 import { NBI_IMPORT_EVENT_TYPE } from "@shared/conversion";
@@ -105,7 +105,7 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     __setNbiLimiterForTests(undefined);
     vi.unstubAllEnvs();
     const x = await db();
-    for (const t of [nbiLinks, nbiQueue, nbiSyncLog, venueNotifications, nbiAreaMappings, nbiConnections, bookings, eventSpaces, venueSettings] as const) {
+    for (const t of [nbiLinks, nbiQueue, nbiSyncLog, venueNotifications, nbiAreaMappings, nbiConnections, bookings, runsheets, contacts, leads, eventSpaces, venueSettings] as const) {
       await x.delete(t).where(eq((t as any).ownerId, OWNER));
     }
   });
@@ -1105,6 +1105,47 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     await connect("live", { mode: "off" });
     await event();
     expect(await queued()).toEqual([]);
+  });
+
+  it("a new phone number for the client, or a new end time on the run sheet, reaches Now Book It", async () => {
+    const x = await db();
+    const queued = async () => (await x.select().from(nbiQueue).where(eq(nbiQueue.ownerId, OWNER))).map(q => q.bookingId);
+    const pass = () => processNbiQueue({ ownerId: OWNER, now: new Date(Date.now() + 1000) });
+    const [lead] = await x.insert(leads).values({ ownerId: OWNER, firstName: "Mere", email: "mere@example.test", phone: "021 000 0001" }).returning();
+    const [contact] = await x.insert(contacts).values({ ownerId: OWNER, firstName: "Mere", email: "mere@example.test" }).returning();
+    const id = await event({ leadId: lead.id, contactId: contact.id, eventEndDate: null });
+    await pass();
+    expect(live()[0].diner).toMatchObject({ phone: "+64210000001" });
+    // The enquiry's number (the contact has none).
+    await x.update(leads).set({ phone: "021 000 0002" }).where(eq(leads.id, lead.id));
+    expect(await queued()).toEqual([id]);
+    await pass();
+    expect(live()[0].diner).toMatchObject({ phone: "+64210000002" });
+    // The contact's number, which comes first.
+    await x.update(contacts).set({ phone: "021 000 0003" }).where(eq(contacts.id, contact.id));
+    expect(await queued()).toEqual([id]);
+    await pass();
+    expect(live()[0].diner).toMatchObject({ phone: "+64210000003" });
+    // Something else on the contact: not queued.
+    await x.update(contacts).set({ company: "Testco" }).where(eq(contacts.id, contact.id));
+    expect(await queued()).toEqual([]);
+    // The run sheet's end time.
+    const notes = () => live()[0].notes ?? "";
+    expect(notes()).toMatch(/ · 6–10 pm · /);
+    const [rs] = await x.insert(runsheets).values({ ownerId: OWNER, bookingId: id, title: "Run sheet", eventEndTime: "22:30" }).returning();
+    expect(await queued()).toEqual([id]);
+    await pass();
+    expect(notes()).toMatch(/ · 6–10:30 pm · /);
+    await x.update(runsheets).set({ title: "Run sheet v2" }).where(eq(runsheets.id, rs.id));
+    expect(await queued()).toEqual([]);
+    await x.update(runsheets).set({ eventEndTime: "23:00" }).where(eq(runsheets.id, rs.id));
+    expect(await queued()).toEqual([id]);
+    await pass();
+    expect(notes()).toMatch(/ · 6–11 pm · /);
+    await x.delete(runsheets).where(eq(runsheets.id, rs.id));
+    expect(await queued()).toEqual([id]);
+    await pass();
+    expect(notes()).toMatch(/ · 6–10 pm · /);
   });
 
   it("alert keys stay within 160 characters, even for long Now Book It ids", async () => {
