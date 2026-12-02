@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   chooseSlot, dayLabel, hashFields, internationalPhone, localStamp, makeRefToken, notesWithRef, NOTES_MAX, openTimesInWindow,
-  pickSlot, planNbi, rangeLabel, REF_TOKEN_RE, timeLabel, usableEmail, type PlanInput, type PlanBooking, type PlanMapping,
+  pickSlot, planNbi, rangeLabel, REF_TOKEN_RE, splitGuests, timeLabel, usableEmail, type PlanInput, type PlanBooking, type PlanMapping,
 } from "./plan";
 import { zonedWallTimeToDate } from "@shared/eventDate";
 import type { AvailabilityDay } from "./types";
@@ -64,6 +64,19 @@ describe("planNbi: what goes to Now Book It", () => {
   it("splits evenly when a space has no capacity, the last area taking the remainder", () => {
     const p = planNbi(input({ booking: booking({ spaceName: "Courtyard, Function Room", guestCount: 41 }), mappings: [map(1, "section_courtyard"), map(3, "section_private")] }));
     expect(p.reservations.map(r => r.partySize)).toEqual([21, 20]);
+  });
+
+  it("the split always adds up to the event's guests", () => {
+    expect(splitGuests(4, [5, 5, 1])).toEqual([1, 2, 1]);
+    expect(splitGuests(40, [60, 20])).toEqual([30, 10]);
+    expect(splitGuests(41, [26, 24])).toEqual([21, 20]);
+    expect(splitGuests(7, [0, 10, 10])).toEqual([3, 2, 2]);
+    for (const [total, weights] of [[5, [100, 1, 1, 1]], [13, [3, 3, 3]], [100, [1, 2, 3, 4]], [3, [9, 1, 1]]] as const) {
+      const parts = splitGuests(total, [...weights]);
+      expect(parts.reduce((a, b) => a + b, 0)).toBe(total);
+      expect(Math.min(...parts)).toBeGreaterThanOrEqual(1);
+    }
+    expect(splitGuests(2, [5, 5, 1])).toEqual([1, 1, 1]);
   });
 
   it("each area holds at least 1 when there are fewer guests than areas", () => {

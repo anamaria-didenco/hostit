@@ -400,6 +400,32 @@ const clean = (s: string | null | undefined, max: number) => {
   return t ? t.slice(0, max) : null;
 };
 
+/**
+ * Guests per area, by each area's share of the spaces' capacity (evenly
+ * when one isn't known): largest remainders first, then at least 1 each,
+ * taken from the largest. Adds up to `total` (or to one each when there are
+ * fewer guests than areas), and no area gets more than Now Book It takes.
+ */
+export function splitGuests(total: number, weights: number[]): number[] {
+  const n = weights.length;
+  if (n === 0) return [];
+  if (total <= n) return weights.map(() => 1);
+  const w = weights.every(x => x > 0) ? weights : weights.map(() => 1);
+  const sum = w.reduce((a, b) => a + b, 0);
+  const raw = w.map(x => (total * x) / sum);
+  const parts = raw.map(Math.floor);
+  let left = total - parts.reduce((a, b) => a + b, 0);
+  const byRemainder = raw.map((r, i) => ({ i, f: r - Math.floor(r) })).sort((a, b) => b.f - a.f || a.i - b.i);
+  for (const { i } of byRemainder) { if (left <= 0) break; parts[i]++; left--; }
+  for (let i = 0; i < n; i++) {
+    if (parts[i] > 0) continue;
+    const big = parts.indexOf(Math.max(...parts));
+    parts[big]--;
+    parts[i] = 1;
+  }
+  return parts.map(x => Math.min(MAX_PARTY, x));
+}
+
 function leave(bookingId: number, reason: PlanReason, message: string, problems: PlanProblem[] = [], warnings: string[] = []): NbiPlan {
   return { bookingId, kind: "leave", reason, message, reservations: [], freeze: true, problems, warnings, guests: null };
 }
@@ -581,17 +607,7 @@ export function planNbi(input: PlanInput): NbiPlan {
   }).sort((a, b2) => a.sectionName.localeCompare(b2.sectionName, "en", { sensitivity: "base" }) || a.sectionId.localeCompare(b2.sectionId));
 
   const total = guests.count;
-  const useWeights = sections.every(s => s.weight > 0);
-  const sumW = useWeights ? sections.reduce((n, s) => n + s.weight, 0) : sections.length;
-  const parts: number[] = [];
-  let given = 0;
-  sections.forEach((s, i) => {
-    const w = useWeights ? s.weight : 1;
-    const share = i === sections.length - 1 ? total - given : Math.max(1, Math.round((total * w) / sumW));
-    const n = Math.max(1, Math.min(MAX_PARTY, share));
-    parts.push(n);
-    given += n;
-  });
+  const parts = splitGuests(total, sections.map(s => s.weight));
   if (sections.length > 1 && total < sections.length) warnings.push(`${total} guest${total === 1 ? "" : "s"} across ${sections.length} areas: each area holds at least 1.`);
 
   // ── How far ahead Now Book It takes bookings ──
