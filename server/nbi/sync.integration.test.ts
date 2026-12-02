@@ -330,6 +330,20 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     expect(s.log.length).toBeGreaterThan(0);
   });
 
+  it("a change Now Book It refused (a payment) shows on the event panel until it goes through", async () => {
+    const id = await event();
+    await owner.nbi.sendNow({ bookingId: id });
+    const [link] = await (await db()).select().from(nbiLinks).where(eq(nbiLinks.bookingId, id));
+    fake.markPaid(link.nbiReservationId!);
+    await (await db()).update(bookings).set({ guestCount: 12 }).where(eq(bookings.id, id));
+    await drain();
+    const s = await owner.nbi.eventStatus({ bookingId: id });
+    expect(s.links[0]).toMatchObject({ state: "live", refused: true, lastError: expect.stringMatching(/won't change a booking with a payment on it/) });
+    // Back to what Now Book It has: nothing is refused any more.
+    await (await db()).update(bookings).set({ guestCount: 10 }).where(eq(bookings.id, id));
+    expect((await owner.nbi.eventStatus({ bookingId: id })).links[0].refused).toBe(false);
+  });
+
   it("Send again re-adds a booking cancelled in Now Book It, only when the owner asks", async () => {
     const id = await event();
     await owner.nbi.sendNow({ bookingId: id });

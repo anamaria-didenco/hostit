@@ -45,10 +45,12 @@ export function NbiEventNotice({ bookingId, onOpen }: { bookingId: number; onOpe
   const open = data.plan.areas.find(a => a.keepClear && mine.some(l => l.linkKey === a.linkKey && l.state === "live" && l.areaOpen === true));
   const cancelled = live ? mine.find(l => l.state === "nbi_cancelled" && data.plan!.areas.some(a => a.linkKey === l.linkKey)) : undefined;
   const failed = live ? mine.find(l => l.state === "failed" && data.plan!.areas.some(a => a.linkKey === l.linkKey)) : undefined;
+  const refused = live ? mine.find(l => l.state === "live" && l.refused) : undefined;
   const changed = live ? mine.find(l => l.state === "live" && l.driftNote) : undefined;
   const text = open ? `${open.sectionName} can still be booked online ${open.clearWindow}.`
     : cancelled ? `The booking in ${cancelled.sectionName} was cancelled in Now Book It.`
     : failed ? `Not in Now Book It (${failed.sectionName}).`
+    : refused ? `It didn't take the latest change (${refused.sectionName}).`
     : changed ? `The booking in ${changed.sectionName} was changed in Now Book It.`
     : live && data.plan.problems.length ? "Needs a fix before Now Book It can be kept up to date."
     : null;
@@ -149,6 +151,9 @@ export default function NbiEventPanel({ bookingId }: { bookingId: number }) {
               <li key={area.linkKey} className="font-sans">
                 <div className="text-[14px] font-semibold text-foreground">{area.sectionName}</div>
                 <Signal tone={st.tone} className="!whitespace-normal !font-semibold !text-[13px]">{st.text}</Signal>
+                {l?.state === "live" && l.refused && live && (
+                  <p className="text-[13px] mt-1" style={{ color: SIG.amber }}>Not changed: {l.lastError ?? "Now Book It refused the change."}</p>
+                )}
                 {l?.driftNote && l.state === "live" && (
                   <p className="text-[13px] mt-1" style={{ color: SIG.amber }}>{l.driftNote} VenueFlow hasn't changed the event.{live ? " Press \"Send now\" to put VenueFlow's version back." : ""}</p>
                 )}
@@ -202,7 +207,7 @@ export default function NbiEventPanel({ bookingId }: { bookingId: number }) {
             <li key={l.id}>
               {l.otherConnection
                 ? `${l.sectionName}: sent to a different Now Book It venue or system before${l.bookingRef ? ` (ref ${l.bookingRef})` : ""}. VenueFlow leaves it alone.`
-                : `${l.sectionName}: in Now Book It${l.bookingRef ? ` (ref ${l.bookingRef})` : ""}, left as it is.`}
+                : `${l.sectionName}: in Now Book It${l.bookingRef ? ` (ref ${l.bookingRef})` : ""}, left as it is.${l.lastError && live ? ` ${l.lastError}` : ""}`}
             </li>
           ))}
         </ul>

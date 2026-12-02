@@ -54,6 +54,24 @@ describe("Now Book It event panel", () => {
   });
 });
 
+describe("a change Now Book It refused", () => {
+  const PAID = "Now Book It won't change a booking with a payment on it. Make this change in Now Book It yourself.";
+
+  it("shows under the area, and on the side panel's first view", () => {
+    h.data = status({ links: [link({ refused: true, lastError: PAID })] });
+    const html = render();
+    expect(html).toContain("In Now Book It: 12 guests at 6:00 pm");
+    expect(html).toContain(`Not changed: ${PAID.replace(/'/g, "&#x27;")}`);
+    expect(renderToStaticMarkup(createElement(NbiEventNotice, { bookingId: 7, onOpen: () => {} }))).toContain("It didn&#x27;t take the latest change (Courtyard).");
+  });
+
+  it("a booking left in an area the event no longer uses says why", () => {
+    const CANCEL = "Now Book It won't cancel a booking with a payment on it. Cancel it in Now Book It yourself.";
+    h.data = status({ plan: { kind: "cancel", reason: "cancelled", message: "The event is cancelled, so its Now Book It booking is cancelled.", areas: [] }, links: [link({ lastError: CANCEL })] });
+    expect(render()).toContain(`Courtyard: in Now Book It (ref 90000001), left as it is. ${CANCEL.replace(/'/g, "&#x27;")}`);
+  });
+});
+
 describe("Send now's result", () => {
   it("says Sent only when something went to Now Book It", () => {
     expect(sendResultView({ ok: true, message: "Fri 18 Dec · Courtyard · added 12 guests", lines: [{ outcome: "ok", summary: "Fri 18 Dec · Courtyard · added 12 guests" }] }, "Sent to Now Book It.").text).toBe("Sent to Now Book It.");

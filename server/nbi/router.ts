@@ -648,10 +648,14 @@ export const nbiRouter = router({
       const links = await linksFor(ownerId, input.bookingId);
       const currentKey = nbiConnectionKey(row);
       let plan = null;
+      /** The planned hash per area: a live booking whose last refusal was
+       *  for it hasn't had the event's latest change. */
+      const planned = new Map<string, string>();
       if ("client" in ready) {
         const data = await loadBookingData(ownerId, input.bookingId);
         if (!data.booking) throw new TRPCError({ code: "NOT_FOUND", message: "Event not found" });
         const p = planFor(ready, data, input.bookingId);
+        for (const d of p.reservations) planned.set(d.linkKey, d.hash);
         plan = {
           kind: p.kind, reason: p.reason, message: p.message, warnings: p.warnings, problems: p.problems.map(x => x.message),
           /** Its changes are held back until a problem is fixed. */
@@ -685,6 +689,8 @@ export const nbiRouter = router({
             sendFrom: l.sendFrom ? dayLabel(l.sendFrom) : null,
             areaOpen: l.areaOpen, areaNote: l.areaNote, areaCheckedAt: l.areaCheckedAt,
             driftNote: l.driftNote, lastError: l.lastError, waitingForAnswer: !!l.pendingRefToken,
+            /** Live, but Now Book It refused the event's latest change (why: lastError). */
+            refused: l.state === "live" && !!l.refusedHash && l.refusedHash === planned.get(l.linkKey),
           };
         }),
         log: log.map(r => ({ id: r.id, at: r.at, outcome: r.outcome, preview: r.preview, summary: r.summary })),
