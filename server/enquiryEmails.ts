@@ -299,7 +299,7 @@ export async function buildVenueEnquiryEmail(lead: Lead, vs: VenueSettings, opts
  * default and switchable in Settings. (Moved here from leads.submit.)
  */
 export async function buildEnquiryAutoReply(lead: Lead, vs: VenueSettings, mailer: { fromName: string; fromEmail: string }): Promise<Built> {
-  const { DEFAULT_AUTO_REPLY_INTRO } = await import('../shared/enquiryCopy');
+  const { buildEnquiryAutoReplyEmail } = await import('./clientEmails');
   const { venueBrand } = await import('@shared/brand');
   const tz = venueTimeZone(vs);
   const venueName = String(vs.name ?? mailer.fromName ?? 'our venue');
@@ -307,11 +307,7 @@ export async function buildEnquiryAutoReply(lead: Lead, vs: VenueSettings, maile
   // so the auto-reply wears the venue's branding like the proposal
   // and BEO — not a generic green serif.
   const brand = venueBrand(vs);
-  const accent = brand.accent;
   const onAccent = brand.onAccent;
-  const firstName = esc(lead.firstName);
-  const introRaw = vs.enquiryAutoReplyMessage?.trim();
-  const intro = introRaw ? esc(introRaw) : DEFAULT_AUTO_REPLY_INTRO;
   const fmtDate = lead.eventDate
     ? formatEventDate(lead.eventDate, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }, tz)
     : null;
@@ -329,28 +325,18 @@ export async function buildEnquiryAutoReply(lead: Lead, vs: VenueSettings, maile
   } else if (/^https?:\/\//.test(logoRaw)) {
     logoHtml = `<img src="${esc(logoRaw)}" alt="${esc(venueName)}" style="${logoStyle}"/>`;
   }
-  const details = [
-    lead.eventType && `<tr><td style="padding:3px 0;color:#6b7280;font-size:14px;width:120px">Event</td><td style="padding:3px 0;font-size:14px">${esc(lead.eventType)}</td></tr>`,
-    fmtDate && `<tr><td style="padding:3px 0;color:#6b7280;font-size:14px">Date</td><td style="padding:3px 0;font-size:14px;font-weight:600">${esc(fmtDate)}${lead.dateFlexible ? ' (flexible)' : ''}</td></tr>`,
-    lead.guestCount && `<tr><td style="padding:3px 0;color:#6b7280;font-size:14px">Guests</td><td style="padding:3px 0;font-size:14px">${esc(lead.guestCount)}</td></tr>`,
-  ].filter(Boolean).join('');
-  const contactBits = [vs.phone && esc(vs.phone), esc(mailer.fromEmail)].filter(Boolean).join(' · ');
-  const html = `<div style="font-family:${brand.sans};max-width:520px;margin:0 auto;color:#1f2430">
-  <div style="background:${accent};color:${onAccent};padding:22px 26px;border-radius:10px 10px 0 0">
-    ${logoHtml}
-    <div style="font-size:11px;letter-spacing:2px;text-transform:uppercase;opacity:0.85;font-family:${brand.sans}">${esc(venueName)}</div>
-    <div style="font-size:23px;font-weight:bold;margin-top:4px;font-family:${brand.serif}">We've got your enquiry</div>
-  </div>
-  <div style="background:#fffdf9;border:1px solid #ece3d2;border-top:none;padding:22px 26px;border-radius:0 0 10px 10px">
-    <p style="font-size:16px;margin:0 0 12px;font-family:${brand.serif}">Hi ${firstName},</p>
-    <p style="font-size:15px;line-height:1.6;margin:0 0 ${details ? '16px' : '18px'}">${intro}</p>
-    ${details ? `<table style="width:100%;border-collapse:collapse;background:#f7f2e9;border-radius:8px;padding:6px 12px"><tbody>${details}</tbody></table>` : ''}
-    <p style="font-size:14px;line-height:1.6;color:#4b5563;margin:18px 0 0">If anything's changed in the meantime, just reply to this email${contactBits ? ` or reach us on ${contactBits}` : ''}.</p>
-    <p style="font-size:15px;margin:16px 0 0;font-family:${brand.serif}">Warm regards,<br/><strong>${esc(venueName)}</strong></p>
-  </div>
-</div>`;
-  const text = `Hi ${lead.firstName},\n\n${introRaw || DEFAULT_AUTO_REPLY_INTRO}\n\n${[lead.eventType && `Event: ${lead.eventType}`, fmtDate && `Date: ${fmtDate}`, lead.guestCount && `Guests: ${lead.guestCount}`].filter(Boolean).join('\n')}\n\nWarm regards,\n${venueName}`;
-  const subject = `We've received your enquiry — ${venueName}`;
+  // The wording (and its escaping) lives in clientEmails.ts.
+  const { subject, html, text } = buildEnquiryAutoReplyEmail({
+    venueName, brand, logoHtml,
+    firstName: lead.firstName,
+    introOverride: vs.enquiryAutoReplyMessage,
+    eventType: lead.eventType,
+    dateLabel: fmtDate,
+    dateFlexible: lead.dateFlexible,
+    guestCount: lead.guestCount,
+    phone: vs.phone,
+    fromEmail: mailer.fromEmail,
+  });
   return {
     fromName: mailer.fromName,
     to: lead.email,
