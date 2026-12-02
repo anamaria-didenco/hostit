@@ -2110,7 +2110,10 @@ export default function RunsheetBuilder() {
   );
   const pushRunsheetToNbi = trpc.bookings.pushToNbi.useMutation({
     onSuccess: (data) => {
-      if (data.alreadyPushed) {
+      if ("platform" in data && data.platform) {
+        // The new connection sends for real: it sent (or checked) this event.
+        toast.success(data.message || "Sent to Now Book It.");
+      } else if (data.alreadyPushed) {
         toast.success(`Already in NowBookIt (#${data.nbiBookingId})`);
       } else {
         toast.success(`Pushed to NowBookIt${data.nbiBookingId ? ` (#${data.nbiBookingId})` : ''}!`);

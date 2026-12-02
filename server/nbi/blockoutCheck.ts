@@ -35,6 +35,6 @@ export function areaOpenWhatToDo(d: Pick<DesiredReservation, "sectionName" | "cl
       ? `Online guests can still book ${d.sectionName} during this function: Now Book It offered ${seen}${first ? `, the first at ${first}` : ""}.`
       : `When VenueFlow last checked, online guests could still book ${d.sectionName} during this function.`,
     "Now Book It doesn't let VenueFlow block out an area, so this needs doing in Now Book It.",
-    `What to do: in Now Book It, block out ${d.sectionName} on ${dayLabel(d.clearFrom.slice(0, 10))} for ${rangeLabel(d.clearFrom, d.clearTo)}, or make its tables "diary only" so online guests can't book them. Then open the event in VenueFlow and press "Check again".`,
+    `What to do: in Now Book It, block out ${d.sectionName} on ${dayLabel(d.clearFrom.slice(0, 10))} for ${rangeLabel(d.clearFrom, d.clearTo)}, or make its tables "diary only" so online guests can't book them. Then open the event in VenueFlow and press "Check with Now Book It".`,
   ].join("\n\n");
 }

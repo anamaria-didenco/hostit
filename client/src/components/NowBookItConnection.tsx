@@ -3,6 +3,8 @@ import { toast } from "sonner";
 import { AlertTriangle, CheckCircle2, ChevronDown, Info, KeyRound } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import NbiAreaMappings from "@/components/NbiAreaMappings";
+import NbiExistingEvents from "@/components/NbiExistingEvents";
+import NbiSyncLog from "@/components/NbiSyncLog";
 
 /**
  * Settings → Integrations → "Now Book It — new connection" (owner only).
@@ -107,7 +109,9 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
   const setMode = trpc.nbi.setMode.useMutation({
     onSuccess: (v) => {
       utils.nbi.getConnection.setData(undefined, v);
-      toast.success(v.mode === "preview" ? "Preview only is on. Nothing is sent to Now Book It." : "The new connection is off.");
+      utils.nbi.existingEvents.invalidate();
+      toast.success(v.mode === "preview" ? "Preview only is on. Nothing is sent to Now Book It."
+        : v.mode === "live" ? "Sending for real is on. Confirmed events now go to Now Book It." : "The new connection is off.");
     },
     onError: (e) => { utils.nbi.getConnection.invalidate(); toast.error(e.message || "Couldn't change that. Try again."); },
   });
@@ -135,8 +139,18 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
   };
   const chooseMode = (value: Mode) => {
     if (setMode.isPending) return;
+    if (value === "live") {
+      const ok = confirm(
+        "Send for real?\n\n"
+        + "VenueFlow will add, move and cancel bookings in your Now Book It diary: each confirmed event goes into its area under the client's name and email, "
+        + "it moves when the event's date, time, guests or space change, and it's cancelled when the event is cancelled or deleted.\n\n"
+        + "Now Book It never messages your clients about these bookings. Your older booking-widget connection stops sending, so nothing is added twice. "
+        + "Events confirmed before now aren't sent until you choose them under \"Send existing events\".",
+      );
+      if (!ok) return;
+    }
     setDraft(d => ({ ...d, mode: value }));
-    setMode.mutate({ mode: value }, { onSettled: () => clearDraft("mode") });
+    setMode.mutate({ mode: value, ...(value === "live" ? { confirmLive: true } : {}) }, { onSettled: () => clearDraft("mode") });
   };
 
   if (isLoading) {
@@ -196,7 +210,7 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
   const chosenStatus = conn.statuses.find(s => s.id === confirmedStatusId);
   const statusProblem = chosenMissing ? "missing" : chosenStatus && chosenStatus.code !== "C" ? "not_confirmed" : null;
   const suggested = conn.statuses.find(s => s.id === conn.suggestedConfirmedStatusId);
-  const modeBadge = !conn.keySaved ? "Not set up" : mode === "preview" ? "Preview only" : mode === "live" ? "Sending" : "Off";
+  const modeBadge = !conn.keySaved ? "Not set up" : mode === "preview" ? "Preview only" : mode === "live" ? "Sending for real" : "Off";
   // Preview stays on through a new key or a failed test, so the owner doesn't
   // have to turn it on again; say plainly that it can't do anything meanwhile.
   const previewStuck = mode === "preview" && conn.status !== "ok";
@@ -213,7 +227,7 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
             <p className="font-dm text-xs text-ink/70">Puts each confirmed event into the right area of your Now Book It diary as a booking, using your own Now Book It key.</p>
           </div>
         </div>
-        <span className={`flex-shrink-0 whitespace-nowrap font-dm text-[12px] font-semibold px-2.5 py-1 rounded-full ${mode === "preview" ? "bg-blue-100 text-blue-900" : conn.keySaved ? "bg-stone-200 text-ink" : "bg-stone-100 text-ink/80"}`}>
+        <span className={`flex-shrink-0 whitespace-nowrap font-dm text-[12px] font-semibold px-2.5 py-1 rounded-full ${mode === "preview" ? "bg-blue-100 text-blue-900" : mode === "live" ? "bg-green-100 text-green-900" : conn.keySaved ? "bg-stone-200 text-ink" : "bg-stone-100 text-ink/80"}`}>
           {modeBadge}
         </span>
       </div>
@@ -410,10 +424,10 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
           <legend className="font-cormorant text-lg font-semibold text-ink mb-1">What VenueFlow does with Now Book It</legend>
           {([
             ["off", "Off", "Nothing is sent. Your older booking-widget connection, if it's on, keeps working as before."],
-            ["preview", "Preview only", "VenueFlow works out what it would put in Now Book It, so you can check it, but sends nothing. The list of what it would send appears here in the next update. Your older booking-widget connection, if it's on, keeps working while this is on."],
-            ["live", "Send for real", "Coming in the next update."],
+            ["preview", "Preview only", "A trial run: VenueFlow works out what it would put in Now Book It and lists it under \"What VenueFlow sent\" below, but sends nothing. It only reads from Now Book It, for example to see if there's a table. Your older booking-widget connection, if it's on, keeps working while this is on."],
+            ["live", "Send for real", "VenueFlow adds each confirmed event to your Now Book It diary in its area, moves it when the event changes and cancels it when the event is cancelled. Your older booking-widget connection stops sending, so nothing is added twice."],
           ] as [Mode, string, string][]).map(([value, label, help]) => {
-            const disabled = value === "live" || (value === "preview" && conn.status !== "ok" && mode !== "preview");
+            const disabled = (value === "preview" || value === "live") && conn.status !== "ok" && mode !== value;
             return (
               <label key={value} htmlFor={`${uid}-mode-${value}`}
                 className={`flex items-start gap-3 min-h-[44px] py-1.5 ${disabled ? "cursor-not-allowed opacity-70" : "cursor-pointer"}`}>
@@ -440,10 +454,25 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
             </p>
           )}
           {conn.status !== "ok" && mode === "off" && (
-            <p className="font-dm text-[12px] text-ink/70">Preview only can be turned on once the connection test works.</p>
+            <p className="font-dm text-[12px] text-ink/70">Preview only and Send for real can be turned on once the connection test works.</p>
+          )}
+          {mode === "live" && conn.status !== "ok" && (
+            <p role="note" className="font-dm text-[12px] text-amber-950 bg-amber-50 border border-amber-300 rounded px-3 py-2 flex gap-2">
+              <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" aria-hidden="true" />
+              <span>Sending is paused because the connection to Now Book It isn't working. Changes wait and go out once the connection test works again.</span>
+            </p>
           )}
         </fieldset>
         </div>
+
+        {/* ── 5. Events already confirmed, and what was sent ── */}
+        {mode !== "off" && conn.keySaved && (
+          <section aria-labelledby={`${uid}-existing`} className="border-t border-gold/20 pt-5 space-y-3">
+            <h3 id={`${uid}-existing`} className="font-cormorant text-lg font-semibold text-ink">Events already confirmed</h3>
+            <NbiExistingEvents live={mode === "live"} />
+          </section>
+        )}
+        {mode !== "off" && conn.keySaved && <NbiSyncLog />}
       </div>
     </section>
   );
