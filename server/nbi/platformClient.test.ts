@@ -389,3 +389,31 @@ describe("pacing", () => {
     await expect(limiter.acquire("k1")).rejects.toMatchObject({ kind: "rate_limited" });
   });
 });
+
+describe("Preview only and the kill switch", () => {
+  const body = { localBookingDateAndTime: "2026-12-10T18:00:00", partySize: 2, serviceId: "service_dinner", firstName: "Mere", email: "mere@example.test" };
+
+  it("a read-only client reads but never writes", async () => {
+    const c = client({ readOnly: true });
+    expect(c.readOnly).toBe(true);
+    await c.getTags();
+    expect((await nbiError(c.createReservation(body))).message).toMatch(/Preview only/);
+    expect((await nbiError(c.updateReservation("x", { partySize: 3 }))).kind).toBe("config");
+    expect((await nbiError(c.cancelReservation("x"))).kind).toBe("config");
+    expect(fake.writes()).toEqual([]);
+  });
+
+  it("NBI_WRITES_DISABLED=true refuses every write, whatever the client was asked", async () => {
+    const before = process.env.NBI_WRITES_DISABLED;
+    process.env.NBI_WRITES_DISABLED = "true";
+    try {
+      const c = client();
+      expect(c.readOnly).toBe(true);
+      await c.getReservationStatuses();
+      expect((await nbiError(c.createReservation(body))).message).toMatch(/paused on this VenueFlow server/);
+      expect(fake.writes()).toEqual([]);
+    } finally {
+      if (before === undefined) delete process.env.NBI_WRITES_DISABLED; else process.env.NBI_WRITES_DISABLED = before;
+    }
+  });
+});
