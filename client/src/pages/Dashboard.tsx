@@ -44,11 +44,14 @@ import TasksPage from "@/pages/Tasks";
 import ReportsPage from "@/pages/Reports";
 import PaymentsBoard from "@/pages/PaymentsBoard";
 import NeedsYouToday from "@/components/NeedsYouToday";
+// Kept off the OverviewParts import line further down, which other branches edit.
+import { OverviewTasks } from "@/components/OverviewParts";
 import EnquiryListC from "@/components/EnquiryListC";
 import EnquiryFilterBar from "@/components/EnquiryFilterBar";
 import EnquiryDrawerExtras from "@/components/EnquiryDrawerExtras";
 import { type UpcomingEventRow } from "@/components/TodayPanel";
 import XeroSettingsCard from "@/components/XeroSettingsCard";
+import NowBookItConnection from "@/components/NowBookItConnection";
 import FloorPlanEditor, { type CanvasData } from "@/components/FloorPlanEditor";
 import EventSpendSection from "@/components/EventSpendSection";
 import XeroPushModal from "@/components/XeroPushModal";
@@ -58,12 +61,14 @@ import { NotificationBell } from "@/components/NotificationBell";
 import FollowUpSettings from "@/components/FollowUpSettings";
 import { LeadResponseInfo } from "@/components/LeadResponseInfo";
 import InboxSettingsCard from "@/components/InboxSettingsCard";
-import LeadConversation, { RepliedChip, useReplyStatus, type buildReply } from "@/components/LeadConversation";
+import LeadConversation, { ClientWroteChip, useReplyStatus, type buildReply } from "@/components/LeadConversation";
 import { eventFormatLabel, budgetRangeLabel } from "@shared/formFields";
 import { PARTIAL_LEAD_NOTE } from "@shared/leadConstants";
 import { DEFAULT_PROPOSAL_TEMPLATE, PROPOSAL_SCALAR_TOKENS, PROPOSAL_BLOCK_TOKENS } from "@shared/proposalTemplate";
-import { leadFollowUpState, leadDatePassed, CLOSED_LEAD_STATUSES as CLOSED_FOLLOWUP_STATUSES } from "@shared/followUp";
-import { leadNeedsReply } from "@shared/needsReply";
+import { leadFollowUpState, leadDatePassed, followUpDateArrived, CLOSED_LEAD_STATUSES as CLOSED_FOLLOWUP_STATUSES } from "@shared/followUp";
+import { awaitingVenue } from "@shared/needsReply";
+import MarkReplied, { type MarkRepliedResult } from "@/components/MarkReplied";
+import { replyOutcomeText } from "@shared/replyOutcome";
 import { composeDraftKey, composeDraftSlot, type ComposeDraftKey } from "@shared/composeDraft";
 import { allShownSelected, keepShown, selectableIds } from "@shared/bulkSelection";
 import { signatureProfiles, defaultSignatureId, effectiveFromName, signatureLabel, renderSignatureHtml } from "@shared/emailSignatures";
@@ -72,7 +77,7 @@ import { monthGridTarget, monthGridDefaultDay, inShownMonth, monthCellLabel, fri
 import { statusBandFontSize } from "@shared/statusBandFit";
 import { CalendarStatusIcon } from "@/components/CalendarStatusIcon";
 import { enquirySignal } from "@shared/enquirySignal";
-import { parseTaskRules, describeTaskRule, newTaskRuleId, replaceTaskRule, taskRuleFormValues, taskRuleKey, BOOKED_STATUSES, FUNCTION_PACK_STATUS, TASK_RULE_TRIGGERS } from "@shared/automatedTasks";
+import { parseTaskRules, describeTaskRule, defaultDoneWhenReplied, newTaskRuleId, replaceTaskRule, taskRuleFormValues, taskRuleKey, BOOKED_STATUSES, FUNCTION_PACK_STATUS, TASK_RULE_TRIGGERS } from "@shared/automatedTasks";
 import { DEFAULT_FORM_SUCCESS_MESSAGE, DEFAULT_LEAD_FORM_SUBTITLE, DEFAULT_AUTO_REPLY_INTRO } from "@shared/enquiryCopy";
 import { FollowUpDateControl } from "@/components/FollowUpDateControl";
 import LinkedTasks from "@/components/LinkedTasks";
@@ -119,8 +124,9 @@ import { holdTyping } from "@/lib/sessionExpiry";
 // Overview + Calendar redesign pieces.
 import { AlertTriangle } from "lucide-react";
 import { hhmmLabel } from "@/lib/overviewDates";
-import { CalendarLegend, CalendarDayPanel, calSignal, calChipStyle, CalDot, CalSig, calBtn, calBtnPrimary, calBtnSmall, calPill, CAL_TONE, type CalDayEvent, type CalDayClash } from "@/components/CalendarParts";
+import { CalendarLegend, CalendarDayPanel, calSignal, calChipStyle, CalDot, CalMark, CalSig, calBtn, calBtnPrimary, calBtnSmall, calPill, CAL_TONE, type CalDayEvent, type CalDayClash } from "@/components/CalendarParts";
 import { OverviewSummaryStrip, OverviewNeedsToday, OverviewNewEnquiries, OverviewToday, OverviewSetup } from "@/components/OverviewParts";
+import { needsTodayEnquiries } from "@shared/needsToday";
 
 const FORM_FONTS = [
   { key: 'inter', label: 'Modern', sub: 'Inter / Sans-serif' },
@@ -217,7 +223,7 @@ const MANUAL_ENQUIRY_SOURCES = ["Phone", "Walk-In", "Email", "Instagram", "Word 
 function NeedsReplyChip() {
   return (
     <span
-      title="Nobody has replied yet — no email sent and the status hasn't changed"
+      title="Nobody has replied yet. Replied by phone or your own email? Use Mark as replied."
       className="font-bebas text-[11px] leading-none tracking-widest px-1.5 py-1 rounded bg-sky-100 text-sky-900 whitespace-nowrap flex-shrink-0">
       NEEDS REPLY
     </span>
@@ -1251,9 +1257,8 @@ export default function Dashboard() {
   // Overview calendar: the whole month (default) or start at this week.
   const [overviewShowPast, setOverviewShowPast] = useState(true);
   const [calendarView, setCalendarView] = useState<'month'|'week'|'day'|'list'>('month');
-  // "Needs you today" used to sit at the top of the Overview; it now lives
-  // under the calendar as an opt-in panel, off by default and remembered per
-  // browser.
+  // "Needs you today" is on the Overview; the Calendar can also show it under
+  // the grid as an opt-in panel, off by default and remembered per browser.
   const [showCalendarNeeds, setShowCalendarNeeds] = useState<boolean>(() => {
     try { return localStorage.getItem('vfhq_calendar_needs') === '1'; } catch { return false; }
   });
@@ -1277,6 +1282,16 @@ export default function Dashboard() {
   // with focus has its events and add buttons in the Tab order. Enter goes into
   // the day, Escape back out to it.
   const [monthFocusDay, setMonthFocusDay] = useState<string | null>(null);
+  // Week and Day open on the day selected in the month grid (the side panel's
+  // day), not on whatever date the month was reached from.
+  const switchCalendarView = (v: 'month' | 'week' | 'day' | 'list') => {
+    if (calendarView === 'month' && v !== 'month' && v !== 'list' && monthFocusDay
+      && inShownMonth(monthFocusDay, calDate.getFullYear(), calDate.getMonth())) {
+      const [y, m, d] = monthFocusDay.split('-').map(Number);
+      setCalDate(new Date(y, m - 1, d));
+    }
+    setCalendarView(v);
+  };
   const monthGridRef = useRef<HTMLDivElement>(null);
   const monthGridPendingFocus = useRef<string | null>(null);
   const focusMonthDay = (ymd: string) => {
@@ -1333,7 +1348,21 @@ export default function Dashboard() {
   // staff (read-only) don't get the card.
   const { data: doubleBookings } = trpc.bookings.clashes.useQuery(undefined, { enabled: !!user && !isStaff, staleTime: 60_000 });
   const resolveClash = trpc.bookings.resolveClash.useMutation({
-    onSuccess: () => { toast.success("Marked resolved"); void utils.bookings.invalidate(); },
+    onSuccess: (r) => {
+      toast.success("Marked resolved");
+      // The clash's alerts go with it: drop them from "Needs you today" now
+      // (the server stops listing them once the flag is cleared), or the row
+      // comes back from the alerts as soon as the pair leaves the clash list.
+      const cleared = new Set(r.cleared);
+      utils.dashboard.needsAttention.setData(undefined, (old) => {
+        if (!old) return old;
+        const items = old.alerts.items.filter(a => !(a.kind === 'double_booking' && a.bookingId != null && cleared.has(a.bookingId)));
+        const gone = old.alerts.items.length - items.length;
+        return gone ? { ...old, alerts: { total: Math.max(0, old.alerts.total - gone), items }, total: Math.max(0, old.total - gone) } : old;
+      });
+      void utils.dashboard.needsAttention.invalidate();
+      void utils.bookings.invalidate();
+    },
     onError: (e) => toast.error(e.message || "Couldn't mark it resolved"),
   });
   const alignStartTime = trpc.runsheets.alignStartTime.useMutation({
@@ -1374,10 +1403,11 @@ export default function Dashboard() {
         case 'ArrowLeft': e.preventDefault(); navCalendar(-1); break;
         case 'ArrowRight': e.preventDefault(); navCalendar(1); break;
         case 't': case 'T': e.preventDefault(); navCalendarToday(); break;
-        case 'm': case 'M': e.preventDefault(); setCalendarView('month'); break;
-        case 'w': case 'W': e.preventDefault(); setCalendarView('week'); break;
-        case 'd': case 'D': e.preventDefault(); setCalendarView('day'); break;
-        case 'l': case 'L': e.preventDefault(); setCalendarView('list'); break;
+        // The same switch as the view buttons: Week and Day open on the day picked in the month.
+        case 'm': case 'M': e.preventDefault(); switchCalendarView('month'); break;
+        case 'w': case 'W': e.preventDefault(); switchCalendarView('week'); break;
+        case 'd': case 'D': e.preventDefault(); switchCalendarView('day'); break;
+        case 'l': case 'L': e.preventDefault(); switchCalendarView('list'); break;
       }
     };
     window.addEventListener('keydown', onKey);
@@ -1742,6 +1772,26 @@ export default function Dashboard() {
   // the moment you pick one, before the change has actually gone through).
   const drawerLeadServerStatus: string | undefined = drawerLeadId
     ? (allLeads ?? []).find((l: any) => l?.id === drawerLeadId)?.status : undefined;
+  // The open drawer holds its own copy of the enquiry. A reply (sent from the
+  // list or the composer, Mark as replied, a bulk change, another tab) changes
+  // these on the server, so take them from the list when it brings newer data
+  // (bookings do the same with the calendar's data). A list fetched before a
+  // change, or a status change still saving, never undoes what's shown.
+  useEffect(() => {
+    if (!drawerLeadId) return;
+    const fresh: any = (allLeads ?? []).find((l: any) => l?.id === drawerLeadId);
+    if (!fresh) return;
+    const statusSaving = updateStatusMut.isPending && (updateStatusMut.variables as any)?.id === drawerLeadId;
+    const keys = ['followUpDate', 'respondedAt', 'firstResponseAt', 'lastReplyAt', 'updatedAt', ...(statusSaving ? [] : ['status'])];
+    setSelectedBooking((prev: any) => {
+      if (!prev?._isLead || prev.id !== drawerLeadId) return prev;
+      const ms = (v: any) => (v ? new Date(v).getTime() : NaN);
+      if (ms(fresh.updatedAt) <= ms(prev.updatedAt)) return prev;
+      if (keys.every(k => String(fresh[k] ?? '') === String(prev[k] ?? ''))) return prev;
+      return { ...prev, ...Object.fromEntries(keys.map(k => [k, fresh[k] ?? null])) };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allLeads]);
   // Opening an enquiry (list, board or drawer) means its alerts have been
   // seen — clear them so the bell only counts what still needs a look.
   const openedLeadId: number | null = selectedLead?.id ?? drawerLeadId ?? selectedBooking?.leadId ?? null;
@@ -1975,6 +2025,32 @@ export default function Dashboard() {
   // Cancelled events stay in your records but come off the calendar (the date is
   // freed). "Show cancelled" brings them back, e.g. to find one to restore.
   const [showCancelledOnCal, setShowCancelledOnCal] = useState(false);
+  // One calendar signal per event (CalendarParts): the venue's own status
+  // colour, as the Enquiries pills show it, or red when double-booked or when
+  // the Enquiries list puts the enquiry in its red lane (leadLaneById).
+  const calSignalOf = (ev: any, isLead: boolean) => {
+    const lane = isLead ? leadLaneById.get(ev.id) : undefined;
+    return calSignal(ev, {
+      isLead, overdue: isLead && (lane ? lane.lane === 'red' : isOverdueLead(ev)),
+      lateLabel: lane?.lane === 'red' ? lane.text : undefined,
+      statusLabel: statusWords(getStatusInfo(ev.status).label),
+      statusColour: getStatusInfo(ev.status)?.swatch ?? '#8a8073',
+    });
+  };
+  // An event's words in the Week, Day and List views. A held date says until
+  // when; if the list also marks it red (a date clash), the red words lead,
+  // so the reason for the red is never the colour alone.
+  const calWords = (ev: any, sig: ReturnType<typeof calSignal>, held: boolean) =>
+    !held ? sig.label : sig.red ? `${sig.label} · on hold to ${fmtHoldDay(ev.holdUntil)}` : `On hold · to ${fmtHoldDay(ev.holdUntil)}`;
+  // The legend: the statuses the calendar can show (lost enquiries never are;
+  // cancelled only while "Show cancelled" is on), and the spaces whose colour
+  // the venue chose (an event's left edge).
+  const calLegendStatuses = pipelineStages
+    .filter(st => st.key !== 'lost' && (showCancelledOnCal || st.key !== 'cancelled'))
+    .map(st => ({ key: st.key, label: statusWords(st.label), colour: st.swatch ?? '#8a8073' }));
+  const calLegendSpaces = (spaces ?? [])
+    .filter((sp: any) => sp?.isActive !== false && sp?.name && spaceColorRef.current.get(sp.name))
+    .map((sp: any) => ({ name: String(sp.name), colour: spaceColorRef.current.get(sp.name)! }));
   const dropCancelled = React.useCallback(
     (rows: any) => (showCancelledOnCal || !Array.isArray(rows) ? rows : rows.filter((r: any) => r?.status !== 'cancelled')),
     [showCancelledOnCal],
@@ -2425,17 +2501,33 @@ export default function Dashboard() {
       utils.dashboard.invalidate();
       utils.leads.eventsByMonth.invalidate();
       utils.followUps.leadStatus.invalidate({ leadId: variables.id });
+      // Moving off New is a reply: rule tasks may tick off, alerts go, and
+      // the conversation's "Awaiting your reply" reads inbox.replyStatus.
+      utils.tasks.invalidate();
+      utils.notifications.invalidate();
+      utils.inbox.replyStatus.invalidate();
       if (suppressStatusToast.current) {
         suppressStatusToast.current = false;
         return;
       }
       // Automated task rules (Settings → Automated Tasks) report what they made.
       const made = (data as any)?.tasksCreated ?? 0;
-      if (made > 0) {
-        utils.tasks.invalidate();
-        toast.success(`Status updated — ${made} task${made === 1 ? '' : 's'} added to your Tasks.`);
+      const base = made > 0 ? `Status updated — ${made} task${made === 1 ? '' : 's'} added to your Tasks.` : "Status updated.";
+      const text = replyOutcomeText(base, { ticked: (data as any)?.ticked ?? [] });
+      // A status change doesn't answer the client's email, so ask. Not when
+      // it moved the enquiry off New: that counts as the reply (the server
+      // recorded it), so nothing would be left to mark.
+      const l: any = (allLeads ?? []).find((x: any) => x?.id === variables.id);
+      const rs = replyStatus.get(variables.id);
+      const priorStatus = from ?? l?.status;
+      if (l && priorStatus !== 'new' && awaitingVenue({ ...l, status: variables.status }, rs?.direction === 'in' ? rs.at : null, { partial: isPartialLead(l) }) === 'client_wrote') {
+        const first = (l.firstName ?? '').trim() || 'them';
+        toast.success(`${/[.!?]$/.test(text) ? text : `${text}.`} Did you reply to ${first}?`, {
+          action: { label: 'Mark as replied', onClick: () => askMarkReplied(l) },
+          duration: 12000,
+        });
       } else {
-        toast.success("Status updated");
+        toast.success(text);
       }
     },
     onError: (err, variables) => {
@@ -2458,10 +2550,16 @@ export default function Dashboard() {
   const bulkUpdateStatusMut = trpc.leads.bulkUpdateStatus.useMutation({
     onSuccess: (data) => {
       refetchLeads();
+      // Moving enquiries off New is a reply: rule tasks tick off, alerts go.
+      utils.tasks.invalidate();
+      utils.notifications.invalidate();
+      utils.inbox.replyStatus.invalidate();
+      utils.dashboard.invalidate();
       setSelectedLeadIds(new Set());
       setBulkSelectMode(false);
       utils.holds.invalidate();
-      toast.success(`${data.updated} lead${data.updated === 1 ? '' : 's'} updated`);
+      const tickedN = (data as any).ticked ?? 0;
+      toast.success(`${data.updated} lead${data.updated === 1 ? '' : 's'} updated${tickedN ? ` · ${tickedN} task${tickedN === 1 ? '' : 's'} ticked off` : ''}`);
       // Clashing leads are skipped, not failed — say which and why.
       const skipped = (data as any).skipped as { id: number; name: string; clashes: string[] }[] | undefined;
       if (skipped?.length) {
@@ -3183,21 +3281,108 @@ export default function Dashboard() {
     }
   };
 
+  // "No follow-up" on the toast after a reply: take the date (and its task) off.
+  const clearReplyFollowUp = trpc.leads.setFollowUpDate.useMutation({
+    onSuccess: (_res, vars) => {
+      const patch = (prev: any) => prev && prev.id === vars.id ? { ...prev, followUpDate: null } : prev;
+      setSelectedBooking((prev: any) => prev?._isLead ? patch(prev) : prev);
+      setSelectedLead(patch);
+      utils.tasks.invalidate();
+      utils.dashboard.invalidate();
+      utils.leads.getActivity.invalidate({ leadId: vars.id });
+      utils.followUps.leadStatus.invalidate();
+      refetchLeads();
+      toast.success("No follow-up. The date and its task are gone.");
+    },
+    onError: () => toast.error("Couldn't remove the follow-up. Please try again."),
+  });
+  // An enquiry whose "Mark as replied" should open as soon as its drawer shows
+  // (from "Did you reply to Tama?" after a status change).
+  const [markRepliedFor, setMarkRepliedFor] = useState<number | null>(null);
+  // Once that drawer has shown and then closed or moved to another enquiry,
+  // forget it, so the form never opens by itself later on.
+  const markArmedShown = useRef(false);
+  useEffect(() => {
+    if (markRepliedFor == null) { markArmedShown.current = false; return; }
+    if (drawerLeadId === markRepliedFor) markArmedShown.current = true;
+    else if (markArmedShown.current) { markArmedShown.current = false; setMarkRepliedFor(null); }
+  }, [drawerLeadId, markRepliedFor]);
+  // Read when the toast's button is pressed, not when the toast was made: the
+  // drawer may have been closed (or another opened) since.
+  const markRepliedLatest = useRef({ selectedBooking, allLeads });
+  markRepliedLatest.current = { selectedBooking, allLeads };
+  const askMarkReplied = (lead: any) => {
+    const { selectedBooking: open, allLeads: list } = markRepliedLatest.current;
+    if (!(open?._isLead && open.id === lead.id)) {
+      const fresh = (list ?? []).find((l: any) => l?.id === lead.id) ?? lead;
+      openEventDrawer({ ...fresh, _isLead: true });
+    }
+    setMarkRepliedFor(lead.id);
+  };
+  /**
+   * The open enquiry's reply state, worked out once for the drawer's two
+   * places (the follow-up row, the conversation header) so they agree. One
+   * Mark as replied per drawer: in the follow-up row when it shows, else in
+   * the conversation header. "Arrived" is today or earlier in the venue's
+   * time zone, wherever the owner is.
+   */
+  const drawerReplyState = (lead: any) => {
+    const rs = replyStatus.get(lead.id);
+    const wroteAt = rs?.direction === 'in' ? rs.at : null;
+    const awaiting = awaitingVenue(lead, wroteAt, { partial: isPartialLead(lead) });
+    const followUpArrived = followUpDateArrived(lead.followUpDate, Date.now(), venueTz);
+    const rowShown = !CLOSED_FOLLOWUP_STATUSES.includes(lead.status) && !isStaff;
+    return {
+      wroteAt, awaiting, followUpArrived,
+      markInRow: rowShown && (!!awaiting || followUpArrived),
+      showFollowUp: lead.status === 'new' || followUpArrived,
+    };
+  };
+  // After Mark as replied in the drawer its button goes: focus the follow-up
+  // date (or the status) rather than leaving it on the page.
+  const drawerReplyFocus = () =>
+    document.querySelector<HTMLElement>('[data-followup-row] button') ?? document.getElementById('drawer-status');
+  /**
+   * After a reply (an email to the client from VenueFlow, or Mark as
+   * replied): say what changed, from the server's answer, and show it at once
+   * — the open drawer, the list, the Overview, Tasks and the bell.
+   */
+  const afterReply = (leadId: number, res: Omit<MarkRepliedResult, 'lead'> & { lead: MarkRepliedResult['lead'] | null }, lead: string) => {
+    const fresh = res.lead;
+    if (fresh) {
+      const patch = {
+        status: fresh.status, followUpDate: fresh.followUpDate, firstResponseAt: fresh.firstResponseAt,
+        respondedAt: fresh.respondedAt, lastReplyAt: fresh.lastReplyAt,
+      };
+      setSelectedBooking((prev: any) => prev && prev._isLead && prev.id === leadId ? { ...prev, ...patch } : prev);
+      setSelectedLead((prev: any) => prev && prev.id === leadId ? { ...prev, ...patch } : prev);
+    }
+    toast.success(replyOutcomeText(lead, res, { timeZone: venueTz }), res.followUp === 'set' ? {
+      action: { label: 'No follow-up', onClick: () => clearReplyFollowUp.mutate({ id: leadId, followUpDate: null }) },
+      duration: 12000,
+    } : undefined);
+    utils.tasks.invalidate();
+    utils.notifications.invalidate();
+    utils.dashboard.invalidate();
+    utils.inbox.invalidate();
+    utils.leads.getActivity.invalidate({ leadId });
+    utils.followUps.leadStatus.invalidate();
+    refetchLeads();
+  };
   const sendEmail = trpc.email.send.useMutation({
-    onSuccess: (_, vars) => {
+    onSuccess: (data, vars) => {
       utils.followUps.leadStatus.invalidate();
       setShowEmailModal(false);
       setEmailForm({ subject: "", body: "" });
       setEmailAttachments([]);
-      // If lead was "new", it's now "contacted" — update local state and notify
-      if (selectedLead?.status === 'new') {
-        const followUp = new Date();
-        followUp.setDate(followUp.getDate() + 3);
-        setSelectedLead((prev: any) => prev ? { ...prev, status: 'contacted', followUpDate: followUp, respondedAt: prev.respondedAt ?? new Date(), lastActivityAt: new Date() } : prev);
-        toast.success('Email sent! Lead moved to Contacted — follow-up set for 3 days from now.');
-      } else {
-        toast.success('Email sent successfully!');
+      // A reply to the client: the server says what it moved on (status,
+      // follow-up, ticked tasks). Anything else (a staff briefing): just sent.
+      if (data?.lead) {
+        const first = ((allLeads ?? []).find((l: any) => l?.id === data.lead!.id)?.firstName ?? vars.toName?.split(' ')[0] ?? '').trim();
+        afterReply(data.lead.id, data, first ? `Sent to ${first}.` : 'Email sent.');
+        return;
       }
+      toast.success('Email sent.');
       if (selectedLead) utils.leads.getActivity.invalidate({ leadId: selectedLead.id });
       utils.inbox.invalidate();
       refetchLeads();
@@ -3280,7 +3465,7 @@ export default function Dashboard() {
 
   // Automated task rules
   const [showAddTaskRule, setShowAddTaskRule] = useState(false);
-  const [taskRuleForm, setTaskRuleForm] = useState({ name: '', trigger: 'days_before_event', daysOffset: '3', priority: 'medium', status: '' });
+  const [taskRuleForm, setTaskRuleForm] = useState({ name: '', trigger: 'days_before_event', daysOffset: '3', priority: 'medium', status: '', doneWhenReplied: false });
   // Set while the Add Rule pop-up is editing an existing rule (its run key and place).
   const [editingTaskRule, setEditingTaskRule] = useState<{ key: string | null; index: number } | null>(null);
 
@@ -3619,10 +3804,46 @@ export default function Dashboard() {
   const replyBadge = (cap: number) => replyCount === null
     ? <span aria-hidden="true">–</span>
     : <>{replyCount > cap ? `${cap}+` : replyCount}<span className="sr-only"> waiting on a reply</span></>;
+  // The Tasks badge: overdue tasks, the Overdue Tasks tile's number and the
+  // Tasks tab's Overdue filter (dashboard.stats). Shown only when there are
+  // some; staff logins can't read the stats, so they get none.
+  const navOverdueTasks = stats?.overdueTasks ?? 0;
+  const tasksBadge = (cap: number) =>
+    <>{navOverdueTasks > cap ? `${cap}+` : navOverdueTasks}<span className="sr-only"> overdue task{navOverdueTasks === 1 ? "" : "s"}</span></>;
   // How many the list shows with the current view, filters and search.
   const listShownCount = React.useMemo(
     () => viewCounts(enquiryRows, listState.filters, listState.q, listCtx)[effectiveView(listState)],
     [enquiryRows, listState, listCtx],
+  );
+  // "Needs you today" (Overview and the Calendar panel): the list's own Needs
+  // reply and Follow-up due rows, in the list's order (red rows first), with
+  // each row's lane and words, so they are the people the tabs list. A
+  // brand-new enquiry only once it is time to chase it (the server's reply
+  // hours, as before): inside them it isn't waiting on anything yet.
+  // Worked out only while a "Needs you today" is on screen (the Overview, or
+  // the Calendar with its panel open): the query is several database reads,
+  // refetched on every focus, and the card shares it (one fetch).
+  const needsTodayShown = !!user && !isStaff && (tab === 'overview' || (tab === 'calendar' && showCalendarNeeds));
+  const { data: needsAttention, isError: needsAttentionError, refetch: refetchNeedsAttention } = trpc.dashboard.needsAttention.useQuery(undefined, { enabled: needsTodayShown, staleTime: 15_000, refetchOnWindowFocus: true });
+  // On the Overview an enquiry's follow-up shows once: as its "Follow up
+  // with …" task in the Tasks card, not again here. The Calendar's panel
+  // lists the tasks itself, so it keeps both.
+  const followUpsAsTasks = tab === 'overview';
+  const needsEnquiries = React.useMemo(
+    () => (needsTodayShown && allLeads && needsAttention ? needsTodayEnquiries(enquiryRows, listCtx, {
+      overdueIds: new Set(needsAttention.enquiries.replyOverdueIds),
+      pendingIds: new Set(needsAttention.enquiries.replyPendingIds),
+    }, followUpsAsTasks ? new Set(needsAttention.tasks.followUpTaskLeadIds) : undefined) : undefined),
+    [needsTodayShown, allLeads, needsAttention, enquiryRows, listCtx, followUpsAsTasks],
+  );
+  // Either query failed: the card says so where the enquiry rows would be.
+  const needsEnquiriesError = !needsEnquiries && (!!leadsError || needsAttentionError);
+  const retryNeedsEnquiries = () => { void refetchLeads(); void refetchNeedsAttention(); };
+  // Each enquiry's lane on the list, for the calendar: an enquiry the list
+  // marks red (late or wrong) is red on the calendar too, in the same words.
+  const leadLaneById = React.useMemo(
+    () => new Map(enquiryRows.map(r => [Number(r.lead.id), rowLane(r, listCtx)] as const)),
+    [enquiryRows, listCtx],
   );
   // The Board: every enquiry the search and filters (not Status) let through.
   const boardRowById = React.useMemo(() => {
@@ -3988,6 +4209,11 @@ export default function Dashboard() {
                   {replyBadge(99)}
                 </span>
               )}
+              {item.id === "tasks" && navOverdueTasks > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 bg-red-700 text-white text-[11px] font-bold rounded-full flex items-center justify-center px-1 leading-none">
+                  {tasksBadge(99)}
+                </span>
+              )}
             </button>
           ))}
           {/* Settings */}
@@ -4099,6 +4325,11 @@ export default function Dashboard() {
                   {replyBadge(99)}
                 </span>
               )}
+              {item.id === "tasks" && navOverdueTasks > 0 && (
+                <span className="absolute top-1.5 right-[calc(50%-14px)] min-w-[16px] h-4 bg-red-700 text-white text-[11px] font-bold rounded-full flex items-center justify-center px-1 leading-none">
+                  {tasksBadge(99)}
+                </span>
+              )}
             </button>
           );
         })}
@@ -4152,6 +4383,10 @@ export default function Dashboard() {
                 <span className="flex-1 text-left">{item.label}</span>
                 {item.id === "enquiries" && replyCount !== 0 && (
                   <span className="text-[12px] font-bold px-1.5 py-px rounded-[3px] text-white" style={{ background: "rgba(0,0,0,0.22)" }}>{replyBadge(99)}</span>
+                )}
+                {/* Overdue is late: red (white on red-700 is 6:1). */}
+                {item.id === "tasks" && navOverdueTasks > 0 && (
+                  <span className="text-[12px] font-bold px-1.5 py-px rounded-[3px] text-white bg-red-700">{tasksBadge(99)}</span>
                 )}
               </button>
             );
@@ -4238,6 +4473,30 @@ export default function Dashboard() {
               { key: 'notifications', label: 'Where should new enquiries be sent?', sub: 'Venue → notification email', go: () => { setTab('settings'); setSettingsSubTab('venue'); setVenueSettingsSection('details'); } },
             ];
             const setupTodo = setupStatus ? setupSteps.filter(st => !(setupStatus as any)[st.key]) : [];
+            // The Performance row (the vanity numbers, collapsed). Wider
+            // screens have it under the summary strip; a phone has it under
+            // the Tasks card, so the card starts on the first screen. Both are
+            // rendered and CSS shows one, so the Tasks card itself has one
+            // place and keeps its state when the window or phone turns.
+            const perfRow = (where: string) => perfStats.length > 0 && (
+              <details className={`group -mt-2 ${where}`}>
+                <summary className="cursor-pointer select-none list-none inline-flex items-center gap-1.5 min-h-[40px] font-sans text-[11px] font-extrabold uppercase tracking-[0.16em] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+                  <ChevronRight className="w-3.5 h-3.5 transition-transform group-open:rotate-90" aria-hidden /> Performance
+                  <span className="font-semibold normal-case tracking-normal tabular-nums">{perfStats.map(s => `${s.label} ${s.value}`).join(' · ')}</span>
+                </summary>
+                <div className="mt-1">
+                  <OverviewSummaryStrip label="Performance" tiles={perfStats.map(toTile)} onTile={tileAction} />
+                </div>
+              </details>
+            );
+            const overviewTasksCard = isStaff ? null : (
+              <OverviewTasks
+                onOpenLead={(id) => { void openAlertLink(`/dashboard?tab=enquiries&leadId=${id}`); }}
+                onOpenBooking={openBookingById}
+                onAllTasks={() => setTab('tasks')}
+                onOverdueTasks={() => tileAction('overdue_tasks')}
+              />
+            );
             return (
             <div className="px-4 md:px-8 pt-5 md:pt-7 pb-10 flex flex-col gap-5">
               {/* The page heading is for screen readers; the summary strip leads. */}
@@ -4277,31 +4536,33 @@ export default function Dashboard() {
               {/* Summary strip — action counts first; each opens exactly the
                   records it counted. The vanity numbers wait in a collapsed row. */}
               <OverviewSummaryStrip tiles={actionStats.map(toTile)} onTile={tileAction} />
-              {perfStats.length > 0 && (
-                <details className="group -mt-2">
-                  <summary className="cursor-pointer select-none list-none inline-flex items-center gap-1.5 min-h-[40px] font-sans text-[11px] font-extrabold uppercase tracking-[0.16em] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-                    <ChevronRight className="w-3.5 h-3.5 transition-transform group-open:rotate-90" aria-hidden /> Performance
-                    <span className="font-semibold normal-case tracking-normal tabular-nums">{perfStats.map(s => `${s.label} ${s.value}`).join(' · ')}</span>
-                  </summary>
-                  <div className="mt-1">
-                    <OverviewSummaryStrip label="Performance" tiles={perfStats.map(toTile)} onTile={tileAction} />
-                  </div>
-                </details>
-              )}
+              {perfRow('hidden md:block')}
 
               <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-6 items-start">
                 <div className="flex flex-col gap-7 min-w-0">
-                  {/* Needs you today — clashes, overdue tasks and replies,
-                      deposits, missing run sheets, start times to check. */}
+                  {/* Tasks first, straight under the summary strip and above
+                      any calendar: every overdue task and today's, each with
+                      Mark done. It can't be hidden. (On a phone the
+                      Performance row comes after it, so it starts on the
+                      first screen.) */}
+                  {overviewTasksCard}
+                  {perfRow('md:hidden')}
+                  {/* Needs you today — clashes, replies and follow-ups,
+                      deposits, missing run sheets, start times to check. Its
+                      overdue tasks are in the Tasks card above. */}
                   {!isStaff && (
                     <OverviewNeedsToday
+                      showTasks={false}
                       onOpenBooking={openBookingById}
                       onOpenLead={(id) => { void openAlertLink(`/dashboard?tab=enquiries&leadId=${id}`); }}
                       onOpenLink={(link) => { void openAlertLink(link); }}
                       onGoCalendarList={showCalendarList}
                       onGoTasksOverdue={() => tileAction('overdue_tasks')}
-                      onGoEnquiries={(view) => showEnquiries({ view: view === 'new' ? 'reply' : 'followup' })}
+                      onGoEnquiries={(view) => showEnquiries({ view })}
                       onGoDeposits={() => tileAction('deposits_due')}
+                      enquiries={needsEnquiries}
+                      enquiriesError={needsEnquiriesError}
+                      onRetryEnquiries={retryNeedsEnquiries}
                       clashes={doubleBookings}
                       onResolveClash={(id) => resolveClash.mutate({ id })}
                       resolvingClashId={resolveClash.isPending ? (resolveClash.variables?.id ?? null) : null}
@@ -4336,6 +4597,7 @@ export default function Dashboard() {
                       newEnquiries={replyCount ?? 0}
                       onNewEnquiries={() => showEnquiries({ view: 'reply' })}
                       statusLabel={(st) => statusWords(getStatusInfo(st).label)}
+                      statusColour={(st) => getStatusInfo(st)?.swatch ?? '#8a8073'}
                     />
                   )}
                   {/* Setup steps for a new venue — hidden once everything is done. */}
@@ -4562,6 +4824,7 @@ export default function Dashboard() {
                         sendEmail.mutate({ to: lead.email, toName: `${lead.firstName ?? ''} ${lead.lastName ?? ''}`.trim() || undefined, subject, body, leadId: lead.id });
                       }}
                       sending={sendEmail.isPending}
+                      onMarkedReplied={isStaff ? undefined : (lead: any, res: MarkRepliedResult) => afterReply(lead.id, res, `Marked ${(lead.firstName ?? '').trim() || 'the enquiry'} as replied.`)}
                       onRowsChange={setEnquiryOrder}
                       layoutRef={enquiryLayoutRef}
                       // Keep a just-moved row in place with "Moved to … · Undo"
@@ -5173,7 +5436,7 @@ export default function Dashboard() {
                   <div role="group" aria-label="Calendar view" className="hidden md:flex rounded-[6px] border-[1.5px] border-input bg-card overflow-hidden">
                     {(["month","week","day","list"] as const).map(v => (
                       <button key={v}
-                        onClick={() => setCalendarView(v)} aria-pressed={calendarView === v}
+                        onClick={() => switchCalendarView(v)} aria-pressed={calendarView === v}
                         className={`font-sans text-[13px] font-semibold px-3.5 h-[35px] capitalize transition-colors ${
                           calendarView === v ? 'bg-primary text-primary-foreground forced-colors:[forced-color-adjust:none] forced-colors:bg-[Highlight]! forced-colors:text-[HighlightText]!' : 'text-foreground hover:bg-accent'
                         }`}>{v}</button>
@@ -5197,8 +5460,11 @@ export default function Dashboard() {
                     <List className="w-3.5 h-3.5" aria-hidden /> Enquiries
                   </button>
                   <SpaceAvailability />
-                  <div className="w-full lg:w-auto lg:ml-auto">
-                    <CalendarLegend showCancelled={showCancelledOnCal} />
+                  {/* min-w-0: when the legend is wider than what's left of the
+                      row it takes a row of its own and is never wider than
+                      the pane (which clips), whatever the screen. */}
+                  <div className="w-full min-w-0 lg:w-auto lg:ml-auto">
+                    <CalendarLegend statuses={calLegendStatuses} spaces={calLegendSpaces} />
                   </div>
                 </div>
                 {/* Mobile: big tap-friendly nav controls */}
@@ -5214,7 +5480,7 @@ export default function Dashboard() {
                 <div role="group" aria-label="Calendar view" className="md:hidden grid grid-cols-4 mx-3 mb-3 rounded-[6px] border-[1.5px] border-input bg-card overflow-hidden">
                   {(["month","week","day","list"] as const).map(v => (
                     <button key={v}
-                      onClick={() => setCalendarView(v)} aria-pressed={calendarView === v}
+                      onClick={() => switchCalendarView(v)} aria-pressed={calendarView === v}
                       className={`font-sans text-[13px] font-semibold h-10 capitalize transition-colors ${
                         calendarView === v ? 'bg-primary text-primary-foreground forced-colors:[forced-color-adjust:none] forced-colors:bg-[Highlight]! forced-colors:text-[HighlightText]!' : 'text-foreground hover:bg-accent'
                       }`}>{v}</button>
@@ -5259,9 +5525,7 @@ export default function Dashboard() {
                     : (monthLeadEvents ?? []).filter(Boolean).filter((l: any) => new Date(l.eventDate).getDate() === day && !bookedLeadIds.has(l.id) && l.status !== 'lost'),
                 });
                 // One signal per event: the colour says what it means (legend).
-                const signalOf = (ev: any, isLead: boolean) => calSignal(ev, {
-                  isLead, overdue: isLead && isOverdueLead(ev), statusLabel: statusWords(getStatusInfo(ev.status).label),
-                });
+                const signalOf = calSignalOf;
                 const sortedEvents = (dayBookings: any[], dayLeads: any[]) => [
                   ...dayBookings.map((b: any) => ({ ...b, _kind: 'booking' as const })),
                   ...dayLeads.map((l: any) => ({ ...l, _kind: 'lead' as const })),
@@ -5273,9 +5537,8 @@ export default function Dashboard() {
                 const selSet = eventsOn(selD, selOverflow);
                 const selEvents: CalDayEvent[] = sortedEvents(selSet.dayBookings, selSet.dayLeads).map((ev: any) => {
                   const isLead = ev._kind === 'lead';
-                  const s = signalOf(ev, isLead);
                   const t = ev.startTime ?? ev.eventTime ?? null;
-                  return { ev, isLead, tone: s.tone, label: s.label, time: t ? (hhmmLabel(String(t)) || String(t)) : null };
+                  return { ev, isLead, sig: signalOf(ev, isLead), time: t ? (hhmmLabel(String(t)) || String(t)) : null };
                 });
                 // Clashes on that day, from the same double-booking check the
                 // Overview uses (staff can't load it; they get the flag alone).
@@ -5366,8 +5629,8 @@ export default function Dashboard() {
                                     const isLead = ev._kind === 'lead';
                                     const isHold = isLead && holdState(ev) === 'held';
                                     const time = ev.startTime ?? ev.eventTime ?? null;
-                                    const overdue = isLead && isOverdueLead(ev);
                                     const sig = signalOf(ev, isLead);
+                                    const statusText = statusWords(getStatusInfo(ev.status).label);
                                     return (
                                       <div key={`${ev._kind}-${ev.id}`} className="relative group/card w-full min-w-0">
                                         <button
@@ -5375,13 +5638,15 @@ export default function Dashboard() {
                                           draggable
                                           onDragStart={(e) => { e.dataTransfer.setData('application/json', JSON.stringify({ id: ev.id, type: ev._kind, eventDate: ev.eventDate })); e.dataTransfer.effectAllowed = 'move'; }}
                                           onClick={() => isLead ? openEventDrawer({ ...ev, _isLead: true }) : setSelectedBooking(ev)}
-                                          style={calChipStyle(sig.tone)}
+                                          style={calChipStyle(sig, firstSpaceColor(ev.spaceName))}
                                           className={`w-full text-left rounded-[4px] border-[1.5px] font-sans hover:border-primary transition-colors cursor-move h-6 px-1.5 flex items-center gap-1.5 min-w-0 ${ev.status === 'cancelled' ? 'line-through' : ''}`}
                                           title={`${isHold ? `HOLD until ${fmtHoldDay(ev.holdUntil)} — ` : ''}${!isLead && ev.clashFlaggedAt ? 'DOUBLE-BOOKED — ' : ''}${ev.firstName} ${ev.lastName ?? ''} — ${ev.eventType ?? (isLead ? 'Enquiry' : 'Event')}${ev.guestCount ? ` — ${ev.guestCount} guests` : ''}${ev.spaceName ? ` — ${ev.spaceName}` : ''}${time ? ` — ${time}` : ''} (${getStatusInfo(ev.status).label})`}>
-                                          <CalDot tone={sig.tone} />
+                                          {/* The status's shape in its colour (a warning sign when red), so
+                                              it isn't colour alone; a held date's chip is also dashed. */}
+                                          <CalMark sig={sig} />
                                           {time && <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground leading-none">{time}</span>}
                                           <span className="truncate font-semibold text-[11.5px] leading-none">{[ev.firstName, ev.lastName].filter(Boolean).join(' ')}</span>
-                                          <span className="sr-only">{`, ${sig.label}${sig.label !== statusWords(getStatusInfo(ev.status).label) ? ` (${statusWords(getStatusInfo(ev.status).label)})` : ''}${overdue && sig.label !== 'Follow-up overdue' ? ', follow-up overdue' : ''}${!isLead && ev.clashFlaggedAt && sig.label !== 'Double-booked' ? ', double-booked' : ''}, ${ev.eventType ?? (isLead ? 'Enquiry' : 'Event')}${ev.guestCount ? `, ${ev.guestCount} guests` : ''}${ev.spaceName ? `, ${ev.spaceName}` : ''}, ${friendlyDay(dateStr)}`}</span>
+                                          <span className="sr-only">{`, ${sig.label}${sig.label !== statusText ? ` (${statusText})` : ''}${!isLead && ev.clashFlaggedAt && sig.label !== 'Double-booked' ? ', double-booked' : ''}${isHold && sig.label !== 'On hold' ? ', date on hold' : ''}, ${ev.eventType ?? (isLead ? 'Enquiry' : 'Event')}${ev.guestCount ? `, ${ev.guestCount} guests` : ''}${ev.spaceName ? `, ${ev.spaceName}` : ''}, ${friendlyDay(dateStr)}`}</span>
                                         </button>
                                       </div>
                                     );
@@ -5514,7 +5779,7 @@ export default function Dashboard() {
                               <button key={`${e._kind}-${e.id}`}
                                 onClick={() => e._kind === 'booking' ? setSelectedBooking(e) : openEventDrawer({ ...e, _isLead: true })}
                                 className="w-full flex flex-col gap-1 px-3.5 py-3 text-left hover:bg-accent/40 active:bg-accent/60 transition-colors"
-                                style={(() => { const s = calSignal(e, { isLead: e._kind === 'lead', overdue: e._kind === 'lead' && isOverdueLead(e), statusLabel: '' }); return s.tone === 'red' ? { background: CAL_TONE.red.bg } : undefined; })()}>
+                                style={calSignalOf(e, e._kind === 'lead').red ? { background: CAL_TONE.red.bg } : undefined}>
                                 <span className="flex items-baseline justify-between gap-2 min-w-0">
                                   <span className="font-sans font-semibold text-[15px] text-foreground truncate">{e.firstName} {e.lastName}</span>
                                   {e.guestCount ? <span className="font-sans text-[13px] font-semibold tabular-nums text-foreground flex-shrink-0">{e.guestCount}<span className="sr-only"> guests</span></span> : null}
@@ -5526,8 +5791,8 @@ export default function Dashboard() {
                                 </span>
                                 {(() => {
                                   const isLead = e._kind === 'lead';
-                                  const sig = calSignal(e, { isLead, overdue: isLead && isOverdueLead(e), statusLabel: statusWords(getStatusInfo(e.status).label) });
-                                  return <CalSig tone={sig.tone}>{isLead && holdState(e) === 'held' ? `On hold · to ${fmtHoldDay(e.holdUntil)}` : sig.label}</CalSig>;
+                                  const sig = calSignalOf(e, isLead);
+                                  return <CalSig sig={sig}>{calWords(e, sig, isLead && holdState(e) === 'held')}</CalSig>;
                                 })()}
                               </button>
                             ))}
@@ -5777,8 +6042,8 @@ export default function Dashboard() {
                                 <div className="flex items-center gap-1.5 flex-wrap">
                                   {(() => {
                                     const isLead = item._type === 'lead';
-                                    const sig = calSignal(item, { isLead, overdue: isLead && isOverdueLead(item), statusLabel: statusWords(si.label) });
-                                    return <CalSig tone={sig.tone}>{isLead && holdState(item) === 'held' ? `On hold · to ${fmtHoldDay(item.holdUntil)}` : sig.label}</CalSig>;
+                                    const sig = calSignalOf(item, isLead);
+                                    return <CalSig sig={sig}>{calWords(item, sig, isLead && holdState(item) === 'held')}</CalSig>;
                                   })()}
                                   {item._type === 'booking' && item.depositRequired !== false && (
                                     <span className="font-sans text-[12px] text-muted-foreground">{item.depositPaid ? '· Deposit paid' : '· Deposit pending'}</span>
@@ -5834,9 +6099,7 @@ export default function Dashboard() {
                 });
                 const todayStr = new Date().toDateString();
                 // One signal per event, the same as the month grid and legend.
-                const signalOf = (ev: any, isLead: boolean) => calSignal(ev, {
-                  isLead, overdue: isLead && isOverdueLead(ev), statusLabel: statusWords(getStatusInfo(ev.status).label),
-                });
+                const signalOf = calSignalOf;
                 // Combine prev + current + next month for full week boundary support
                 const allBookings: any[] = [...(adjPrevMonthBookings ?? []).filter(Boolean), ...(monthBookings ?? []).filter(Boolean), ...(adjMonthBookings ?? []).filter(Boolean)];
                 const allBookedLeadIds = new Set(allBookings.map((b: any) => b.leadId).filter(Boolean));
@@ -5847,16 +6110,18 @@ export default function Dashboard() {
                   return (
                     <button key={`${isLead ? 'l' : 'b'}-${ev.id}`}
                       onClick={onClick}
-                      style={calChipStyle(sig.tone)}
+                      style={calChipStyle(sig, firstSpaceColor(ev.spaceName))}
                       className="w-full text-left rounded-[4px] border-[1.5px] px-2 py-1.5 font-sans text-[12px] leading-snug hover:border-primary transition-colors flex flex-col gap-0.5 min-w-0">
                       <span className={`font-semibold truncate ${ev.status === 'cancelled' ? 'line-through' : ''}`}>{ev.firstName} {ev.lastName}</span>
                       {ev.eventType && <span className="text-muted-foreground truncate">{ev.eventType}</span>}
                       {!isLead && ev.startTime && <span className="text-muted-foreground tabular-nums">{ev.startTime}{ev.endTime ? ` – ${ev.endTime}` : ''}</span>}
                       {ev.guestCount && <span className="text-muted-foreground tabular-nums">{ev.guestCount} guests</span>}
-                      <span className="mt-0.5 inline-flex items-center gap-1.5 font-bold text-[11.5px] min-w-0" style={{ color: CAL_TONE[sig.tone].fg }}>
-                        <CalDot tone={sig.tone} />
-                        <span className="truncate">{isHeld ? `On hold · to ${fmtHoldDay(ev.holdUntil)}` : sig.label}</span>
+                      <span className="mt-0.5 inline-flex items-center gap-1.5 font-bold text-[11.5px] min-w-0" style={{ color: sig.ink }}>
+                        <CalDot sig={sig} />
+                        <span className="truncate">{isHeld && sig.red ? sig.label : calWords(ev, sig, isHeld)}</span>
                       </span>
+                      {/* A narrow card: a held date that is also red gets its hold on a line of its own. */}
+                      {isHeld && sig.red && <span className="text-muted-foreground break-words">On hold to {fmtHoldDay(ev.holdUntil)}</span>}
                     </button>
                   );
                 };
@@ -5932,9 +6197,7 @@ export default function Dashboard() {
                 const todayStr = new Date().toDateString();
                 const isToday = calDate.toDateString() === todayStr;
                 // One signal per event, the same as the month grid and legend.
-                const signalOf = (ev: any, isLead: boolean) => calSignal(ev, {
-                  isLead, overdue: isLead && isOverdueLead(ev), statusLabel: statusWords(getStatusInfo(ev.status).label),
-                });
+                const signalOf = calSignalOf;
                 const allBookings: any[] = [...(monthBookings ?? []).filter(Boolean), ...(adjMonthBookings ?? []).filter(Boolean)];
                 const allLeads: any[] = [...(monthLeadEvents ?? []).filter(Boolean), ...(adjMonthLeadEvents ?? []).filter(Boolean)];
                 const dayBookings = allBookings.filter((b: any) => {
@@ -5958,10 +6221,10 @@ export default function Dashboard() {
                     <button key={`${isLead ? 'l' : 'b'}-${ev.id}`}
                       onClick={onClick}
                       className="w-full text-left rounded-[8px] border-[1.5px] px-4 py-3 hover:border-primary transition-colors grid gap-3 md:gap-4 items-center grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[150px_minmax(0,1fr)_auto]"
-                      style={sig.tone === 'red' ? { background: CAL_TONE.red.bg, borderColor: CAL_TONE.red.border } : { background: 'var(--card)', borderColor: 'var(--border)' }}>
+                      style={sig.red ? { background: CAL_TONE.red.bg, borderColor: CAL_TONE.red.border } : { background: 'var(--card)', borderColor: 'var(--border)', ...(isHeld ? { borderStyle: 'dashed', borderColor: sig.mark } : {}) }}>
                       <span className="hidden md:flex flex-col gap-[3px] min-w-0">
-                        <CalSig tone={sig.tone}>{isHeld ? 'On hold' : sig.label}</CalSig>
-                        {isHeld && <span className="font-sans text-[12px] text-muted-foreground">to {fmtHoldDay(ev.holdUntil)}</span>}
+                        <CalSig sig={sig}>{isHeld && !sig.red ? 'On hold' : sig.label}</CalSig>
+                        {isHeld && <span className="font-sans text-[12px] text-muted-foreground">{sig.red ? 'On hold to' : 'to'} {fmtHoldDay(ev.holdUntil)}</span>}
                       </span>
                       <span className="min-w-0">
                         <span className="flex items-center gap-2 flex-wrap">
@@ -5972,7 +6235,7 @@ export default function Dashboard() {
                           {ev.eventType && <span>{ev.eventType}</span>}
                           {ev.spaceName && <span>{ev.spaceName}</span>}
                         </span>
-                        <span className="md:hidden mt-1 flex"><CalSig tone={sig.tone}>{isHeld ? `On hold · to ${fmtHoldDay(ev.holdUntil)}` : sig.label}</CalSig></span>
+                        <span className="md:hidden mt-1 flex"><CalSig sig={sig}>{calWords(ev, sig, isHeld)}</CalSig></span>
                       </span>
                       <span className="font-sans text-[15px] font-semibold tabular-nums text-foreground">{ev.guestCount ? <>{ev.guestCount}<span className="sr-only"> guests</span></> : ''}</span>
                     </button>
@@ -6147,9 +6410,9 @@ export default function Dashboard() {
           {/* "Needs you today" — opt-in, flush under the calendar grid (toggled
               from the toolbar, off by default). When it's on, the calendar pane
               sizes to its content and the whole page scrolls in <main>, so this
-              sits directly beneath the grid rather than a screen below it. It
-              hides itself when there is nothing to do, so an empty panel never
-              shows. */}
+              sits directly beneath the grid rather than a screen below it. The
+              same list as the Overview's; with nothing to do it says "All
+              clear", since it was asked for. */}
           {tab === "calendar" && showCalendarNeeds && !isStaff && (
             <div id="calendar-needs-today" className="px-3 md:px-8 pt-5 pb-8 bg-background border-t-[1.5px] border-border">
               <OverviewNeedsToday
@@ -6158,11 +6421,15 @@ export default function Dashboard() {
                 onOpenLink={(link) => { void openAlertLink(link); }}
                 onGoCalendarList={showCalendarList}
                 onGoTasksOverdue={() => tileAction('overdue_tasks')}
-                onGoEnquiries={(view) => showEnquiries({ view: view === 'new' ? 'reply' : 'followup' })}
+                onGoEnquiries={(view) => showEnquiries({ view })}
                 onGoDeposits={() => tileAction('deposits_due')}
+                enquiries={needsEnquiries}
+                enquiriesError={needsEnquiriesError}
+                onRetryEnquiries={retryNeedsEnquiries}
                 clashes={doubleBookings}
                 onResolveClash={(id) => resolveClash.mutate({ id })}
                 resolvingClashId={resolveClash.isPending ? (resolveClash.variables?.id ?? null) : null}
+                mismatches={startTimeMismatches}
                 onAlignStartTime={(runsheetId, keep) => alignStartTime.mutate({ runsheetId, keep })}
                 aligningRunsheetId={alignStartTime.isPending ? (alignStartTime.variables?.runsheetId ?? null) : null}
                 fmtDay={(d) => formatEventDate(d, { weekday: 'short', day: 'numeric', month: 'short' })}
@@ -7944,8 +8211,19 @@ export default function Dashboard() {
                   {/* ── Claude / MCP ── (API tokens act as the owner) */}
                   {!isTeamMember && <ApiTokensSection />}
 
-                  {/* ── NowBookIt ── */}
-                  <div className="dante-card overflow-hidden">
+                  {/* ── Now Book It: new connection (platform API, owner only) ── */}
+                  <NowBookItConnection widgetVenueId={(venueSettings as any)?.nbiVenueId ?? null} />
+
+                  {/* ── NowBookIt: older connection (public booking widget), kept as it was ── */}
+                  <details className="group" id="nbi-older-connection">
+                    <summary className="dante-card list-none [&::-webkit-details-marker]:hidden cursor-pointer min-h-[44px] px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-cormorant font-semibold text-base text-ink">Older connection (booking widget)</span>
+                      <span className="flex items-center gap-2 font-dm text-[12px] text-ink/70">
+                        {nbiConnected ? (nbiEnabled ? "On: confirmed bookings go through the booking widget" : "Paused") : "Not set up"}
+                        <ChevronDown className="w-4 h-4 transition-transform group-open:rotate-180" aria-hidden="true" />
+                      </span>
+                    </summary>
+                  <div className="dante-card overflow-hidden mt-2">
                     <div className="p-4 flex items-center justify-between">
                       <div className="flex items-center gap-3">
                         <div className="w-10 h-10 rounded bg-[#e8f0fb] flex items-center justify-center flex-shrink-0">
@@ -8202,6 +8480,7 @@ export default function Dashboard() {
                       )}
                     </div>
                   </div>
+                  </details>
 
                   {/* ── Xero (live) ── */}
                   <XeroSettingsCard />
@@ -8728,7 +9007,7 @@ export default function Dashboard() {
                   <div className="bg-white border border-gray-200 rounded">
                     <div className="flex items-center justify-between p-4 border-b border-gray-200">
                       <h2 className="font-semibold text-gray-800">Task Rules</h2>
-                      <button onClick={() => { setEditingTaskRule(null); setTaskRuleForm({ name: '', trigger: 'days_before_event', daysOffset: '3', priority: 'medium', status: '' }); setShowAddTaskRule(true); }} className="btn-forest text-cream text-xs font-bebas tracking-widest px-4 py-2">Add Rule</button>
+                      <button onClick={() => { setEditingTaskRule(null); setTaskRuleForm({ name: '', trigger: 'days_before_event', daysOffset: '3', priority: 'medium', status: '', doneWhenReplied: false }); setShowAddTaskRule(true); }} className="btn-forest text-cream text-xs font-bebas tracking-widest px-4 py-2">Add Rule</button>
                     </div>
                     {taskRules.length === 0 ? (
                       <div className="p-8 text-center">
@@ -10074,19 +10353,32 @@ export default function Dashboard() {
                 <LeadResponseInfo leadId={selectedBooking.id} readOnly={isTeamMember}
                   onOpenSettings={() => { setSelectedBooking(null); setTab("settings"); setSettingsSubTab("follow-ups"); }} />
               )}
-              {/* Enquiry follow-up: when to chase next, plus whether anyone
-                  has replied yet (separate from the unread badge). */}
-              {selectedBooking._isLead && !CLOSED_FOLLOWUP_STATUSES.includes(selectedBooking.status) && !isStaff && (
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className={`${DRAWER_LABEL} flex-shrink-0`}>Follow-up</span>
-                  <FollowUpDateControl
-                    leadId={selectedBooking.id}
-                    value={selectedBooking.followUpDate}
-                    onChanged={next => setSelectedBooking((prev: any) => prev && prev._isLead && prev.id === selectedBooking.id ? { ...prev, followUpDate: next } : prev)}
-                  />
-                  {leadNeedsReply(selectedBooking) && <NeedsReplyChip />}
-                </div>
-              )}
+              {/* Enquiry follow-up: when to chase next, plus whether the
+                  enquiry is waiting on a reply (separate from the unread
+                  badge) and "Mark as replied" for a reply made elsewhere. */}
+              {selectedBooking._isLead && !CLOSED_FOLLOWUP_STATUSES.includes(selectedBooking.status) && !isStaff && (() => {
+                // A follow-up date that has arrived (today or before): replying is that follow-up.
+                const { wroteAt, awaiting, markInRow, showFollowUp } = drawerReplyState(selectedBooking);
+                return (
+                  <div data-followup-row className="flex items-center gap-2 flex-wrap">
+                    <span className={`${DRAWER_LABEL} flex-shrink-0`}>Follow-up</span>
+                    <FollowUpDateControl
+                      leadId={selectedBooking.id}
+                      value={selectedBooking.followUpDate}
+                      onChanged={next => setSelectedBooking((prev: any) => prev && prev._isLead && prev.id === selectedBooking.id ? { ...prev, followUpDate: next } : prev)}
+                    />
+                    {awaiting === 'first_reply' && <NeedsReplyChip />}
+                    {awaiting === 'client_wrote' && wroteAt && <ClientWroteChip at={wroteAt} name={selectedBooking.firstName} />}
+                    {markInRow && (
+                      <MarkReplied leadId={selectedBooking.id} firstName={selectedBooking.firstName}
+                        showFollowUp={showFollowUp}
+                        autoOpen={markRepliedFor === selectedBooking.id} onAutoOpened={() => setMarkRepliedFor(null)}
+                        returnFocus={drawerReplyFocus}
+                        onDone={res => afterReply(selectedBooking.id, res, 'Marked as replied.')} />
+                    )}
+                  </div>
+                );
+              })()}
               {/* Date hold (enquiries): hold / held-until / extend / release,
                   plus a "Date clash" warning when the date + space is taken. */}
               {selectedBooking._isLead && !isStaff && (
@@ -10909,6 +11201,14 @@ export default function Dashboard() {
               </SectionOrPlain>
               {selectedBooking._isLead && !isStaff && (
                 <LeadConversation leadId={selectedBooking.id} clientFirstName={selectedBooking.firstName}
+                  // Only when the follow-up row isn't already showing one (a
+                  // booked enquiry whose client wrote, say): one per drawer.
+                  markReplied={drawerReplyState(selectedBooking).markInRow ? undefined : (
+                    <MarkReplied leadId={selectedBooking.id} firstName={selectedBooking.firstName}
+                      showFollowUp={drawerReplyState(selectedBooking).showFollowUp}
+                      returnFocus={drawerReplyFocus}
+                      onDone={res => afterReply(selectedBooking.id, res, 'Marked as replied.')} />
+                  )}
                   onReply={selectedBooking.email && !isTeamMember ? (_m, reply) => {
                     // Same hand-off as the drawer's EMAIL button: the composer works on selectedLead.
                     setSelectedLead({ id: selectedBooking.id, firstName: selectedBooking.firstName, lastName: selectedBooking.lastName, email: selectedBooking.email } as any);
@@ -11200,6 +11500,8 @@ export default function Dashboard() {
               daysOffset: String(days),
               priority: taskRuleForm.priority,
               ...(taskRuleForm.trigger === 'on_status_change' ? { status: taskRuleForm.status } : {}),
+              // Only new-enquiry rules offer it; the rest stay off (parseTaskRules).
+              ...(taskRuleForm.trigger === 'on_enquiry_received' ? { doneWhenReplied: taskRuleForm.doneWhenReplied } : {}),
             };
             // Editing keeps the rule's id, so it doesn't make a second task for an
             // enquiry or booking it already made one for.
@@ -11214,7 +11516,7 @@ export default function Dashboard() {
             </div>
             <div>
               <label htmlFor="task-rule-trigger" className="font-bebas text-xs tracking-widest text-sage block mb-1">WHEN</label>
-              <select id="task-rule-trigger" value={taskRuleForm.trigger} onChange={e => setTaskRuleForm(f => ({ ...f, trigger: e.target.value, daysOffset: e.target.value === 'days_before_event' ? '3' : '0' }))} className="w-full border border-gold/30 bg-white text-sm px-3 py-2 focus:outline-none focus:border-gold">
+              <select id="task-rule-trigger" value={taskRuleForm.trigger} onChange={e => setTaskRuleForm(f => ({ ...f, trigger: e.target.value, daysOffset: e.target.value === 'days_before_event' ? '3' : '0', doneWhenReplied: defaultDoneWhenReplied(e.target.value) }))} className="w-full border border-gold/30 bg-white text-sm px-3 py-2 focus:outline-none focus:border-gold">
                 {TASK_RULE_TRIGGERS.map(t => <option key={t.key} value={t.key}>{t.label}</option>)}
               </select>
             </div>
@@ -11241,6 +11543,19 @@ export default function Dashboard() {
                   : '0 means due the same day.'}
               </p>
             </div>
+            {taskRuleForm.trigger === 'on_enquiry_received' && (
+              <label className="flex items-start gap-2 min-h-[32px] pointer-coarse:min-h-[44px] font-dm text-sm text-ink cursor-pointer">
+                <input id="task-rule-done-when-replied" type="checkbox" checked={taskRuleForm.doneWhenReplied}
+                  onChange={e => setTaskRuleForm(f => ({ ...f, doneWhenReplied: e.target.checked }))}
+                  aria-describedby="task-rule-done-when-replied-hint" className="accent-forest w-4 h-4 mt-0.5 flex-shrink-0" />
+                <span>
+                  Tick this off by itself once you've replied
+                  <span id="task-rule-done-when-replied-hint" className="block font-dm text-xs text-stone-600 mt-0.5">
+                    An email from VenueFlow, Mark as replied, or moving the enquiry off New.
+                  </span>
+                </span>
+              </label>
+            )}
             <div>
               <label htmlFor="task-rule-priority" className="font-bebas text-xs tracking-widest text-sage block mb-1">PRIORITY</label>
               <select id="task-rule-priority" value={taskRuleForm.priority} onChange={e => setTaskRuleForm(f => ({ ...f, priority: e.target.value }))} className="w-full border border-gold/30 bg-white text-sm px-3 py-2 focus:outline-none focus:border-gold">

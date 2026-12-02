@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { Clock, Send } from "lucide-react";
 
 /**
- * Lead drawer strip: how fast we replied ("Replied in 2h 10m" / "Waiting 5h")
+ * Lead drawer strip: how fast we replied ("You replied in 2h 10m" / "Waiting 5h")
  * and what automatic follow-up is scheduled next, with a per-lead stop.
  */
 
@@ -40,7 +40,7 @@ export function LeadResponseInfo({ leadId, onOpenSettings, readOnly }: {
   const now = Date.now();
   let response: { text: string; tone: "ok" | "amber" | "red" } | null = null;
   if (data.firstResponseAt) {
-    response = { text: `Replied in ${fmtDuration(new Date(data.firstResponseAt).getTime() - new Date(data.createdAt).getTime())}`, tone: "ok" };
+    response = { text: `You replied in ${fmtDuration(new Date(data.firstResponseAt).getTime() - new Date(data.createdAt).getTime())}`, tone: "ok" };
   } else if (data.awaitingReply) {
     const overdue = !!data.replyDueAt && new Date(data.replyDueAt).getTime() <= now;
     response = { text: `Waiting ${fmtDuration(now - new Date(data.createdAt).getTime())}`, tone: overdue ? "red" : "amber" };

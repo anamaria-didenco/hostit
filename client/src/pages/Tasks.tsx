@@ -59,8 +59,14 @@ export default function Tasks({ initialFilter }: { initialFilter?: "overdue" } =
   }, [refocusEdit, editing, taskList]);
   const closeEdit = () => { if (editing) setRefocusEdit(editing.id); setEditing(null); };
 
+  // A new, moved or deleted task can change the overdue count: the Overdue
+  // Tasks tile, the Tasks badge and the Overview's Tasks card.
+  const utils = trpc.useUtils();
+  const refreshCounts = () => { void utils.dashboard.stats.invalidate(); void utils.dashboard.needsAttention.invalidate(); };
+
   const createTask = trpc.tasks.create.useMutation({
     onSuccess: () => {
+      refreshCounts();
       refetch();
       setShowForm(false);
       toast.success("Task created");
@@ -70,6 +76,7 @@ export default function Tasks({ initialFilter }: { initialFilter?: "overdue" } =
 
   const updateTask = trpc.tasks.update.useMutation({
     onSuccess: async () => {
+      refreshCounts();
       await refetch();
       closeEdit();
       toast.success("Task updated");
@@ -81,7 +88,7 @@ export default function Tasks({ initialFilter }: { initialFilter?: "overdue" } =
   const { complete: completeTask } = useCompleteTask(() => refetch());
 
   const deleteTask = trpc.tasks.delete.useMutation({
-    onSuccess: () => { refetch(); toast.success("Task deleted"); },
+    onSuccess: () => { refreshCounts(); refetch(); toast.success("Task deleted"); },
     onError: () => toast.error("Failed to delete task"),
   });
 
