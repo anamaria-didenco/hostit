@@ -25,6 +25,7 @@ import type { TrpcContext } from "./_core/context";
 import { getDb } from "./db";
 import { requestWalkthrough, confirmWalkthrough } from "./enquiryForm";
 import { emailPortalLink } from "./clientPortal";
+import { waitForEnquiryEmails } from "./enquiryEmails";
 import { DEFAULT_AUTO_REPLY_INTRO } from "@shared/enquiryCopy";
 import {
   leads, leadActivity, venueSettings, proposals, bookings, payments, clientPortalTokens, tasks, venueNotifications, leadMessages,
@@ -112,6 +113,8 @@ d("client emails through their send paths (DB, mail stubbed)", () => {
       ownerId: OWNER, firstName: "Ava", lastName: "Lindqvist", email: CLIENT, phone: "021 555 0100",
       eventType: "Corporate", eventDate: "2027-03-13", dateFlexible: true, guestCount: 60,
     } as any);
+    // The enquiry's emails go out after the save (enquiryEmails.ts).
+    await waitForEnquiryEmails();
     let m = clientMail();
     expect(m).toMatchObject({ from: FROM, to: CLIENT, replyTo: "events@larder.example.test", subject: `Your enquiry is with us — ${VENUE}` });
     expect(m.bcc).toBeUndefined();
@@ -124,6 +127,7 @@ d("client emails through their send paths (DB, mail stubbed)", () => {
     // Without the venue's line, the default (and its response-time promise).
     await db.update(venueSettings).set({ enquiryAutoReplyMessage: null } as any).where(eq(venueSettings.ownerId, OWNER));
     await caller(false, "10.9.0.3").leads.submit({ ownerId: OWNER, firstName: "Ben", lastName: "Okafor", email: CLIENT2 } as any);
+    await waitForEnquiryEmails();
     m = clientMail(CLIENT2);
     expect(m).toMatchObject({ from: FROM, to: CLIENT2, replyTo: "events@larder.example.test" });
     expect(m.text).toContain(`Hi Ben,\n\n${DEFAULT_AUTO_REPLY_INTRO}\n\n`);
