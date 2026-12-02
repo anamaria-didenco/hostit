@@ -405,6 +405,27 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: null }] });
   });
 
+  it("keeping an area chosen for another system keeps its name", async () => {
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" });
+    await owner.nbi.refreshAreas();
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: "section_main", serviceId: "service_dinner" }] });
+    // Same venue on the live system: the list is empty, and the choice shows
+    // as "Main Dining (chosen earlier)" to check.
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, env: "production" });
+    const restaurant = async () => (await owner.nbi.listAreas()).mappings.find(m => m.spaceName === "Restaurant");
+    expect(await restaurant()).toMatchObject({ sectionName: "Main Dining", serviceName: "Dinner", stale: true });
+    // "Keep this area", then "Save areas": the row goes as it was.
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: "section_main", serviceId: "service_dinner" }] });
+    expect(await restaurant()).toMatchObject({
+      sectionId: "section_main", sectionName: "Main Dining", serviceName: "Dinner", stale: false, chosenFor: { env: "production", venueId: DEMO_VENUE_ID },
+    });
+    // Another area typed by hand has no name to carry over.
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: "section_terrace", serviceId: "service_dinner" }] });
+    expect(await restaurant()).toMatchObject({ sectionId: "section_terrace", sectionName: null, serviceName: "Dinner" });
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, env: "uat" });
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: null }] });
+  });
+
   it("removing the key turns the connection off and forgets the key", async () => {
     const v = await owner.nbi.removeKey();
     expect(v).toMatchObject({ keySaved: false, apiKeyLast4: null, mode: "off", status: "not_set" });

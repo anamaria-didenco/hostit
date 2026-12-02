@@ -352,23 +352,27 @@ export const nbiRouter = router({
         throw new TRPCError({ code: "CONFLICT", message: AREAS_VENUE_CHANGED });
       }
       const catalog = readCatalog(conn?.catalog);
-      // Keep the names saved before when the area isn't in the latest list
-      // (same venue and system only), so a choice never loses its name.
+      // Keep the names saved before when the area isn't in the latest list,
+      // so a choice never loses its name: the space's own choice when it
+      // keeps the same id (also one kept from another venue or system, as
+      // the owner saw it), or else one saved for this venue and system.
       const before = await db.select().from(nbiAreaMappings)
-        .where(and(eq(nbiAreaMappings.ownerId, ownerId), inArray(nbiAreaMappings.spaceId, ids), eq(nbiAreaMappings.connectionKey, connectionKey)));
-      const sectionName = (id: string) => catalog.sections.find(s => s.sectionId === id)?.sectionName
-        ?? before.find(m => m.sectionId === id)?.sectionName ?? null;
-      const serviceName = (id: string | null | undefined) => (id ? catalog.services.find(s => s.serviceId === id)?.serviceName
-        ?? before.find(m => m.serviceId === id)?.serviceName ?? null : null);
+        .where(and(eq(nbiAreaMappings.ownerId, ownerId), inArray(nbiAreaMappings.spaceId, ids)));
+      const sectionName = (spaceId: number, id: string) => catalog.sections.find(s => s.sectionId === id)?.sectionName
+        ?? before.find(m => m.spaceId === spaceId && m.sectionId === id)?.sectionName
+        ?? before.find(m => m.connectionKey === connectionKey && m.sectionId === id)?.sectionName ?? null;
+      const serviceName = (spaceId: number, id: string | null | undefined) => (id ? catalog.services.find(s => s.serviceId === id)?.serviceName
+        ?? before.find(m => m.spaceId === spaceId && m.serviceId === id)?.serviceName
+        ?? before.find(m => m.connectionKey === connectionKey && m.serviceId === id)?.serviceName ?? null : null);
       const toInsert = input.rows.filter(r => r.sectionId).map(r => ({
         ownerId,
         spaceId: r.spaceId,
         spaceName: names.get(r.spaceId)!,
         connectionKey,
         sectionId: r.sectionId!,
-        sectionName: sectionName(r.sectionId!),
+        sectionName: sectionName(r.spaceId, r.sectionId!),
         serviceId: r.serviceId ?? null,
-        serviceName: serviceName(r.serviceId),
+        serviceName: serviceName(r.spaceId, r.serviceId),
         keepClear: r.keepClear,
         // Extra time only widens the keep-clear check, so it means nothing
         // without it.
