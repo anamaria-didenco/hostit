@@ -249,8 +249,8 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
         </p>
         <p>
           <strong className="text-ink/90">Keep clear</strong> means VenueFlow checks Now Book It for the whole event, plus
-          the extra time you set, and tells you if guests can still book that area online. These checks start when
-          sending starts.
+          the extra time you set, and tells you if guests can still book that area online. In Preview only, what it
+          finds goes in the sync log; alerts start once you send for real.
         </p>
       </div>
 

@@ -142,7 +142,7 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
     if (value === "live") {
       const ok = confirm(
         "Send for real?\n\n"
-        + "VenueFlow will add, move and cancel bookings in your Now Book It diary: each confirmed event goes into its area under the client's name and email, "
+        + "VenueFlow will add, move and cancel bookings in your Now Book It diary: each confirmed event goes into its area under the client's name, email and phone number, "
         + "it moves when the event's date, time, guests or space change, and it's cancelled when the event is cancelled or deleted.\n\n"
         + "Now Book It never messages your clients about these bookings. Your older booking-widget connection stops sending, so nothing is added twice. "
         + "Events confirmed before now aren't sent until you choose them under \"Send existing events\".",
@@ -373,7 +373,7 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
         <section aria-labelledby={`${uid}-opts`} className="border-t border-gold/20 pt-5 space-y-3">
           <h3 id={`${uid}-opts`} className="font-cormorant text-lg font-semibold text-ink">Function bookings in Now Book It</h3>
           <p className="font-dm text-[12px] text-ink/70 max-w-prose">
-            Only confirmed events are sent, under the client's name and email. Now Book It never sends them any messages about it.
+            Only confirmed events are sent, under the client's name, email and phone number. Now Book It never sends them any messages about it.
           </p>
           {conn.statuses.length === 0 && conn.tags.length === 0 ? (
             <p className="font-dm text-[13px] text-ink/70">Test the connection to fill these lists from Now Book It.</p>
