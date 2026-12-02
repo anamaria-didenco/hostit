@@ -1385,10 +1385,11 @@ function driftText(r: Pick<Reservation, "bookingDateTime" | "partySize">, sent: 
 }
 
 /** `sent`, with what the booking in Now Book It already has of what the
- *  event wants taken as done: its day, its time on that day, its guests (the
- *  owner made a change by hand that Now Book It wouldn't take from VenueFlow,
- *  a booking with a payment on it). Then it isn't shown as changed there. */
-function asWanted(sent: StoredSent, r: Pick<Reservation, "bookingDateTime" | "partySize">, want: DesiredReservation | null | undefined): StoredSent {
+ *  event wants taken as done: its day, its time on that day, its guests, the
+ *  client's name, email and phone (the owner made a change by hand that Now
+ *  Book It wouldn't take from VenueFlow, a booking with a payment on it).
+ *  Then it isn't shown as changed there. */
+function asWanted(sent: StoredSent, r: Pick<Reservation, "bookingDateTime" | "partySize" | "diner">, want: DesiredReservation | null | undefined): StoredSent {
   if (!want) return sent;
   let out = sent;
   const day = r.bookingDateTime?.slice(0, 10);
@@ -1398,6 +1399,17 @@ function asWanted(sent: StoredSent, r: Pick<Reservation, "bookingDateTime" | "pa
     if (time === want.startTime && (out.startTime !== time || out.slotTime !== time)) out = { ...out, startTime: time, slotTime: time };
   }
   if (typeof r.partySize === "number" && r.partySize === want.partySize && out.partySize !== r.partySize) out = { ...out, partySize: r.partySize };
+  // The client's details, as Now Book It writes them (any case for the
+  // email, any spacing for the phone).
+  const g = r.diner;
+  if (g) {
+    const f = want.fields;
+    const digits = (s: string | null | undefined) => (s ?? "").replace(/\D/g, "");
+    if (f.firstName && g.firstName === f.firstName && out.firstName !== f.firstName) out = { ...out, firstName: f.firstName };
+    if (f.lastName && g.lastName === f.lastName && out.lastName !== f.lastName) out = { ...out, lastName: f.lastName };
+    if (f.email && g.email?.toLowerCase() === f.email.toLowerCase() && out.email !== f.email) out = { ...out, email: f.email };
+    if (f.mobileNumber && digits(g.phone) === digits(f.mobileNumber) && out.mobileNumber !== f.mobileNumber) out = { ...out, mobileNumber: f.mobileNumber };
+  }
   return out;
 }
 

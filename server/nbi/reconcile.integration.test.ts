@@ -969,6 +969,28 @@ d("Now Book It: reconcile against the fake (DB)", () => {
         await nbiDailySweep({ ownerId: OWNER });
         await done(id, link.nbiReservationId!, DAY, before);
       });
+
+      it("the client's name, email and phone, as Now Book It writes them", async () => {
+        const x = await db();
+        const [contact] = await x.insert(contacts).values({ ownerId: OWNER, firstName: "Mere", email: "mere@example.test", phone: "021 555 0101" }).returning();
+        const id = await event({ guestCount: 4, contactId: contact.id });
+        await reconcileBooking(OWNER, id);
+        const [link] = await linksOf(id);
+        fake.failNext(PAID);
+        await setEvent(id, { lastName: "Testkai-Hart", email: "Mere.New@example.test" });
+        await x.update(contacts).set({ phone: "021 555 0199" }).where(eq(contacts.id, contact.id));
+        expect((await reconcileBooking(OWNER, id)).lines.map(l => l.summary).join("\n")).toMatch(/not changed \(client's details\): .*Make this change in Now Book It yourself/);
+        fake.editDinerInDiary(link.nbiReservationId!, { lastName: "Testkai-Hart", email: "mere.new@example.test", phone: "+64 21 555 0199" });
+        fake.markPaid(link.nbiReservationId!);
+        const before = fake.writes().length;
+        await nbiDailySweep({ ownerId: OWNER });
+        expect(fake.writes().length).toBe(before);
+        expect(await linksOf(id)).toMatchObject([{ state: "live", nbiReservationId: link.nbiReservationId, driftNote: null, refusedHash: null }]);
+        expect(await alerts(NBI_ALERT_KINDS.changed)).toEqual([]);
+        expect((await alerts(NBI_ALERT_KINDS.conflict)).map(a => !!a.readAt)).toEqual([true]);
+        expect((await reconcileBooking(OWNER, id, { checkDrift: true, checkAreas: true })).lines).toEqual([]);
+        expect(fake.writes().length).toBe(before);
+      });
     });
 
     it("moved by hand to a day the event isn't on: shown as a change there; cancelling the event cancels the moved booking", async () => {

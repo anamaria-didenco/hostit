@@ -751,6 +751,12 @@ export function createFakeNbi(opts: FakeNbiOptions = {}) {
       const r = resvOf(venueId).get(id);
       if (r) { r.status = "X"; r.statusId = "status_cancelled"; r.updatedAt = now().toISOString(); }
     },
+    /** Staff change the client's details in Now Book It's own diary, as
+     *  they type them (even on a paid booking): not a request through the API. */
+    editDinerInDiary(id: string, diner: NonNullable<Reservation["diner"]>, venueId = DEMO_VENUE_ID) {
+      const r = resvOf(venueId).get(id);
+      if (r) { r.diner = { ...(r.diner ?? {}), ...diner }; r.updatedAt = now().toISOString(); }
+    },
     reset() { reservations.clear(); requests.length = 0; faults.length = 0; },
   };
 }
