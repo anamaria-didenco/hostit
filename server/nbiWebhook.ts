@@ -11,9 +11,27 @@
 
 import { Request, Response } from "express";
 import { getDb } from "./db";
-import { bookings, venueSettings, leadActivity } from "../drizzle/schema";
-import { eq, and } from "drizzle-orm";
-import { NBI_IMPORT_EVENT_TYPE } from "../shared/conversion";
+import { bookings, venueSettings, leadActivity, nbiConnections, nbiLinks } from "../drizzle/schema";
+import { eq, and, or, sql } from "drizzle-orm";
+import { NBI_IMPORT_EVENT_TYPE, isImportedBooking } from "../shared/conversion";
+
+/** A Now Book It reference VenueFlow's new connection puts in its notes. */
+const PLATFORM_REF_RE = /VF#\d+-[a-z0-9]{4}/;
+
+/** Is this Now Book It booking one the new connection made (now or before a
+ *  date move), so it must not come back into VenueFlow as an import? */
+async function isPlatformReservation(db: NonNullable<Awaited<ReturnType<typeof getDb>>>, ownerId: number, id: string): Promise<boolean> {
+  const asList = JSON.stringify([id]);
+  const [row] = await db.select({ id: nbiLinks.id }).from(nbiLinks).where(and(
+    eq(nbiLinks.ownerId, ownerId),
+    or(
+      eq(nbiLinks.nbiReservationId, id),
+      sql`${nbiLinks.previousReservationIds} @> ${asList}::jsonb`,
+      sql`${nbiLinks.toCancelIds} @> ${asList}::jsonb`,
+    ),
+  )).limit(1);
+  return !!row;
+}
 
 interface NbiWebhookBody {
   event?: string;
@@ -136,6 +154,26 @@ export async function handleNbiWebhook(req: Request, res: Response) {
       .where(and(eq(bookings.ownerId, venue.ownerId), eq(bookings.nbiBookingId, nbiBookingIdStr)))
       .limit(1);
     existingByNbiId = row ?? null;
+  }
+
+  // While the new Now Book It connection is on (Preview only or Send for
+  // real), this older route must not fight it: VenueFlow's own bookings
+  // there never come back as imports, and only rows that were imports are
+  // ever changed or cancelled here. Otherwise an edit in Now Book It would
+  // rewrite a function's date, guests and space, the new connection would
+  // send that back, and so on.
+  const [platform] = await db.select({ mode: nbiConnections.mode }).from(nbiConnections)
+    .where(eq(nbiConnections.ownerId, venue.ownerId)).limit(1);
+  if (platform && platform.mode !== "off") {
+    const notesText = String(pick<string>(b, ["notes", "specialRequests", "comments", "message"]) ?? "");
+    if (PLATFORM_REF_RE.test(notesText) || (nbiBookingIdStr && await isPlatformReservation(db, venue.ownerId, nbiBookingIdStr))) {
+      res.json({ ok: true, action: "ignored", reason: "platform_reservation" });
+      return;
+    }
+    if (existingByNbiId && !isImportedBooking(existingByNbiId)) {
+      res.json({ ok: true, action: "ignored", reason: "not_an_import" });
+      return;
+    }
   }
 
   // Cancellation

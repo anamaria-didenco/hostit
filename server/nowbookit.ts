@@ -358,6 +358,9 @@ export async function createNbiBooking(
  *  - On success, writes `nbiBookingId` back onto the booking.
  *  - Never throws — failures are logged and returned in the result.
  */
+export const NBI_PLATFORM_LIVE_MESSAGE =
+  "The new Now Book It connection is sending events for real, so the older booking widget doesn't send them too.";
+
 export async function pushBookingToNbi(
   bookingId: number,
   ownerId: number,
@@ -371,6 +374,18 @@ export async function pushBookingToNbi(
     if (!db) {
       console.warn(`[NBI push:${opts.source}] booking ${bookingId} skipped — database unavailable`);
       return { pushed: false, reason: 'db_unavailable' };
+    }
+    // The new Now Book It connection (server/nbi) sending for real replaces
+    // this widget push, so an event isn't added twice. Off and Preview only
+    // leave it running exactly as before.
+    {
+      const { nbiConnections } = await import('../drizzle/schema');
+      const [conn] = await db.select({ mode: nbiConnections.mode }).from(nbiConnections)
+        .where(eq(nbiConnections.ownerId, ownerId)).limit(1);
+      if (conn?.mode === 'live') {
+        console.log(`[NBI push:${opts.source}] booking ${bookingId} skipped — the new Now Book It connection is sending for real`);
+        return { pushed: false, reason: 'platform_live', error: NBI_PLATFORM_LIVE_MESSAGE };
+      }
     }
 
     const [booking] = await db.select().from(bookings)
