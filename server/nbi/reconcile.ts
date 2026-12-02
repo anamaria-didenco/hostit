@@ -410,7 +410,7 @@ async function alertRefused(run: Run, d: DesiredReservation, r: Refusal, doing: 
   const b = run.data.booking;
   await raiseNbiAlert(run.ctx.ownerId, {
     kind: NBI_ALERT_KINDS.conflict,
-    title: `Now Book It couldn't ${doing} ${run.who} in ${d.sectionName} (${dayLabel(d.date)})`,
+    title: `Now Book It couldn't ${doing} ${midSentence(run.who)} in ${d.sectionName} (${dayLabel(d.date)})`,
     body: `${r.text}\n\nVenueFlow won't try this again until the event changes. To try again now, open the event and press "Send now".`,
     bookingId: b?.id ?? null,
     dedupe: [run.plan.bookingId, d.sectionId, d.hash, doing],
@@ -669,7 +669,7 @@ async function markCancelledInNbi(run: Run, link: NbiLink, how: string) {
   const b = run.data.booking;
   await raiseNbiAlert(run.ctx.ownerId, {
     kind: NBI_ALERT_KINDS.changed,
-    title: `${run.who}'s Now Book It booking in ${link.sectionName ?? "its area"} was ${how} in Now Book It`,
+    title: `Booking for ${midSentence(run.who)} in ${link.sectionName ?? "its area"} was ${how} in Now Book It`,
     body: `In Now Book It's diary, this booking was ${how}. VenueFlow hasn't changed the event, and won't add the booking again by itself.\n\nWhat to do: if the function is still going ahead as planned, open it and press "Send again" in the Now Book It panel. If the change in Now Book It was right, update the event in VenueFlow to match.`,
     bookingId: b?.id ?? null,
     dedupe: [link.id, link.nbiReservationId, how],
@@ -692,8 +692,8 @@ async function cancelLink(run: Run, link: NbiLink, why: string) {
         note = "Now Book It won't cancel a booking with a payment on it. Cancel it in Now Book It yourself.";
         if (!run.ctx.preview) {
           await raiseNbiAlert(run.ctx.ownerId, {
-            kind: NBI_ALERT_KINDS.conflict,
-            title: `Cancel ${run.who}'s booking in Now Book It yourself (${link.sectionName ?? "its area"})`,
+            kind: NBI_ALERT_KINDS.cancelByHand,
+            title: `Cancel ${midSentence(run.who)}'s booking in Now Book It yourself (${[link.sectionName, sentOf(link) ? dayLabel(sentOf(link)!.date) : null].filter(Boolean).join(", ") || "its area"})`,
             body: `${note}${ne.requestId ? ` (Now Book It reference ${ne.requestId})` : ""}`,
             bookingId: run.data.booking ? run.data.booking.id : null,
             dedupe: [link.id, id, "cancel"],
@@ -1108,6 +1108,20 @@ async function raiseProblems(run: Run) {
   });
 }
 
+/** A cancelled event the older booking widget sent: VenueFlow can't cancel
+ *  that booking, so the owner is told once to do it in Now Book It. */
+async function legacyCancelled(run: Run) {
+  const b = run.data.booking!;
+  const day = dayLabel(localStamp(new Date(b.eventDate), run.ctx.tz).slice(0, 10));
+  await raiseNbiAlert(run.ctx.ownerId, {
+    kind: NBI_ALERT_KINDS.cancelByHand,
+    title: `Cancel ${midSentence(run.who)}'s booking in Now Book It yourself (${day})`,
+    body: `This function is cancelled in VenueFlow. The older booking-widget connection added it to Now Book It${b.nbiBookingId && !b.nbiBookingId.startsWith("manual-sync") ? ` (its number there: ${b.nbiBookingId})` : ""}, and VenueFlow can't cancel bookings made that way.\n\nWhat to do: find it in Now Book It's diary on ${day} and cancel it there.`,
+    bookingId: b.id,
+    dedupe: [b.id, b.nbiBookingId, "legacy_cancel"],
+  });
+}
+
 // ─── Live run ────────────────────────────────────────────────────────────────
 
 async function liveRun(run: Run) {
@@ -1131,6 +1145,7 @@ async function liveRun(run: Run) {
   }
   if (plan.kind === "leave") {
     if (active().length) await raiseProblems(run);
+    if (plan.reason === "legacy" && run.data.booking?.status === "cancelled") await legacyCancelled(run);
     return;
   }
   // "Send now": what Now Book It refused before is tried again.
@@ -1262,6 +1277,11 @@ async function previewRun(run: Run) {
 
 // ─── Entry point ─────────────────────────────────────────────────────────────
 
+/** "a function" inside a sentence; a client's name as it is. */
+export function midSentence(who: string): string {
+  return /^A [a-z]/.test(who) ? `a${who.slice(1)}` : who;
+}
+
 /** Work out and (unless Preview only) send what Now Book It should have for
  *  one event. Never throws for Now Book It failures: the result says what to
  *  do next (retry at a time, or paused). Callers serialise per event. */
@@ -1272,7 +1292,7 @@ export async function reconcileBooking(ownerId: number, bookingId: number, opts:
   const plan = planFor(ctx, data, bookingId, { explicitSend: opts.explicitSend });
   const run: Run = {
     ctx, data, plan, opts, lines: [], links: new Map(data.links.map(l => [l.id, l])), touched: new Set(),
-    today: localStamp(ctx.now, ctx.tz).slice(0, 10), who: eventName(data.booking?.firstName),
+    today: localStamp(ctx.now, ctx.tz).slice(0, 10), who: data.booking ? eventName(data.booking.firstName) : "A deleted function",
   };
   const writesPaused = ctx.writesPaused && ctx.row.mode === "live" && !opts.forcePreview;
   let result: ReconcileResult = { outcome: "done", lines: run.lines, plan, preview: ctx.preview, writesPaused };

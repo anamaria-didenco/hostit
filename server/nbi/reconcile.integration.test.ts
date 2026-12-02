@@ -13,7 +13,8 @@ import { reconcileBooking } from "./reconcile";
 import { claimDue, finishClaim } from "./queue";
 import { nbiDailySweep, processNbiQueue } from "./jobs";
 import { nbiDedupeKey, raiseNbiAlert, NBI_ALERT_KINDS } from "./alerts";
-import { REF_TOKEN_RE } from "./plan";
+import { dayLabel, REF_TOKEN_RE } from "./plan";
+import { getNeedsAttention } from "../needsAttention";
 
 /**
  * The reconcile engine against a real database and the in-process fake Now
@@ -489,6 +490,31 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     await setEvent(id, { guestCount: 30, status: "cancelled" });
     await reconcileBooking(OWNER, id);
     expect(fake.requests).toEqual([]);
+    // Cancelled while sending for real: the owner is told once to cancel it
+    // in Now Book It herself, and it shows on the Overview.
+    const [a] = await alerts("nbi_cancel_by_hand");
+    expect(a.title).toMatch(/^Cancel Mere's function's booking in Now Book It yourself/);
+    expect(a.body).toMatch(/older booking-widget connection added it to Now Book It \(its number there: 88112\)/);
+    await reconcileBooking(OWNER, id);
+    expect(await alerts("nbi_cancel_by_hand")).toHaveLength(1);
+    const na = await getNeedsAttention(OWNER);
+    expect(na.alerts.items.map(x => x.title)).toContain(a.title);
+  });
+
+  it("a booking Now Book It won't cancel (a payment on it): the owner is told, and the Overview shows it although the event is cancelled", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    const [link] = await linksOf(id);
+    fake.markPaid(link.nbiReservationId!);
+    await setEvent(id, { status: "cancelled" });
+    await reconcileBooking(OWNER, id);
+    const [a] = await alerts("nbi_cancel_by_hand");
+    expect(a.title).toBe(`Cancel Mere's function's booking in Now Book It yourself (Courtyard, ${dayLabel(DAY)})`);
+    const na = await getNeedsAttention(OWNER);
+    expect(na.alerts.items.find(x => x.title === a.title)).toMatchObject({ kind: "nbi_cancel_by_hand" });
+    // Kept until read.
+    await (await db()).update(venueNotifications).set({ readAt: new Date() }).where(eq(venueNotifications.id, a.id));
+    expect((await getNeedsAttention(OWNER)).alerts.items.find(x => x.title === a.title)).toBeUndefined();
   });
 
   it("a booking imported from Now Book It is never sent back", async () => {

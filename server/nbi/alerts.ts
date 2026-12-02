@@ -25,6 +25,10 @@ export const NBI_ALERT_KINDS = {
   needsMapping: "nbi_needs_mapping",
   /** Someone changed or cancelled an event's booking in Now Book It. */
   changed: "nbi_changed",
+  /** A cancelled (or deleted) event still has a booking in Now Book It that
+   *  VenueFlow can't cancel: the owner cancels it there. Shown until read,
+   *  although the event itself is cancelled. */
+  cancelByHand: "nbi_cancel_by_hand",
 } as const;
 export type NbiAlertKind = (typeof NBI_ALERT_KINDS)[keyof typeof NBI_ALERT_KINDS];
 

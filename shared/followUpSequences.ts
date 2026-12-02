@@ -241,4 +241,5 @@ export const ALERT_KIND_LABELS: { kind: string; label: string }[] = [
   { kind: "nbi_changed", label: "Someone changed or cancelled a function's booking in Now Book It" },
   { kind: "nbi_needs_mapping", label: "An event needs a fix before Now Book It can be kept up to date" },
   { kind: "nbi_auth", label: "Now Book It refused VenueFlow's key" },
+  { kind: "nbi_cancel_by_hand", label: "A cancelled function's booking needs cancelling in Now Book It" },
 ];

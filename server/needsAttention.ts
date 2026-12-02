@@ -11,7 +11,7 @@ import { getDb } from "./db";
 import { bookings, leads, nbiLinks, runsheets, tasks, venueNotifications, venueSettings, proposals, xeroInvoices } from "../drizzle/schema";
 
 /** Now Book It alerts the Overview lists (server/nbi/alerts.ts). */
-const NBI_OVERVIEW_KINDS = ["nbi_area_open", "nbi_conflict", "nbi_move_failed", "nbi_changed", "nbi_needs_mapping", "nbi_auth"];
+const NBI_OVERVIEW_KINDS = ["nbi_area_open", "nbi_conflict", "nbi_move_failed", "nbi_changed", "nbi_needs_mapping", "nbi_auth", "nbi_cancel_by_hand"];
 import { zonedYmd, zonedMidnight } from "./availability";
 import { eventDayKey, startTimeOf, DEFAULT_VENUE_TZ } from "@shared/eventDate";
 import { CLOSED_LEAD_STATUSES, leadDatePassed } from "@shared/followUp";
@@ -285,6 +285,8 @@ export async function getNeedsAttention(ownerId: number, now: Date = new Date())
   }
   const alertAll: AlertItem[] = unread.filter(n => {
     if (n.kind === "nbi_area_open") return n.bookingId != null && nbiStillOpen.has(n.bookingId);
+    // About a cancelled (or deleted) event by nature: shown until read.
+    if (n.kind === "nbi_cancel_by_hand") return true;
     if (n.kind.startsWith("nbi_")) return n.bookingId == null || nbiLiveEvents.has(n.bookingId);
     if (n.kind === "double_booking") return n.bookingId != null && flagged.has(n.bookingId);
     if (n.kind === "hold_expiring") return n.leadId != null && holding.has(n.leadId);

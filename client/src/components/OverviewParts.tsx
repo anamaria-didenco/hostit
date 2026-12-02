@@ -57,6 +57,7 @@ const NBI_SIGNALS: Record<string, string> = {
   nbi_changed: "Changed in Now Book It",
   nbi_needs_mapping: "Now Book It to-do",
   nbi_auth: "Now Book It key",
+  nbi_cancel_by_hand: "Cancel in Now Book It",
 };
 
 export function OvHead({ title, meta, action, as: H = "h2" }: { title: string; meta?: React.ReactNode; action?: React.ReactNode; as?: "h2" | "h3" }) {
