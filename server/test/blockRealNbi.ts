@@ -2,8 +2,9 @@
  * Vitest setup file (vitest.config.ts → test.setupFiles): no test may ever
  * reach a real NowBookIt server. Any request to a *.nowbookit.com host —
  * through fetch, node's http / https modules (which axios and most other
- * clients use underneath), http2, or a raw net / tls socket — throws before a
- * connection is made.
+ * clients use underneath), http2, or a raw net / tls socket (made by
+ * net.connect, or with new net.Socket() and connected after) — throws before
+ * a connection is made.
  *
  * Tests talk to the in-process fake instead (server/nbi/testing/fakeNbi.ts).
  */
@@ -123,6 +124,25 @@ function guardConnector<T extends object>(mod: T, names: (keyof T)[]): void {
 guardConnector(net, ["connect", "createConnection"]);
 guardConnector(tls, ["connect"]);
 guardConnector(http2, ["connect"]);
+
+// Every net and tls socket connects through net.Socket.prototype.connect,
+// including `new net.Socket().connect(...)`: (options), (port, host) or
+// net.connect's own [options, callback] pair. A path is a local pipe.
+const SocketProto = net.Socket.prototype as net.Socket & { connect: Connector & { __nbiGuard?: boolean } };
+if (!SocketProto.connect.__nbiGuard) {
+  const realConnect = SocketProto.connect;
+  const guarded = function connect(this: net.Socket, ...args: unknown[]) {
+    const [a, b] = Array.isArray(args[0]) ? (args[0] as unknown[]) : args;
+    if (typeof a === "number" || (typeof a === "string" && /^\d+$/.test(a))) {
+      if (typeof b === "string" && isNowBookItHost(b)) throw new Error(`${BLOCKED_NBI_MESSAGE} (${b})`);
+    } else if (a && typeof a === "object") {
+      assertNotNbi(a);
+    }
+    return realConnect.apply(this, args);
+  } as Connector & { __nbiGuard?: boolean };
+  guarded.__nbiGuard = true;
+  SocketProto.connect = guarded as typeof SocketProto.connect;
+}
 
 // Named ESM imports (`import { request } from "node:https"`) see the patch too.
 syncBuiltinESMExports();
