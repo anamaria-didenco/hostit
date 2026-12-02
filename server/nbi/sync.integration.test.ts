@@ -396,6 +396,28 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     expect(imp.json).toMatchObject({ action: "updated" });
   });
 
+  it("the older inbound webhook never imports a booking the new connection is still sending, or has sent", async () => {
+    const ours = await event();
+    const x = await db();
+    // A create is out and its answer isn't back yet: only the pending marks exist.
+    await x.insert(nbiLinks).values({
+      ownerId: OWNER, bookingId: ours, linkKey: "section:section_courtyard", connectionKey: "uat:1001", sectionId: "section_courtyard",
+      refToken: "VF#1-abcd", pendingRefToken: "VF#1-abcd", pendingRefDate: DAY, pendingSent: { date: DAY, slotTime: "18:00:00", partySize: 10 }, state: "pending",
+    });
+    const early = await oldWebhook({ event: "booking.created", booking: { id: "60001", firstName: "Ana", email: "ana@example.test", date: DAY, time: "18:00", covers: 10 } });
+    expect(early.json).toMatchObject({ action: "ignored", reason: "platform_reservation" });
+    // Sent: matched by day, time and guests, or by Now Book It's reference.
+    await x.update(nbiLinks).set({ state: "live", nbiReservationId: "booking_y", bookingRef: "90000077", pendingRefToken: null, pendingRefDate: null, pendingSent: null, sent: { date: DAY, slotTime: "18:00:00", partySize: 10 } }).where(eq(nbiLinks.bookingId, ours));
+    const late = await oldWebhook({ event: "booking.created", booking: { id: "60002", firstName: "Ana", email: "ana@example.test", date: DAY, time: "18:00", covers: 10 } });
+    expect(late.json).toMatchObject({ action: "ignored", reason: "platform_reservation" });
+    const byRef = await oldWebhook({ event: "booking.created", booking: { id: "60003", reference: "90000077", firstName: "Ana", email: "ana@example.test", date: DAY, time: "19:30", covers: 10 } });
+    expect(byRef.json).toMatchObject({ action: "ignored", reason: "platform_reservation" });
+    // A restaurant booking that day for other numbers is still imported.
+    const other = await oldWebhook({ event: "booking.created", booking: { id: "60004", firstName: "Guest", email: "guest@example.test", date: DAY, time: "18:00", covers: 2 } });
+    expect(other.json).toMatchObject({ action: "created" });
+    expect((await x.select().from(bookings).where(eq(bookings.ownerId, OWNER))).filter(r => r.eventType === NBI_IMPORT_EVENT_TYPE)).toHaveLength(1);
+  });
+
   it("the older inbound webhook is unchanged when the new connection is Off", async () => {
     await connect("off");
     const ours = await event({ nbiBookingId: "77003", leadId: 6 });
