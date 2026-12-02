@@ -29,6 +29,22 @@ Calling convention:
 - **getNbiWebhookUrl** `mutation` _(auth)_
 - **regenerateNbiWebhookSecret** `?` _(auth)_
 
+## nbi
+
+Now Book It platform API connection (Settings → Integrations). **Owner only** for
+reads and changes (team-link and staff sessions get `FORBIDDEN`). The API key is
+stored encrypted and never returned: only `apiKeyLast4`. Source: `server/nbi/router.ts`.
+
+- **getConnection** `query` _(owner)_ — mode, system (`production`/`uat`), venue id, key saved + last 4, last test result in plain words, updates (webhooks) state, chosen status and tag, the venue's statuses and tags
+- **saveKey** `mutation` _(owner)_ — input: `{ venueId: string, apiKey?: string, env: "production" | "uat" }` (the key may be left out to change only the venue or system once one is saved)
+- **removeKey** `mutation` _(owner)_ — forgets the key and turns the connection off
+- **testConnection** `mutation` _(owner)_ — reads statuses, tags, one availability check and the webhooks event list; writes nothing to Now Book It
+- **refreshAreas** `mutation` _(owner)_ — scans availability for the next 4 weeks (party of 2, then 1) to find the venue's areas and services
+- **listAreas** `query` _(owner)_ — active VenueFlow spaces, the area chosen for each, and the areas/services found
+- **saveMappings** `mutation` _(owner)_ — input: `{ rows: [{ spaceId, sectionId | null, serviceId?, keepClear, setupMinutes, packdownMinutes, includeDiaryOnlyTables }] }`; replaces only the listed spaces
+- **setOptions** `mutation` _(owner)_ — input: `{ confirmedStatusId?: string | null, functionTagId?: string | null }` (from the venue's own lists)
+- **setMode** `mutation` _(owner)_ — input: `{ mode: "off" | "preview" }` (`"live"` is refused for now)
+
 ## spaces
 
 - **list** `?` _(auth)_

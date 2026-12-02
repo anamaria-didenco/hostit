@@ -15,6 +15,7 @@ import { SMTP_TIMEOUTS } from "@shared/emailDelivery";
 import { leadAccessToken, isValidLeadAccessToken } from "./leadToken";
 import { publicBaseUrl } from "./publicUrl";
 import { followUpsRouter } from "./followUpsRouter";
+import { nbiRouter } from "./nbi/router";
 import { advanceAfterReply, recordVenueReply, replyFields } from "./venueReply";
 import { inboxRouter } from "./inboxRouter";
 import { zonedDayBoundUtc } from "@shared/tz";
@@ -10657,5 +10658,8 @@ Return ONLY valid JSON.`;
 
   // ─── Speed-to-lead + automatic follow-ups (Settings → Follow-ups) ──────────
   followUps: followUpsRouter,
+
+  // ─── Now Book It platform API (Settings → Integrations, owner only) ────────
+  nbi: nbiRouter,
 });
 export type AppRouter = typeof appRouter;

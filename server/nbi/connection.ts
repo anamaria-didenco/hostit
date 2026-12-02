@@ -1,0 +1,141 @@
+/**
+ * The owner's Now Book It connection row (nbi_connections), its encrypted
+ * key, and the plain-language words the owner sees about it.
+ */
+import { eq } from "drizzle-orm";
+import { getDb } from "../db";
+import { nbiConnections, type NbiConnection } from "../../drizzle/schema";
+import { open, seal, UNREADABLE_KEY_MESSAGE } from "./secretBox";
+import {
+  createPlatformClient, defaultNbiLimiter, NbiError, type NbiRateLimiter, type NbiTransport, type PlatformClient, type WebhooksProbe,
+} from "./platformClient";
+import type { NbiEnv } from "./types";
+
+export type NbiMode = "off" | "preview" | "live";
+export type NbiStatus = "not_set" | "untested" | "ok" | "auth_failed" | "not_found" | "unreachable" | "error" | "key_unreadable";
+
+// ─── Test hooks ──────────────────────────────────────────────────────────────
+// Tests swap in the fake's in-process transport and turn pacing off. Nothing
+// else sets these.
+let transportOverride: NbiTransport | null = null;
+let limiterOverride: NbiRateLimiter | null | undefined = undefined;
+export function __setNbiTransportForTests(t: NbiTransport | null) { transportOverride = t; }
+export function __setNbiLimiterForTests(l: NbiRateLimiter | null | undefined) { limiterOverride = l; }
+
+// ─── Rows ────────────────────────────────────────────────────────────────────
+
+export async function getConnectionRow(ownerId: number): Promise<NbiConnection | null> {
+  const db = await getDb();
+  if (!db) return null;
+  const rows = await db.select().from(nbiConnections).where(eq(nbiConnections.ownerId, ownerId)).limit(1);
+  return rows[0] ?? null;
+}
+
+/** Insert or update the owner's row. */
+export async function saveConnection(ownerId: number, patch: Partial<Omit<NbiConnection, "id" | "ownerId" | "createdAt">>): Promise<NbiConnection> {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  const values = { ...patch, updatedAt: new Date() };
+  const [row] = await db.insert(nbiConnections).values({ ownerId, ...values })
+    .onConflictDoUpdate({ target: nbiConnections.ownerId, set: values })
+    .returning();
+  return row;
+}
+
+/** Binds the sealed key to its owner, so it can't be moved to another row. */
+export function apiKeyContext(ownerId: number): string {
+  return `nbi-api-key:owner:${ownerId}`;
+}
+
+export function sealApiKey(ownerId: number, apiKey: string): string {
+  return seal(apiKey, apiKeyContext(ownerId));
+}
+
+/** The saved key in clear, or null when there is none or it can't be read.
+ *  A key sealed with an older master key is sealed again with the current one. */
+export async function readApiKey(row: NbiConnection): Promise<{ key: string | null; unreadable: boolean }> {
+  if (!row.apiKeyEnc) return { key: null, unreadable: false };
+  const opened = open(row.apiKeyEnc, apiKeyContext(row.ownerId));
+  if (!opened.ok) return { key: null, unreadable: true };
+  if (opened.stale) {
+    try {
+      await saveConnection(row.ownerId, { apiKeyEnc: sealApiKey(row.ownerId, opened.value) });
+    } catch { /* keep the old sealing; it still opens */ }
+  }
+  return { key: opened.value, unreadable: false };
+}
+
+export function clientFor(row: Pick<NbiConnection, "env" | "venueId">, apiKey: string): PlatformClient {
+  return createPlatformClient({
+    env: (row.env === "uat" ? "uat" : "production") as NbiEnv,
+    venueId: row.venueId ?? "",
+    apiKey,
+    ...(transportOverride ? { transport: transportOverride } : {}),
+    limiter: limiterOverride === undefined ? defaultNbiLimiter : limiterOverride,
+  });
+}
+
+/** True when NBI_PLATFORM_BASE_URL points requests at a local test copy. */
+export function usingLocalTestServer(): boolean {
+  return !!(process.env.NBI_PLATFORM_BASE_URL ?? "").trim();
+}
+
+// ─── Words for the owner ─────────────────────────────────────────────────────
+
+export { UNREADABLE_KEY_MESSAGE };
+
+/** What a failed call means for the connection, in plain words. */
+export function describeFailure(e: unknown, venueId: string | null): { status: NbiStatus; message: string } {
+  const venue = venueId ? `venue ${venueId}` : "this venue";
+  if (!(e instanceof NbiError)) {
+    return { status: "error", message: "Something went wrong while checking Now Book It. Try again in a few minutes." };
+  }
+  const ref = e.requestId ? ` (Now Book It reference ${e.requestId})` : "";
+  switch (e.kind) {
+    case "auth":
+      return { status: "auth_failed", message: `Now Book It didn't accept this key for ${venue}. Check the venue ID, and that the key was made for this venue. If it still fails, create a new key in Now Book It and paste it here.` };
+    case "permission":
+      return { status: "auth_failed", message: `This key isn't allowed to do that in Now Book It. Make a new key with "Reservations" ticked.` };
+    case "not_found":
+      return { status: "not_found", message: `Now Book It doesn't know ${venue}. Check the venue ID.` };
+    case "rate_limited":
+      return { status: "error", message: "Now Book It asked VenueFlow to slow down. Try again in a minute." };
+    case "timeout":
+    case "unreachable":
+      return { status: "unreachable", message: "VenueFlow couldn't reach Now Book It just now. Try again in a few minutes." };
+    case "server":
+      return { status: "error", message: `Now Book It had a problem on their side${ref}. Try again later.` };
+    case "config":
+      return { status: "error", message: e.message };
+    default:
+      return { status: "error", message: `Now Book It refused the check${e.detail ? `: ${e.detail}` : ""}${ref}.` };
+  }
+}
+
+/** What the updates (webhooks) check found, in plain words. */
+export function describeWebhooks(state: WebhooksProbe | string | null | undefined): string | null {
+  switch (state) {
+    case "on":
+      return "Now Book It has switched on updates (webhooks) for your organisation. VenueFlow will use them in a later update.";
+    case "off":
+      return "Now Book It hasn't switched updates on yet, so changes made in Now Book It won't come back to VenueFlow. Email Now Book It and ask them to switch on webhooks for your organisation.";
+    case "no_permission":
+      return "Updates are on, but this key isn't allowed to manage them. Ask Now Book It to add the webhooks permission to your key.";
+    case "unknown":
+      return "VenueFlow couldn't check updates (webhooks) just now.";
+    default:
+      return null;
+  }
+}
+
+/** Minutes from the venue's "Buffer time" setting ("30 minutes", "1 hour",
+ *  "None"), used to pre-fill set-up and pack-down. */
+export function parseBufferMinutes(label: string | null | undefined): number {
+  const s = (label ?? "").trim().toLowerCase();
+  if (!s || s === "none") return 0;
+  const m = /^(\d+(?:\.\d+)?)\s*(minutes?|mins?|hours?|hrs?|h)\b/.exec(s);
+  if (!m) return 0;
+  const n = Number(m[1]);
+  const mins = m[2].startsWith("h") ? n * 60 : n;
+  return Math.max(0, Math.min(480, Math.round(mins)));
+}

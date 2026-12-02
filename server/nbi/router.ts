@@ -1,0 +1,347 @@
+/**
+ * Settings → Integrations → Now Book It (new connection): the venue's
+ * platform API key, the connection check, the venue's areas, which area each
+ * VenueFlow space goes to, and the Off / Preview only switch.
+ *
+ * Owner only, for reads as well as changes: the key acts on the venue's real
+ * diary. Staff logins are also refused by the "nbi." read prefix (trpc.ts).
+ * The key is never sent back to the browser — only its last 4 characters.
+ */
+import { z } from "zod";
+import { TRPCError } from "@trpc/server";
+import { and, eq, inArray } from "drizzle-orm";
+import { protectedProcedure, router, isAccountManager } from "../_core/trpc";
+import { getDb, getEventSpaces, getVenueSettings } from "../db";
+import { eventSpaces, nbiAreaMappings, type NbiConnection } from "../../drizzle/schema";
+import { currentKeyId, open, SecretBoxConfigError } from "./secretBox";
+import { probeWebhooks } from "./platformClient";
+import {
+  catalogStatuses, catalogTags, defaultConfirmedStatusId, readCatalog, scanCatalog, venueToday, type NbiCatalog,
+} from "./catalog";
+import {
+  apiKeyContext, clientFor, describeFailure, describeWebhooks, getConnectionRow, parseBufferMinutes, readApiKey, saveConnection,
+  sealApiKey, UNREADABLE_KEY_MESSAGE, usingLocalTestServer, type NbiMode, type NbiStatus,
+} from "./connection";
+
+export const NBI_OWNER_ONLY = "Only the venue owner can set up the Now Book It connection.";
+export const LIVE_NOT_YET = "Sending for real comes in the next update.";
+
+const ownerProcedure = protectedProcedure.use(({ ctx, next }) => {
+  if (!isAccountManager(ctx)) throw new TRPCError({ code: "FORBIDDEN", message: NBI_OWNER_ONLY });
+  return next();
+});
+
+// An id as Now Book It writes them ("section_main", "6247"): printable, no spaces.
+const nbiId = (what: string) => z.string().trim().min(1, `${what} is required.`).max(150, `${what} is too long.`)
+  .regex(/^[\x21-\x7e]+$/, `use the ${what.toLowerCase()} exactly as Now Book It shows it, with no spaces`);
+const blankToUndefined = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v);
+
+function canStoreKeys(): boolean {
+  try { currentKeyId(); return true; } catch { return false; }
+}
+
+function keyUnreadable(row: NbiConnection | null): boolean {
+  return !!row?.apiKeyEnc && !open(row.apiKeyEnc, apiKeyContext(row.ownerId)).ok;
+}
+
+/** Everything the Settings card shows. Never the key. */
+function connectionView(row: NbiConnection | null) {
+  const catalog = readCatalog(row?.catalog);
+  const unreadable = keyUnreadable(row);
+  const status: NbiStatus = unreadable ? "key_unreadable" : ((row?.status as NbiStatus) ?? "not_set");
+  return {
+    mode: ((row?.mode as NbiMode) ?? "off"),
+    env: (row?.env === "uat" ? "uat" : "production") as "production" | "uat",
+    venueId: row?.venueId ?? null,
+    keySaved: !!row?.apiKeyEnc,
+    apiKeyLast4: row?.apiKeyLast4 ?? null,
+    apiKeySetAt: row?.apiKeySetAt ?? null,
+    status,
+    statusMessage: unreadable ? UNREADABLE_KEY_MESSAGE : (row?.statusMessage ?? null),
+    lastTestedAt: row?.lastTestedAt ?? null,
+    webhooksStatus: row?.webhooksStatus ?? null,
+    webhooksMessage: describeWebhooks(row?.webhooksStatus),
+    confirmedStatusId: row?.confirmedStatusId ?? null,
+    suggestedConfirmedStatusId: defaultConfirmedStatusId(catalog.statuses),
+    functionTagId: row?.functionTagId ?? null,
+    statuses: catalog.statuses,
+    tags: catalog.tags,
+    catalogFetchedAt: row?.catalogFetchedAt ?? null,
+    /** Requests go to a local test copy of Now Book It (NBI_PLATFORM_BASE_URL). */
+    localTestServer: usingLocalTestServer(),
+    /** False when APP_SECRETS_KEY is set but not valid. */
+    canStoreKeys: canStoreKeys(),
+  };
+}
+export type NbiConnectionView = ReturnType<typeof connectionView>;
+
+async function venueTz(ownerId: number): Promise<string> {
+  const vs = await getVenueSettings(ownerId);
+  return vs?.timezone ?? "Pacific/Auckland";
+}
+
+/** The saved row with a readable key, or a result explaining why not. */
+async function readyConnection(ownerId: number) {
+  const row = await getConnectionRow(ownerId);
+  if (!row?.apiKeyEnc || !row.venueId) {
+    throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Save your Now Book It venue ID and API key first." });
+  }
+  const { key, unreadable } = await readApiKey(row);
+  if (unreadable || !key) {
+    await saveConnection(ownerId, { status: "key_unreadable", statusMessage: UNREADABLE_KEY_MESSAGE, lastTestedAt: new Date() });
+    return { row, failure: { status: "key_unreadable" as NbiStatus, message: UNREADABLE_KEY_MESSAGE } };
+  }
+  try {
+    return { row, client: clientFor(row, key) };
+  } catch (e) {
+    return { row, failure: describeFailure(e, row.venueId) };
+  }
+}
+
+function logFailure(what: string, ownerId: number, e: unknown) {
+  const x = e as { kind?: string; status?: number | null; requestId?: string | null };
+  console.warn(`[nbi] ${what} failed for owner ${ownerId}: ${x?.kind ?? "error"}${x?.status ? ` ${x.status}` : ""}${x?.requestId ? ` request ${x.requestId}` : ""}`);
+}
+
+export const nbiRouter = router({
+  getConnection: ownerProcedure.query(async ({ ctx }) => connectionView(await getConnectionRow(ctx.user.id))),
+
+  saveKey: ownerProcedure
+    .input(z.object({
+      venueId: z.string().trim().min(1, "Enter your Now Book It venue ID.").max(100, "That venue ID is too long.")
+        .regex(/^[A-Za-z0-9._-]+$/, "use the venue ID exactly as Now Book It shows it (letters and numbers, no spaces)"),
+      apiKey: z.preprocess(blankToUndefined, z.string().trim().max(500, "That key is too long.")
+        .regex(/^[\x21-\x7e]{8,}$/, "paste the whole key exactly as Now Book It showed it, with no spaces").optional()),
+      env: z.enum(["production", "uat"]),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const ownerId = ctx.user.id;
+      const row = await getConnectionRow(ownerId);
+      if (!input.apiKey && !row?.apiKeyEnc) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Paste your Now Book It API key." });
+      }
+      const venueChanged = !row || row.venueId !== input.venueId || row.env !== input.env;
+      const patch: Parameters<typeof saveConnection>[1] = { venueId: input.venueId, env: input.env };
+      if (input.apiKey) {
+        try {
+          patch.apiKeyEnc = sealApiKey(ownerId, input.apiKey);
+        } catch (e) {
+          if (e instanceof SecretBoxConfigError) {
+            throw new TRPCError({ code: "PRECONDITION_FAILED", message: "VenueFlow's server isn't set up to store keys safely yet. Ask whoever runs VenueFlow to check APP_SECRETS_KEY." });
+          }
+          throw e;
+        }
+        patch.apiKeyLast4 = input.apiKey.slice(-4);
+        patch.apiKeySetAt = new Date();
+      }
+      if (input.apiKey || venueChanged) {
+        patch.status = "untested";
+        patch.statusMessage = "Saved. Press \"Test connection\" to check it with Now Book It.";
+        patch.lastTestedAt = null;
+        patch.webhooksStatus = null;
+      }
+      if (row && venueChanged) {
+        // Areas, statuses and tags belong to the old venue or system.
+        patch.catalog = null;
+        patch.catalogFetchedAt = null;
+        patch.confirmedStatusId = null;
+        patch.functionTagId = null;
+        patch.mode = "off";
+      }
+      return connectionView(await saveConnection(ownerId, patch));
+    }),
+
+  removeKey: ownerProcedure.mutation(async ({ ctx }) => {
+    const row = await getConnectionRow(ctx.user.id);
+    if (!row) return connectionView(null);
+    return connectionView(await saveConnection(ctx.user.id, {
+      apiKeyEnc: null, apiKeyLast4: null, apiKeySetAt: null, mode: "off",
+      status: "not_set", statusMessage: null, lastTestedAt: null, webhooksStatus: null,
+    }));
+  }),
+
+  testConnection: ownerProcedure.mutation(async ({ ctx }) => {
+    const ownerId = ctx.user.id;
+    const ready = await readyConnection(ownerId);
+    if (!ready.client) {
+      await saveConnection(ownerId, { status: ready.failure!.status, statusMessage: ready.failure!.message, lastTestedAt: new Date() });
+      return { ok: false, ...ready.failure!, connection: connectionView(await getConnectionRow(ownerId)) };
+    }
+    const { row, client } = ready;
+    let statuses, tags;
+    try {
+      statuses = await client.getReservationStatuses();
+      tags = await client.getTags();
+      // Proves the key works for this venue's bookings too.
+      await client.getAvailability({ startDate: venueToday(await venueTz(ownerId)), partySize: 2 });
+    } catch (e) {
+      logFailure("connection test", ownerId, e);
+      const f = describeFailure(e, row.venueId);
+      const saved = await saveConnection(ownerId, { status: f.status, statusMessage: f.message, lastTestedAt: new Date() });
+      return { ok: false, ...f, connection: connectionView(saved) };
+    }
+    const probe = await probeWebhooks(client);
+    const catalog: NbiCatalog = { ...readCatalog(row.catalog), statuses: catalogStatuses(statuses), tags: catalogTags(tags) };
+    const where = client.isLocal ? " (a local test copy)" : row.env === "uat" ? " (test system)" : "";
+    const message = `Connected to Now Book It${where} for venue ${row.venueId}. Found ${catalog.statuses.length} booking statuses and ${catalog.tags.length} tags.`;
+    const saved = await saveConnection(ownerId, {
+      status: "ok", statusMessage: message, lastTestedAt: new Date(), webhooksStatus: probe.state, catalog,
+    });
+    return { ok: true, status: "ok" as NbiStatus, message, connection: connectionView(saved) };
+  }),
+
+  refreshAreas: ownerProcedure.mutation(async ({ ctx }) => {
+    const ownerId = ctx.user.id;
+    const ready = await readyConnection(ownerId);
+    if (!ready.client) {
+      await saveConnection(ownerId, { status: ready.failure!.status, statusMessage: ready.failure!.message });
+      return { ok: false, message: ready.failure!.message, sectionCount: 0, serviceCount: 0 };
+    }
+    const { row, client } = ready;
+    const previous = readCatalog(row.catalog);
+    let catalog: NbiCatalog;
+    try {
+      catalog = await scanCatalog(client, venueToday(await venueTz(ownerId)), previous);
+    } catch (e) {
+      logFailure("area scan", ownerId, e);
+      const f = describeFailure(e, row.venueId);
+      await saveConnection(ownerId, { status: f.status, statusMessage: f.message, lastTestedAt: new Date() });
+      return { ok: false, message: f.message, sectionCount: previous.sections.length, serviceCount: previous.services.length };
+    }
+    const fresh = catalog.sections.filter(s => !previous.sections.some(p => p.sectionId === s.sectionId)).length;
+    const patch: Parameters<typeof saveConnection>[1] = { catalog, catalogFetchedAt: new Date() };
+    if (row.status !== "ok") {
+      patch.status = "ok";
+      patch.statusMessage = `Connected to Now Book It for venue ${row.venueId}.`;
+      patch.lastTestedAt = new Date();
+    }
+    await saveConnection(ownerId, patch);
+    const seenNow = catalog.sections.filter(s => !previous.sections.some(p => p.sectionId === s.sectionId && p.lastSeenAt === s.lastSeenAt)).length;
+    const message = catalog.sections.length === 0
+      ? "Now Book It didn't show any areas for the next 4 weeks. If you know an area's ID, enter it by hand."
+      : `Found ${seenNow} area${seenNow === 1 ? "" : "s"} and ${catalog.services.length} service${catalog.services.length === 1 ? "" : "s"} in Now Book It for the next 4 weeks${fresh ? ` (${fresh} new)` : ""}.`;
+    return { ok: true, message, sectionCount: catalog.sections.length, serviceCount: catalog.services.length };
+  }),
+
+  listAreas: ownerProcedure.query(async ({ ctx }) => {
+    const ownerId = ctx.user.id;
+    const db = await getDb();
+    const [row, spaces, vs] = await Promise.all([getConnectionRow(ownerId), getEventSpaces(ownerId), getVenueSettings(ownerId)]);
+    const mappings = db ? await db.select().from(nbiAreaMappings).where(eq(nbiAreaMappings.ownerId, ownerId)) : [];
+    const catalog = readCatalog(row?.catalog);
+    const active = new Set(spaces.map(s => s.id));
+    return {
+      spaces: spaces
+        .map(s => ({ id: s.id, name: s.name, maxCapacity: s.maxCapacity ?? null }))
+        .sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" })),
+      mappings: mappings.map(m => ({
+        spaceId: m.spaceId, spaceName: m.spaceName, sectionId: m.sectionId, sectionName: m.sectionName,
+        serviceId: m.serviceId, serviceName: m.serviceName, keepClear: m.keepClear,
+        setupMinutes: m.setupMinutes, packdownMinutes: m.packdownMinutes, includeDiaryOnlyTables: m.includeDiaryOnlyTables,
+      })),
+      sections: catalog.sections,
+      services: catalog.services,
+      catalogFetchedAt: row?.catalogFetchedAt ?? null,
+      scannedFrom: catalog.scannedFrom ?? null,
+      scannedTo: catalog.scannedTo ?? null,
+      defaultBufferMinutes: parseBufferMinutes(vs?.bufferTime),
+      /** Areas chosen for spaces that are no longer active (kept, not shown). */
+      inactiveMappedSpaces: new Set(mappings.filter(m => !active.has(m.spaceId)).map(m => m.spaceId)).size,
+    };
+  }),
+
+  saveMappings: ownerProcedure
+    .input(z.object({
+      rows: z.array(z.object({
+        spaceId: z.number().int().positive(),
+        /** null: this space isn't sent to Now Book It. */
+        sectionId: z.preprocess(v => (blankToUndefined(v) === undefined ? null : v), nbiId("Area ID").nullable()),
+        /** null or absent: any service that offers the area at the time. */
+        serviceId: z.preprocess(v => (blankToUndefined(v) === undefined ? null : v), nbiId("Service ID").nullable()).optional(),
+        keepClear: z.boolean().default(false),
+        setupMinutes: z.number().int().min(0).max(480).default(0),
+        packdownMinutes: z.number().int().min(0).max(480).default(0),
+        includeDiaryOnlyTables: z.boolean().default(true),
+      })).max(200),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const ownerId = ctx.user.id;
+      const db = await getDb();
+      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database unavailable" });
+      const ids = input.rows.map(r => r.spaceId);
+      if (new Set(ids).size !== ids.length) throw new TRPCError({ code: "BAD_REQUEST", message: "Each space can only be listed once." });
+      if (ids.length === 0) return { saved: 0 };
+      const owned = await db.select({ id: eventSpaces.id, name: eventSpaces.name }).from(eventSpaces)
+        .where(and(eq(eventSpaces.ownerId, ownerId), inArray(eventSpaces.id, ids)));
+      const names = new Map(owned.map(s => [s.id, s.name]));
+      if (owned.length !== ids.length) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "One of those spaces no longer exists. Reload the page and try again." });
+      }
+      const catalog = readCatalog((await getConnectionRow(ownerId))?.catalog);
+      const sectionName = (id: string) => catalog.sections.find(s => s.sectionId === id)?.sectionName ?? null;
+      const serviceName = (id: string | null | undefined) => (id ? catalog.services.find(s => s.serviceId === id)?.serviceName ?? null : null);
+      const toInsert = input.rows.filter(r => r.sectionId).map(r => ({
+        ownerId,
+        spaceId: r.spaceId,
+        spaceName: names.get(r.spaceId)!,
+        sectionId: r.sectionId!,
+        sectionName: sectionName(r.sectionId!),
+        serviceId: r.serviceId ?? null,
+        serviceName: serviceName(r.serviceId),
+        keepClear: r.keepClear,
+        setupMinutes: r.setupMinutes,
+        packdownMinutes: r.packdownMinutes,
+        includeDiaryOnlyTables: r.includeDiaryOnlyTables,
+      }));
+      await db.transaction(async (tx) => {
+        await tx.delete(nbiAreaMappings).where(and(eq(nbiAreaMappings.ownerId, ownerId), inArray(nbiAreaMappings.spaceId, ids)));
+        if (toInsert.length) await tx.insert(nbiAreaMappings).values(toInsert);
+      });
+      return { saved: toInsert.length };
+    }),
+
+  setOptions: ownerProcedure
+    .input(z.object({
+      confirmedStatusId: z.preprocess(v => (blankToUndefined(v) === undefined && v !== undefined ? null : v), nbiId("Status").nullable().optional()),
+      functionTagId: z.preprocess(v => (blankToUndefined(v) === undefined && v !== undefined ? null : v), nbiId("Tag").nullable().optional()),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const ownerId = ctx.user.id;
+      const row = await getConnectionRow(ownerId);
+      if (!row) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Save your Now Book It venue ID and API key first." });
+      const catalog = readCatalog(row.catalog);
+      const patch: Parameters<typeof saveConnection>[1] = {};
+      if (input.confirmedStatusId !== undefined) {
+        if (input.confirmedStatusId !== null) {
+          const s = catalog.statuses.find(x => x.id === input.confirmedStatusId);
+          if (!s) throw new TRPCError({ code: "BAD_REQUEST", message: "Pick a status from the list. Press \"Test connection\" to refresh it from Now Book It." });
+          if (s.code === "X" || s.code === "NS") throw new TRPCError({ code: "BAD_REQUEST", message: "Pick a status that means confirmed, not cancelled." });
+        }
+        patch.confirmedStatusId = input.confirmedStatusId;
+      }
+      if (input.functionTagId !== undefined) {
+        if (input.functionTagId !== null && !catalog.tags.some(t => t.id === input.functionTagId)) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Pick a tag from the list. Press \"Test connection\" to refresh it from Now Book It." });
+        }
+        patch.functionTagId = input.functionTagId;
+      }
+      if (Object.keys(patch).length === 0) return connectionView(row);
+      return connectionView(await saveConnection(ownerId, patch));
+    }),
+
+  setMode: ownerProcedure
+    .input(z.object({ mode: z.enum(["off", "preview", "live"]) }))
+    .mutation(async ({ ctx, input }) => {
+      const ownerId = ctx.user.id;
+      if (input.mode === "live") throw new TRPCError({ code: "BAD_REQUEST", message: LIVE_NOT_YET });
+      const row = await getConnectionRow(ownerId);
+      if (input.mode === "off") {
+        if (!row) return connectionView(null);
+        return connectionView(await saveConnection(ownerId, { mode: "off" }));
+      }
+      if (!row?.apiKeyEnc || !row.venueId || keyUnreadable(row) || row.status !== "ok") {
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Test the connection first: Preview only needs a working connection to Now Book It." });
+      }
+      return connectionView(await saveConnection(ownerId, { mode: "preview" }));
+    }),
+});
