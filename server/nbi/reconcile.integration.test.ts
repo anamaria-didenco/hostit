@@ -850,6 +850,49 @@ d("Now Book It: reconcile against the fake (DB)", () => {
       expect((await linksOf(id))[0].driftNote).toBeNull();
     });
 
+    describe("\"Send now\" can't put a booking moved by hand back when the event's day is full: the moved booking stays", () => {
+      /** Moved by hand to DAY2, followed by the sweep; then (`full`) another
+       *  party takes the Courtyard on the event's own day. */
+      async function movedThenFull(full = true) {
+        const id = await event();
+        await reconcileBooking(OWNER, id);
+        const [link] = await linksOf(id);
+        const moved = await staffMove(link.nbiReservationId!, DAY2);
+        await nbiDailySweep({ ownerId: OWNER });
+        if (!full) return { id, moved };
+        const other = await fake.fetch(`http://127.0.0.1:5491/api/reservations/venue/1001/reservation`, {
+          method: "POST", headers: { authorization: `Bearer ${DEMO_KEY}`, "content-type": "application/json" },
+          body: JSON.stringify({ localBookingDateAndTime: `${DAY}T18:00:00`, partySize: 12, serviceId: (link.sent as { actualServiceId: string }).actualServiceId, sectionId: "section_courtyard", firstName: "Other", lastName: "Guest", email: "other@example.test", includeDiaryOnlyTables: true }),
+        });
+        expect(other.status).toBe(201);
+        return { id, moved };
+      }
+      const stays = async (id: number, moved: string, r: Awaited<ReturnType<typeof reconcileBooking>>) => {
+        expect(r.lines.map(l => `${l.outcome}: ${l.summary}`).join("\n")).toMatch(new RegExp(`failed: ${dayLabel(DAY)} · Courtyard · not changed \\(day back to ${dayLabel(DAY)}\\)`));
+        expect(fake.writes().filter(w => w.path.endsWith("/cancel"))).toEqual([]);
+        expect(fake.reservations().find(x => x.id === moved)).toMatchObject({ status: "C", bookingDateTime: `${DAY2}T18:00:00` });
+        expect(await linksOf(id)).toMatchObject([{ state: "live", nbiReservationId: moved }]);
+        expect(await alerts(NBI_ALERT_KINDS.moveFailed)).toEqual([]);
+      };
+
+      it("no table there", async () => {
+        const { id, moved } = await movedThenFull();
+        await stays(id, moved, await reconcileBooking(OWNER, id, { retryRefused: true, checkAreas: true, explicitSend: true }));
+      });
+
+      it("Now Book It refuses the move, and then has no table there", async () => {
+        const { id, moved } = await movedThenFull(false);
+        // The day reads as free, but the PATCH is refused and the next look finds nothing.
+        fake.failNext({ method: "PATCH", status: 409, body: { detail: "No table can seat 12 at the requested time" } });
+        const base = fake.fetch;
+        __setNbiTransportForTests((async (url: string | URL | Request, init?: RequestInit) => {
+          if (init?.method === "PATCH") fake.failNext({ method: "GET", pathIncludes: "/availability", status: 409, body: { detail: "No tables available" } });
+          return base(url, init);
+        }) as typeof fake.fetch);
+        await stays(id, moved, await reconcileBooking(OWNER, id, { retryRefused: true, checkAreas: true, explicitSend: true }));
+      });
+    });
+
     it("the event is cancelled before anything read the move: the moved booking is cancelled too", async () => {
       const id = await event();
       await reconcileBooking(OWNER, id);

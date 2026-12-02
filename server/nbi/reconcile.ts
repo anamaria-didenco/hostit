@@ -995,9 +995,11 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
   if (drift?.party) c.party = true;
   const reallocate = c.date || c.time || c.service || c.party || c.section;
   // The event moved further ahead than Now Book It takes bookings: the old
-  // day is wrong, and the new one can't be booked yet.
+  // day is wrong, and the new one can't be booked yet. (Only when the event's
+  // own day changed: putting back a move made in Now Book It's diary never
+  // cancels the moved booking.)
   const later = d.sendFrom && d.sendFrom > run.today ? d.sendFrom : null;
-  if (c.date && later) {
+  if (asked.date && later) {
     await moveFailed(run, link, d, `${dayLabel(d.date)} is further ahead than Now Book It takes bookings. VenueFlow will add it from ${dayLabel(later)}.`, later);
     return;
   }
@@ -1022,7 +1024,7 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
     }
     slot = found.slot;
     if (!slot) {
-      if (c.date) {
+      if (asked.date) {
         const from = await deferredFrom(run, d);
         if (from && from > run.today) {
           await moveFailed(run, link, d, `${dayLabel(d.date)} is further ahead than Now Book It takes bookings. VenueFlow will add it from ${dayLabel(from)}.`, from);
@@ -1032,7 +1034,8 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
         await moveFailed(run, link, d, `Now Book It has no table free for ${d.partySize} in ${d.sectionName} within an hour of ${timeLabel(d.startTime)} on ${dayLabel(d.date)}.`, null);
         return;
       }
-      // A different area that can't seat them: the booking stays where it is.
+      // A different area, or the event's day to put back a move made in Now
+      // Book It's diary, that can't seat them: the booking stays where it is.
       await refuseUpdate(run, link, d, { code: "no_table", text: `Now Book It has no table free for ${d.partySize} in ${d.sectionName} within an hour of ${timeLabel(d.startTime)} on ${dayLabel(d.date)}.` }, null, c);
       return;
     }
@@ -1243,7 +1246,8 @@ async function makeBeforeBreak(run: Run, link: NbiLink, d: DesiredReservation, r
   try { found = await findSlot(run, d); } catch (err) { if (failureKind(err) !== "refused") rethrow(err, run); }
   const slot = found.slot;
   if (!slot) {
-    if (c.date) await moveFailed(run, link, d, r.text, null, !!current);
+    // Only when the event's own day changed (see update).
+    if (sent.date !== d.date) await moveFailed(run, link, d, r.text, null, !!current);
     else await refuseUpdate(run, link, d, r, e, c);
     return;
   }
@@ -1259,7 +1263,7 @@ async function makeBeforeBreak(run: Run, link: NbiLink, d: DesiredReservation, r
     if (k === "maybe_sent") rethrow(err, run);
     await updateLinkRow(run, link.id, { pendingRefToken: null, pendingRefDate: null, pendingSent: null });
     const r2 = refusal(err as NbiError, d);
-    if (c.date) await moveFailed(run, link, d, r2.text, null, !!current);
+    if (sent.date !== d.date) await moveFailed(run, link, d, r2.text, null, !!current);
     else await refuseUpdate(run, run.links.get(link.id)!, d, r2, err as NbiError, c);
     return;
   }
