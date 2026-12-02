@@ -440,4 +440,27 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     // Queued for Now Book It, which then cancels its booking.
     expect((await x.select().from(nbiQueue).where(and(eq(nbiQueue.ownerId, OWNER), eq(nbiQueue.bookingId, ev)))).length).toBe(1);
   });
+
+  it("renaming a space in Settings works out its events again at once: held with a to-do, then let through when named back", async () => {
+    const id = await event();
+    await owner.nbi.sendNow({ bookingId: id });
+    await (await db()).delete(nbiQueue).where(eq(nbiQueue.ownerId, OWNER));
+    try {
+      await owner.spaces.update({ id: space["Courtyard"], name: "Garden Courtyard" });
+      expect(await queued()).toEqual([id]);
+      await drain();
+      expect(fake.writes().filter(w => w.path.endsWith("/cancel"))).toEqual([]);
+      const [todo] = await alertsOf("nbi_needs_mapping");
+      expect(todo.title).toMatch(/needs a fix/);
+      expect(todo.body).toMatch(/"Courtyard" isn't in Settings → Spaces/);
+      await owner.spaces.update({ id: space["Courtyard"], name: "Courtyard" });
+      expect(await queued()).toEqual([id]);
+      await drain();
+      expect((await alertsOf("nbi_needs_mapping"))[0].readAt).not.toBeNull();
+      expect(live()).toHaveLength(1);
+    } finally {
+      await (await db()).update(eventSpaces).set({ name: "Courtyard" }).where(eq(eventSpaces.id, space["Courtyard"]));
+    }
+  });
+
 });

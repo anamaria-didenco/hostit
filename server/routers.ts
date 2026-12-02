@@ -539,7 +539,10 @@ export const appRouter = router({
         const { eq, and } = await import("drizzle-orm");
         const db = await getDb();
         if (!db) return;
-        await db.delete(eventSpaces).where(and(eq(eventSpaces.id, input.id), eq(eventSpaces.ownerId, ctx.user.id)));
+        const gone = await db.delete(eventSpaces).where(and(eq(eventSpaces.id, input.id), eq(eventSpaces.ownerId, ctx.user.id)))
+          .returning({ name: eventSpaces.name });
+        // Now Book It: events naming it are worked out again now.
+        if (gone.length) await (await import('./nbi/router')).requeueAfterSpaceChange(ctx.user.id, gone.map(s => s.name));
       }),
 
     create: protectedProcedure
@@ -557,7 +560,9 @@ export const appRouter = router({
         color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
       }))
       .mutation(async ({ input, ctx }) => {
-        return createEventSpace({ ownerId: ctx.user.id, ...input });
+        const created = await createEventSpace({ ownerId: ctx.user.id, ...input });
+        await (await import('./nbi/router')).requeueAfterSpaceChange(ctx.user.id, [input.name]);
+        return created;
       }),
     update: protectedProcedure
       .input(z.object({
@@ -584,7 +589,12 @@ export const appRouter = router({
         for (const k of ['minSpendWeekend', 'packagesFromPp'] as const) {
           if (fields[k] != null) (fields as any)[k] = String(fields[k]);
         }
+        const [before] = await db.select({ name: eventSpaces.name }).from(eventSpaces).where(and(eq(eventSpaces.id, id), eq(eventSpaces.ownerId, ctx.user.id))).limit(1);
         await db.update(eventSpaces).set(fields as any).where(and(eq(eventSpaces.id, id), eq(eventSpaces.ownerId, ctx.user.id)));
+        // Now Book It: a new name or size changes where and how events go.
+        if (before && (fields.name !== undefined || fields.maxCapacity !== undefined)) {
+          await (await import('./nbi/router')).requeueAfterSpaceChange(ctx.user.id, [before.name, fields.name]);
+        }
         return { success: true };
       }),
   }),

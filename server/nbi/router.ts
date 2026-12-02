@@ -35,6 +35,7 @@ import { bookingSyncLog, recentSyncLog } from "./syncLog";
 import { dayLabel, rangeLabel, timeLabel } from "./plan";
 import { areaOpenWhatToDo } from "./blockoutCheck";
 import { gte, asc } from "drizzle-orm";
+import { spaceList } from "../availability";
 import { currentKeyId, open, SecretBoxConfigError } from "./secretBox";
 import { NBI_VENUE_ID_RE, probeWebhooks, WRITES_PAUSED_MESSAGE } from "./platformClient";
 import {
@@ -164,6 +165,32 @@ async function assertLive(ownerId: number) {
 }
 
 /** Send one event now (the event panel's "Send now", and the older "Push to
+/**
+ * A space was renamed, re-sized, added or deleted in Settings → Spaces:
+ * events already in Now Book It, and confirmed events to come that name the
+ * space, are worked out again now (a renamed space holds their changes back
+ * with a to-do; naming it back lets them through), not at their next edit.
+ */
+export async function requeueAfterSpaceChange(ownerId: number, names: (string | null | undefined)[]): Promise<void> {
+  try {
+    const row = await getConnectionRow(ownerId);
+    const key = nbiConnectionKey(row);
+    if (!row || row.mode === "off" || !key) return;
+    const db = await getDb();
+    if (!db) return;
+    const ids = new Set(await bookingIdsWithActiveLinks(ownerId, key));
+    const wanted = names.map(n => (n ?? "").trim().toLowerCase()).filter(Boolean);
+    if (wanted.length) {
+      const rows = await db.select({ id: bookings.id, spaceName: bookings.spaceName }).from(bookings)
+        .where(and(eq(bookings.ownerId, ownerId), eq(bookings.status, "confirmed"), gte(bookings.eventDate, new Date())));
+      for (const r of rows) if (spaceList(r.spaceName).some(n => wanted.includes(n))) ids.add(r.id);
+    }
+    await enqueueBookings(ownerId, [...ids], "spaces");
+  } catch (err) {
+    console.error(`[nbi] couldn't queue events after a space change for owner ${ownerId} (non-fatal):`, err);
+  }
+}
+
  *  NowBookIt" button once the new connection sends for real). */
 export async function sendEventNow(ownerId: number, bookingId: number): Promise<{ ok: boolean; message: string; lines: { outcome: string; summary: string }[] }> {
   const row = await getConnectionRow(ownerId);
