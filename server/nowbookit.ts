@@ -387,13 +387,15 @@ export async function pushBookingToNbi(
         console.log(`[NBI push:${opts.source}] booking ${bookingId} skipped — the new Now Book It connection is sending for real`);
         return { pushed: false, reason: 'platform_live', error: NBI_PLATFORM_LIVE_MESSAGE };
       }
-      // In any mode: an event the new connection has already sent (or is
-      // sending, or will send on its day) is never pushed through the widget
-      // too, e.g. after going back from "Send for real" to Preview only or
-      // Off. Owners who never sent anything for real have no such rows.
-      const [link] = await db.select({ nbiReservationId: nbiLinks.nbiReservationId }).from(nbiLinks)
-        .where(and(eq(nbiLinks.ownerId, ownerId), eq(nbiLinks.bookingId, bookingId), inArray(nbiLinks.state, ['pending', 'live'])))
-        .limit(1);
+      // In any mode: an event the new connection has in Now Book It (or may
+      // have: an answer still awaited, or a replaced booking still to
+      // cancel) is never pushed through the widget too, e.g. after going back
+      // from "Send for real" to Preview only or Off. One only waiting to be
+      // sent (its day not open yet) goes through the widget as before.
+      // Owners who never sent anything for real have no such rows.
+      const rows = await db.select({ state: nbiLinks.state, nbiReservationId: nbiLinks.nbiReservationId, pendingRefToken: nbiLinks.pendingRefToken, toCancelIds: nbiLinks.toCancelIds }).from(nbiLinks)
+        .where(and(eq(nbiLinks.ownerId, ownerId), eq(nbiLinks.bookingId, bookingId), inArray(nbiLinks.state, ['pending', 'live'])));
+      const link = rows.find(l => l.state === 'live' || !!l.nbiReservationId || !!l.pendingRefToken || (l.toCancelIds ?? []).length > 0);
       if (link) {
         console.log(`[NBI push:${opts.source}] booking ${bookingId} skipped — the new Now Book It connection already sent it`);
         return { pushed: false, reason: 'already_pushed', nbiBookingId: link.nbiReservationId ?? undefined };
@@ -549,6 +551,15 @@ export async function pushBookingToNbi(
       // don't keep retrying and getting 409 conflicts on re-push.
       if (result.nbiBookingId) {
         await db.update(bookings).set({ nbiBookingId: result.nbiBookingId }).where(eq(bookings.id, bookingId));
+        // The new connection's rows that only waited to send it go: the widget
+        // sent it, so "Send for real" leaves it alone from now on (plan.ts,
+        // "legacy").
+        const { nbiLinks } = await import('../drizzle/schema');
+        const { isNull } = await import('drizzle-orm');
+        await db.delete(nbiLinks).where(and(
+          eq(nbiLinks.ownerId, ownerId), eq(nbiLinks.bookingId, bookingId), eq(nbiLinks.state, 'pending'),
+          isNull(nbiLinks.nbiReservationId), isNull(nbiLinks.pendingRefToken),
+        ));
       }
       console.log(`[NBI push:${opts.source}] booking ${bookingId} → NBI #${result.nbiBookingId ?? '(no id returned)'}`);
       return { pushed: true, nbiBookingId: result.nbiBookingId };

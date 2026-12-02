@@ -109,6 +109,9 @@ export type PlanInput = {
   eventServiceIds: string[];
   /** This connection has sent (or tried to send) something for this event. */
   hasLinks: boolean;
+  /** ...and has it in Now Book It, or is sending it or waiting to (pending
+   *  or live). Defaults to `hasLinks`. */
+  hasActiveLinks?: boolean;
   /** When "Send for real" was turned on (only while it is on). An event
    *  confirmed before then, with nothing sent yet, waits for the owner to
    *  choose it: she may have added it to Now Book It by hand already. */
@@ -442,7 +445,10 @@ export function planNbi(input: PlanInput): NbiPlan {
   if (isImportedBooking({ leadId: b.leadId, eventType: b.eventType, email: b.email })) {
     return leave(bookingId, "imported", "This booking came from Now Book It's diary, so it isn't sent back.");
   }
-  if (b.nbiBookingId && !hasLinks) {
+  // The widget sent it, and nothing of this connection's is in Now Book It
+  // for it (or waiting to be): what this connection once had was cancelled
+  // or refused, so the widget's booking is the one there.
+  if (b.nbiBookingId && !(input.hasActiveLinks ?? hasLinks)) {
     return leave(bookingId, "legacy", "The older booking-widget connection already sent this event to Now Book It, so it isn't sent again. Change or cancel it in Now Book It yourself.");
   }
   if (b.status === "cancelled") {

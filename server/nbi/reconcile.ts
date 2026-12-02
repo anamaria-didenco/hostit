@@ -225,6 +225,7 @@ export function planFor(ctx: NbiContext, data: BookingData, bookingId: number, o
     horizonDays: ctx.row.horizonCheckedAt && ctx.now.getTime() - new Date(ctx.row.horizonCheckedAt).getTime() < HORIZON_MAX_AGE_MS ? ctx.row.horizonDays ?? null : null,
     eventServiceIds: ctx.services.filter(s => s.isEvent).map(s => s.serviceId),
     hasLinks: mine.length > 0,
+    hasActiveLinks: mine.some(l => ACTIVE.includes(l.state)),
     // Only while sending for real: Preview only shows every confirmed event.
     liveSince: ctx.row.mode === "live" ? ctx.row.liveSince ?? null : null,
     explicitSend: !!opts.explicitSend,

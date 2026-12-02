@@ -204,6 +204,9 @@ describe("planNbi: lifecycle", () => {
     expect(planNbi(input({ booking: booking({ nbiBookingId: "88112", status: "cancelled" }) })).kind).toBe("leave");
     // Once this connection has its own booking for it, it's managed as usual.
     expect(planNbi(input({ booking: booking({ nbiBookingId: "88112" }), hasLinks: true })).kind).toBe("send");
+    // The widget sent it after all of this connection's were cancelled or refused: left alone.
+    expect(planNbi(input({ booking: booking({ nbiBookingId: "88112" }), hasLinks: true, hasActiveLinks: false }))).toMatchObject({ kind: "leave", reason: "legacy" });
+    expect(planNbi(input({ booking: booking({ nbiBookingId: "88112" }), hasLinks: true, hasActiveLinks: true })).kind).toBe("send");
   });
 
   it("an event confirmed before Send for real waits for the owner to choose it", () => {
