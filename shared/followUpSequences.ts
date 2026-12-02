@@ -234,4 +234,12 @@ export const ALERT_KIND_LABELS: { kind: string; label: string }[] = [
   { kind: "hold_released", label: "A date hold was released automatically" },
   { kind: "hold_lapsed", label: "A date hold ran out" },
   { kind: "double_booking", label: "Possible double booking" },
+  // Now Book It (Settings → Integrations → Now Book It).
+  { kind: "nbi_area_open", label: "A keep-clear area can still be booked online in Now Book It" },
+  { kind: "nbi_conflict", label: "Now Book It couldn't take an event, or a change to one" },
+  { kind: "nbi_move_failed", label: "An event moved but its Now Book It booking couldn't" },
+  { kind: "nbi_changed", label: "Someone changed or cancelled a function's booking in Now Book It" },
+  { kind: "nbi_needs_mapping", label: "An event needs a fix before Now Book It can be kept up to date" },
+  { kind: "nbi_auth", label: "Now Book It refused VenueFlow's key" },
+  { kind: "nbi_cancel_by_hand", label: "A cancelled function's booking needs cancelling in Now Book It" },
 ];

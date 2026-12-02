@@ -15,5 +15,6 @@ export async function startBackgroundJobs() {
   (await import("./proposalDoubleCheck")).registerProposalDoubleCheckJob();
   (await import("./automatedTasks")).registerAutomatedTaskJobs();
   (await import("./holds")).registerHoldJobs();
+  (await import("./nbi/jobs")).registerNbiJobs();
   startJobs();
 }

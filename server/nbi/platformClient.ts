@@ -219,7 +219,16 @@ export type PlatformClientOptions = {
   maxRetryAfterSeconds?: number;
   sleep?: (ms: number) => Promise<void>;
   origin?: OriginOptions;
+  /** Refuse anything but GET (Preview only). */
+  readOnly?: boolean;
 };
+
+/** NBI_WRITES_DISABLED=true: this server never changes anything in Now Book
+ *  It, whatever the owner's setting (a kill switch for whoever runs it). */
+export function nbiWritesDisabled(): boolean {
+  return process.env.NBI_WRITES_DISABLED === "true";
+}
+export const WRITES_PAUSED_MESSAGE = "Sending to Now Book It is paused on this VenueFlow server.";
 
 type Api = "reservations" | "comms";
 
@@ -323,6 +332,9 @@ export function createPlatformClient(opts: PlatformClientOptions) {
   async function send<T>(api: Api, method: "GET" | "POST" | "PATCH", path: string, opt: { query?: Record<string, string | number | boolean | undefined>; body?: unknown; noBody?: boolean } = {}): Promise<T> {
     const url = urlFor(api, path, opt.query);
     if (!isAllowedNbiUrl(url)) throw new NbiError("config", "That Now Book It address isn't allowed.");
+    if (method !== "GET" && (opts.readOnly || nbiWritesDisabled())) {
+      throw new NbiError("config", opts.readOnly ? "Preview only: nothing is sent to Now Book It." : WRITES_PAUSED_MESSAGE);
+    }
     for (let attempt = 0; ; attempt++) {
       if (limiter) await limiter.acquire(keyId);
       const ctrl = new AbortController();
@@ -384,6 +396,8 @@ export function createPlatformClient(opts: PlatformClientOptions) {
     origin,
     /** True when talking to a local test copy, not Now Book It itself. */
     isLocal: local,
+    /** Only reads (Preview only, or writes paused on this server). */
+    readOnly: !!opts.readOnly || nbiWritesDisabled(),
     venueId,
 
     /** GET /venue/{venueId}/availability */

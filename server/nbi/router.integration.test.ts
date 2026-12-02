@@ -8,7 +8,7 @@ import { eventSpaces, nbiAreaMappings, nbiConnections, venueSettings } from "../
 import { __setNbiLimiterForTests, __setNbiTransportForTests } from "./connection";
 import { createFakeNbi, demoVenue, DEMO_KEY, DEMO_KEY_NO_WEBHOOKS, DEMO_VENUE_ID, type FakeNbi } from "./testing/fakeNbi";
 import type { NbiTransport } from "./platformClient";
-import { AREAS_VENUE_CHANGED, CHANGED_WHILE_CHECKING, LIVE_NOT_YET, NBI_OWNER_ONLY } from "./router";
+import { AREAS_VENUE_CHANGED, CHANGED_WHILE_CHECKING, LIVE_NEEDS_CONFIRM, NBI_OWNER_ONLY } from "./router";
 
 /**
  * nbi.* against a real database and the in-process fake Now Book It.
@@ -340,8 +340,10 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     expect(await owner.nbi.getConnection()).toMatchObject({ confirmedStatusProblem: null });
   });
 
-  it("turns Preview only on after a good test; sending for real isn't available yet", async () => {
-    await expect(owner.nbi.setMode({ mode: "live" })).rejects.toMatchObject({ code: "BAD_REQUEST", message: LIVE_NOT_YET });
+  it("turns Preview only on after a good test; sending for real needs the owner's confirmation", async () => {
+    await expect(owner.nbi.setMode({ mode: "live" })).rejects.toMatchObject({ code: "BAD_REQUEST", message: LIVE_NEEDS_CONFIRM });
+    await expect(owner.nbi.setMode({ mode: "live", confirmLive: false })).rejects.toMatchObject({ code: "BAD_REQUEST", message: LIVE_NEEDS_CONFIRM });
+    expect((await dbRow()).mode).not.toBe("live");
     expect(await owner.nbi.setMode({ mode: "preview" })).toMatchObject({ mode: "preview" });
     expect(await owner.nbi.setMode({ mode: "off" })).toMatchObject({ mode: "off" });
     // A key that hasn't passed a test can't go to preview.
@@ -441,6 +443,17 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     expect(await restaurant()).toMatchObject({ sectionId: "section_terrace", sectionName: null, serviceName: "Dinner" });
     await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, env: "uat" });
     await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: null }] });
+  });
+
+  it("how far ahead Now Book It takes bookings is learned again for a new venue or system, not for a new key", async () => {
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" });
+    const learned = { horizonDays: 180, horizonCheckedAt: new Date(), liveSince: new Date() };
+    const conn = async () => (await (await getDb())!.select().from(nbiConnections).where(eq(nbiConnections.ownerId, OWNER)))[0];
+    await (await getDb())!.update(nbiConnections).set(learned).where(eq(nbiConnections.ownerId, OWNER));
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: `${DEMO_KEY}`, env: "uat" });
+    expect((await conn()).horizonDays).toBe(180);
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, env: "production" });
+    expect(await conn()).toMatchObject({ horizonDays: null, horizonCheckedAt: null, liveSince: null });
   });
 
   it("removing the key turns the connection off and forgets the key", async () => {

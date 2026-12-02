@@ -1,5 +1,6 @@
 import { NOT_ADMIN_ERR_MSG, UNAUTHED_ERR_MSG } from '@shared/const';
 import { initTRPC, TRPCError } from "@trpc/server";
+import { afterChange } from "../jobs";
 import superjson from "superjson";
 import { ENQUIRY_FIELD_LABELS } from "@shared/enquiryRules";
 import type { TrpcContext } from "./context";
@@ -74,7 +75,17 @@ export function userFacingMessage(error: TRPCError): string {
 }
 
 export const router = t.router;
-export const publicProcedure = t.procedure;
+
+/** After a successful change, background work that follows changes (the Now
+ *  Book It queue, server/nbi/jobs.ts) may start at once instead of at its
+ *  next tick. Does nothing unless background jobs run (never in tests). */
+const afterChangeHook = t.middleware(async ({ type, next }) => {
+  const result = await next();
+  if (type === "mutation" && result.ok) afterChange();
+  return result;
+});
+
+export const publicProcedure = t.procedure.use(afterChangeHook);
 
 const requireUser = t.middleware(async opts => {
   const { ctx, next } = opts;
@@ -143,7 +154,7 @@ const restrictStaff = t.middleware(async opts => {
   return next();
 });
 
-export const protectedProcedure = t.procedure.use(requireUser).use(restrictStaff);
+export const protectedProcedure = t.procedure.use(afterChangeHook).use(requireUser).use(restrictStaff);
 
 /** The venue owner, or an extra login with full access — not a staff login
  *  and not a team-access-link session. Only they manage who can sign in. */

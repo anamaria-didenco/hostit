@@ -29,6 +29,7 @@ import { pageTitle } from "@shared/pageTitle";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import LeadProposals from "@/components/LeadProposals";
 import LinkedTasks from "@/components/LinkedTasks";
+import NbiEventPanel from "@/components/NbiEventPanel";
 import RecordPaymentButton from "@/components/RecordPaymentDialog";
 import ClientSubmissionPanel from "@/components/ClientSubmissionPanel";
 import { savedToastLabel } from "@/lib/editToast";
@@ -81,7 +82,7 @@ const nzDay = (d: Date | string | number) => new Date(d).toLocaleDateString("en-
 export default function EventDetail() {
   const [, params] = useRoute("/event/:id");
   const [, setLocation] = useLocation();
-  const { user, loading, isStaff } = useAuth();
+  const { user, loading, isStaff, isTeamMember } = useAuth();
   const bookingId = params?.id ? parseInt(params.id) : 0;
 
   const [editing, setEditing] = useState(false);
@@ -576,6 +577,9 @@ export default function EventDetail() {
             </Card>
 
             {!isStaff && <LinkedTasks bookingId={booking.id} leadId={booking.leadId} className="" ruleHeading />}
+
+            {/* Now Book It (owner only; nothing while the new connection is off). */}
+            {!isStaff && !isTeamMember && <NbiEventPanel bookingId={booking.id} />}
 
             {/* Documents */}
             <Card className="px-[18px] py-4">

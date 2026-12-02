@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AlertTriangle, RefreshCw } from "lucide-react";
 import { trpc } from "@/lib/trpc";
-import { areasLoadAction, canRestoreDraft } from "@/lib/nbiAreaDraft";
+import { areasLoadAction, canRestoreDraft, describeVenue, saveAnswer } from "@/lib/nbiAreaDraft";
 
 /**
  * Settings → Integrations → Now Book It (new connection) → Areas.
@@ -38,17 +38,16 @@ type Row = {
 
 /** Unsaved changes kept when the owner moves to another part of Settings and
  *  back (this card unmounts). Restored only if nothing changed meanwhile,
- *  including the Now Book It venue and system (key) they were made for. */
+ *  including the Now Book It venue and system (key) they were made for.
+ *  Changes made before any venue was saved come back for the first one. */
 let keptDraft: { baseline: string; rows: Row[]; key: string | null } | null = null;
 
 const fmtWhen = (d: Date | string | null | undefined) =>
   d ? new Date(d).toLocaleString("en-NZ", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : null;
 const fmtDay = (d: string | null | undefined) =>
   d ? new Date(d).toLocaleDateString("en-NZ", { day: "numeric", month: "short" }) : null;
-const describeVenue = (c: { env: "production" | "uat"; venueId: string } | null | undefined) =>
-  c ? `venue ${c.venueId} on ${c.env === "uat" ? "Now Book It's test system" : "the live Now Book It"}` : "a different Now Book It venue or system";
 
-export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
+export default function NbiAreaMappings({ keySaved, onDirtyChange }: { keySaved: boolean; onDirtyChange?: (dirty: boolean) => void }) {
   const utils = trpc.useUtils();
   const uid = useId();
   const { data, isLoading, isError } = trpc.nbi.listAreas.useQuery();
@@ -58,7 +57,8 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
   // Unsaved edits made for the venue connected before were dropped.
   const [cleared, setCleared] = useState(false);
   // The venue and system the rows were loaded for (listAreas' connectionKey),
-  // sent with Save. Set only when the rows are (re)loaded, so it always goes
+  // sent with Save. Set only when the rows are (re)loaded, or when edits made
+  // before any venue was saved are kept for the first one, so it always goes
   // with the rows on screen.
   const loadedKey = useRef<string | null | undefined>(undefined);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
@@ -91,12 +91,22 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
   }, [data, sectionIds]);
   const serial = (r: Row[]) => JSON.stringify(r);
   const dirty = rows.length > 0 && serial(rows) !== baseline;
+  // For the connection card above: its question before a change of venue
+  // says these changes will be cleared.
+  useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => {
     if (!data) return;
     // Unsaved edits stay through a reload for the same venue, but not
     // through a change of venue or system.
     const action = areasLoadAction({ dirty, loadedKey: loadedKey.current, incomingKey: data.connectionKey });
     if (action === "keep_edits") return;
+    if (action === "adopt_edits") {
+      // Typed before the first venue was saved: they stay, now for that venue,
+      // so Save sends them with its key.
+      setBaseline(serial(fromData));
+      loadedKey.current = data.connectionKey;
+      return;
+    }
     const base = serial(fromData);
     const kept = keptDraft;
     keptDraft = null;
@@ -148,10 +158,18 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
   // stay unsaved).
   const rowsSent = useRef<Row[] | null>(null);
   const save = trpc.nbi.saveMappings.useMutation({
-    onSuccess: (r) => {
-      toast.success(r.saved === 1 ? "Saved: 1 space goes to Now Book It" : `Saved: ${r.saved} spaces go to Now Book It`);
-      setBaseline(serial(rowsSent.current ?? rows));
-      setRestored(false);
+    onSuccess: (r, input) => {
+      const answer = saveAnswer({ sentKey: input.expectedConnectionKey, loadedKey: loadedKey.current, saved: r.saved });
+      if (answer.current) {
+        toast.success(answer.message);
+        setBaseline(serial(rowsSent.current ?? rows));
+        setRestored(false);
+      } else {
+        // A change of venue or system reloaded the rows while this save was
+        // on its way, and set the baseline for them. What was saved shows
+        // below as chosen for the venue before.
+        toast.warning(answer.message);
+      }
       setCleared(false);
       utils.nbi.listAreas.invalidate();
     },
@@ -236,6 +254,7 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
     fetchedAt && new Date(lastSeenAt).getTime() < fetchedAt - 60_000 ? ` (not seen since ${fmtDay(lastSeenAt)})` : "";
   const staleCount = rows.filter(r => r.stale).length;
   const saveBlocked = save.isPending || !dirty;
+  const showCleared = cleared && !dirty;
 
   return (
     <section aria-labelledby={`${uid}-h`} className="border-t border-gold/20 pt-5 space-y-3">
@@ -274,8 +293,8 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
         </p>
         <p>
           <strong className="text-ink/90">Keep clear</strong> means VenueFlow checks Now Book It for the whole event, plus
-          the extra time you set, and tells you if guests can still book that area online. These checks start when
-          sending starts.
+          the extra time you set, and tells you if guests can still book that area online. In Preview only, what it
+          finds goes in the sync log; alerts start once you send for real.
         </p>
       </div>
 
@@ -288,11 +307,11 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
           </span>
         </p>
       )}
-      {cleared && !dirty && (
-        <p role="status" className="font-dm text-[13px] text-amber-950 bg-amber-50 border border-amber-300 rounded px-3 py-2">
-          Your unsaved area changes were for the venue or system connected before, so they were cleared.
-        </p>
-      )}
+      {/* On the page from the start and filled later, so screen readers
+          announce it (a status added with its words already in it may not be). */}
+      <p role="status" className={showCleared ? "font-dm text-[13px] text-amber-950 bg-amber-50 border border-amber-300 rounded px-3 py-2" : "sr-only"}>
+        {showCleared ? "Your unsaved area changes were for the venue or system connected before, so they were cleared." : null}
+      </p>
       {restored && dirty && (
         <p role="status" className="font-dm text-[13px] text-blue-950 bg-blue-50 border border-blue-200 rounded px-3 py-2">
           Your unsaved changes to the areas are back. Press &ldquo;Save areas&rdquo; to keep them.

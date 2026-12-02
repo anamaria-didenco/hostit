@@ -52,6 +52,7 @@ import EnquiryDrawerExtras from "@/components/EnquiryDrawerExtras";
 import { type UpcomingEventRow } from "@/components/TodayPanel";
 import XeroSettingsCard from "@/components/XeroSettingsCard";
 import NowBookItConnection from "@/components/NowBookItConnection";
+import NbiEventPanel, { NbiEventNotice, nbiPanelId } from "@/components/NbiEventPanel";
 import FloorPlanEditor, { type CanvasData } from "@/components/FloorPlanEditor";
 import EventSpendSection from "@/components/EventSpendSection";
 import XeroPushModal from "@/components/XeroPushModal";
@@ -2995,13 +2996,17 @@ export default function Dashboard() {
   });
   const pushToNbiMutation = trpc.bookings.pushToNbi.useMutation({
     onSuccess: (data) => {
-      if (data.alreadyPushed) {
-        toast.success(`Already in NowBookIt (#${data.nbiBookingId})`);
+      if ("platform" in data && data.platform) {
+        // The new connection sends for real: it sent (or checked) this event.
+        toast.success(data.message || "Sent to Now Book It.");
+      } else if (data.alreadyPushed) {
+        toast.success(data.nbiBookingId ? `Already in NowBookIt (#${data.nbiBookingId})` : "Already in Now Book It (sent by the new connection)");
       } else {
         toast.success(`Pushed to NowBookIt${data.nbiBookingId ? ` (#${data.nbiBookingId})` : ''}!`);
       }
       utils.bookings.list.invalidate();
       utils.bookings.byMonth.invalidate();
+      utils.nbi.eventStatus.invalidate();
     },
     onError: (err) => toast.error(err.message || "Failed to push to NowBookIt"),
   });
@@ -10114,6 +10119,20 @@ export default function Dashboard() {
                       onSetDeposit={openDrawerFinancials} />
                   </div>
                 )}
+                {/* Now Book It needs the owner (owner only; nothing while it's off). */}
+                {canManageAccount && (
+                  <div className="flex-shrink-0 px-4 md:px-5 pt-2 bg-cream empty:hidden">
+                    <NbiEventNotice bookingId={selectedBooking.id} onOpen={() => {
+                      const id = selectedBooking.id;
+                      setDrawerView('details');
+                      window.setTimeout(() => {
+                        const el = document.getElementById(nbiPanelId(id));
+                        el?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
+                        el?.focus({ preventScroll: true });
+                      }, 120);
+                    }} />
+                  </div>
+                )}
                 {/* Two jobs only: change it, or take the PDF. Everything else
                     (status, payments, Xero, cancel) is one tap further in. */}
                 <div className="flex-shrink-0 px-4 md:px-5 py-3 flex items-center gap-2 flex-wrap border-b border-gold bg-cream">
@@ -11199,6 +11218,10 @@ export default function Dashboard() {
                 </div>
                 {selectedBooking._isLead && !isStaff && <LeadProposals leadId={selectedBooking.id} compact onNavigate={() => setSelectedBooking(null)} />}
               </SectionOrPlain>
+              {/* Now Book It (owner only; nothing while the new connection is off). */}
+              {!selectedBooking._isLead && canManageAccount && (
+                <div className="mt-3"><NbiEventPanel bookingId={selectedBooking.id} /></div>
+              )}
               {selectedBooking._isLead && !isStaff && (
                 <LeadConversation leadId={selectedBooking.id} clientFirstName={selectedBooking.firstName}
                   // Only when the follow-up row isn't already showing one (a

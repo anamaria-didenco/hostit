@@ -111,11 +111,12 @@ export async function readApiKey(row: NbiConnection): Promise<{ key: string | nu
   return { key: opened.value, unreadable: false };
 }
 
-export function clientFor(row: Pick<NbiConnection, "env" | "venueId">, apiKey: string): PlatformClient {
+export function clientFor(row: Pick<NbiConnection, "env" | "venueId">, apiKey: string, opts: { readOnly?: boolean } = {}): PlatformClient {
   return createPlatformClient({
     env: (row.env === "uat" ? "uat" : "production") as NbiEnv,
     venueId: row.venueId ?? "",
     apiKey,
+    readOnly: !!opts.readOnly,
     ...(transportOverride ? { transport: transportOverride } : {}),
     limiter: limiterOverride === undefined ? defaultNbiLimiter : limiterOverride,
   });

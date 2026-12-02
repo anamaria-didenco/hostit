@@ -8,7 +8,10 @@
  */
 import { and, desc, eq, inArray, isNull, isNotNull, gte, lte, ne, or } from "drizzle-orm";
 import { getDb } from "./db";
-import { bookings, leads, runsheets, tasks, venueNotifications, venueSettings, proposals, xeroInvoices } from "../drizzle/schema";
+import { bookings, leads, nbiLinks, runsheets, tasks, venueNotifications, venueSettings, proposals, xeroInvoices } from "../drizzle/schema";
+
+/** Now Book It alerts the Overview lists (server/nbi/alerts.ts). */
+const NBI_OVERVIEW_KINDS = ["nbi_area_open", "nbi_conflict", "nbi_move_failed", "nbi_changed", "nbi_needs_mapping", "nbi_auth", "nbi_cancel_by_hand"];
 import { zonedYmd, zonedMidnight } from "./availability";
 import { eventDayKey, startTimeOf, DEFAULT_VENUE_TZ } from "@shared/eventDate";
 import { CLOSED_LEAD_STATUSES, leadDatePassed } from "@shared/followUp";
@@ -241,8 +244,21 @@ export async function getNeedsAttention(ownerId: number, now: Date = new Date())
   // (f) Unread money / decision alerts that still apply.
   const unread = await db.select().from(venueNotifications).where(and(
     eq(venueNotifications.ownerId, ownerId), isNull(venueNotifications.readAt),
-    inArray(venueNotifications.kind, ["proposal_doubled", "double_booking", "hold_expiring"]),
+    inArray(venueNotifications.kind, ["proposal_doubled", "double_booking", "hold_expiring", ...NBI_OVERVIEW_KINDS]),
   )).orderBy(desc(venueNotifications.createdAt), desc(venueNotifications.id)).limit(60);
+  // Now Book It alerts about an event still matter while the event is on;
+  // "still bookable online" only while the last check still found it open.
+  const nbiBookingIds = unread.filter(n => n.kind.startsWith("nbi_") && n.bookingId != null).map(n => n.bookingId!);
+  const nbiLiveEvents = new Set<number>();
+  const nbiStillOpen = new Set<number>();
+  if (nbiBookingIds.length) {
+    for (const r of await db.select({ id: bookings.id }).from(bookings).where(and(
+      eq(bookings.ownerId, ownerId), inArray(bookings.id, nbiBookingIds), ne(bookings.status, "cancelled"),
+    ))) nbiLiveEvents.add(r.id);
+    for (const r of await db.select({ bookingId: nbiLinks.bookingId }).from(nbiLinks).where(and(
+      eq(nbiLinks.ownerId, ownerId), inArray(nbiLinks.bookingId, nbiBookingIds), eq(nbiLinks.state, "live"), eq(nbiLinks.areaOpen, true),
+    ))) nbiStillOpen.add(r.bookingId);
+  }
   const alertBookingIds = unread.map(n => n.bookingId).filter((v): v is number => v != null);
   const alertLeadIds = unread.map(n => n.leadId).filter((v): v is number => v != null);
   const flagged = new Set<number>();
@@ -268,6 +284,10 @@ export async function getNeedsAttention(ownerId: number, now: Date = new Date())
     for (const r of rows) if (doubledProposal(r)) stillDoubled.add(r.id);
   }
   const alertAll: AlertItem[] = unread.filter(n => {
+    if (n.kind === "nbi_area_open") return n.bookingId != null && nbiStillOpen.has(n.bookingId);
+    // About a cancelled (or deleted) event by nature: shown until read.
+    if (n.kind === "nbi_cancel_by_hand") return true;
+    if (n.kind.startsWith("nbi_")) return n.bookingId == null || nbiLiveEvents.has(n.bookingId);
     if (n.kind === "double_booking") return n.bookingId != null && flagged.has(n.bookingId);
     if (n.kind === "hold_expiring") return n.leadId != null && holding.has(n.leadId);
     const pid = proposalIdOf(n.link);

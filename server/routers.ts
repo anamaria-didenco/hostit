@@ -539,7 +539,10 @@ export const appRouter = router({
         const { eq, and } = await import("drizzle-orm");
         const db = await getDb();
         if (!db) return;
-        await db.delete(eventSpaces).where(and(eq(eventSpaces.id, input.id), eq(eventSpaces.ownerId, ctx.user.id)));
+        const gone = await db.delete(eventSpaces).where(and(eq(eventSpaces.id, input.id), eq(eventSpaces.ownerId, ctx.user.id)))
+          .returning({ name: eventSpaces.name });
+        // Now Book It: events naming it are worked out again now.
+        if (gone.length) await (await import('./nbi/router')).requeueAfterSpaceChange(ctx.user.id, gone.map(s => s.name));
       }),
 
     create: protectedProcedure
@@ -557,7 +560,9 @@ export const appRouter = router({
         color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
       }))
       .mutation(async ({ input, ctx }) => {
-        return createEventSpace({ ownerId: ctx.user.id, ...input });
+        const created = await createEventSpace({ ownerId: ctx.user.id, ...input });
+        await (await import('./nbi/router')).requeueAfterSpaceChange(ctx.user.id, [input.name]);
+        return created;
       }),
     update: protectedProcedure
       .input(z.object({
@@ -584,7 +589,12 @@ export const appRouter = router({
         for (const k of ['minSpendWeekend', 'packagesFromPp'] as const) {
           if (fields[k] != null) (fields as any)[k] = String(fields[k]);
         }
+        const [before] = await db.select({ name: eventSpaces.name }).from(eventSpaces).where(and(eq(eventSpaces.id, id), eq(eventSpaces.ownerId, ctx.user.id))).limit(1);
         await db.update(eventSpaces).set(fields as any).where(and(eq(eventSpaces.id, id), eq(eventSpaces.ownerId, ctx.user.id)));
+        // Now Book It: a new name or size changes where and how events go.
+        if (before && (fields.name !== undefined || fields.maxCapacity !== undefined)) {
+          await (await import('./nbi/router')).requeueAfterSpaceChange(ctx.user.id, [before.name, fields.name]);
+        }
         return { success: true };
       }),
   }),
@@ -1931,6 +1941,7 @@ export const appRouter = router({
           const { findClashes } = await import('./availability');
           const { clashSpace, startHoldFromStatusChange } = await import('./holds');
           ids = [];
+          let unbooked = 0;
           for (const lead of owned) {
             const already = input.status === 'tentative' ? lead.status === 'tentative' : ['booked', 'confirmed', 'finished'].includes(lead.status);
             if (!already && lead.eventDate) {
@@ -1958,8 +1969,19 @@ export const appRouter = router({
               await linkLeadRunsheets(db, ctx.user.id, lead.id, restorable.id);
             }
             if (input.status === 'tentative' && lead.status !== 'tentative') await startHoldFromStatusChange(ctx.user.id, lead);
+            // A confirmed enquiry back to tentative cancels its event, as
+            // one change does (leads.updateStatus), so calendars, BEOs and
+            // Now Book It stop showing it as booked.
+            if (input.status === 'tentative' && ['booked', 'confirmed', 'finished'].includes(lead.status ?? '')) {
+              const { bookings: bookingsT } = await import('../drizzle/schema');
+              const { ne } = await import('drizzle-orm');
+              unbooked += (await db.update(bookingsT).set({ status: 'cancelled' })
+                .where(and(eq(bookingsT.leadId, lead.id), eq(bookingsT.ownerId, ctx.user.id), ne(bookingsT.status, 'cancelled')))
+                .returning({ id: bookingsT.id })).length;
+            }
             ids.push(lead.id);
           }
+          if (unbooked) await (await import('./doubleBookings')).reconcileClashFlags(ctx.user.id);
         } else {
           ids = owned.map(row => row.id);
           // Only update leads owned by this user
@@ -1972,6 +1994,18 @@ export const appRouter = router({
               updatedAt: new Date(),
             })
             .where(and(inArray(leads.id, input.ids), eq(leads.ownerId, ctx.user.id)));
+          // As for one enquiry (leads.updateStatus, markLeadLost): moving a
+          // confirmed enquiry to lost, cancelled or back to open cancels its
+          // event, so calendars, BEOs and Now Book It stop showing it.
+          const wasBookedIds = owned.filter(row => ['booked', 'confirmed', 'finished'].includes(row.status ?? '')).map(row => row.id);
+          if (wasBookedIds.length && !['booked', 'confirmed', 'finished'].includes(input.status)) {
+            const { bookings: bookingsT } = await import('../drizzle/schema');
+            const { ne } = await import('drizzle-orm');
+            const cancelled = await db.update(bookingsT).set({ status: 'cancelled' })
+              .where(and(inArray(bookingsT.leadId, wasBookedIds), eq(bookingsT.ownerId, ctx.user.id), ne(bookingsT.status, 'cancelled')))
+              .returning({ id: bookingsT.id });
+            if (cancelled.length) await (await import('./doubleBookings')).reconcileClashFlags(ctx.user.id);
+          }
         }
         const reasonText = isLost && input.lostReason ? ` — ${lostReasonLabel(input.lostReason)}${reasonNote ? `: ${reasonNote}` : ''}` : '';
         // Leaving tentative ends any date hold.
@@ -3311,6 +3345,17 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           source: 'bookings.pushToNbi(manual)',
           force: input.force,
         });
+        // The new connection is sending for real: "push" means send this
+        // event through it now (server/nbi), never through the widget too.
+        // Like every Now Book It procedure, that is for the owner only.
+        if (result.reason === 'platform_live') {
+          const { isAccountManager } = await import('./_core/trpc');
+          const { sendEventNow, NBI_OWNER_ONLY } = await import('./nbi/router');
+          if (!isAccountManager(ctx)) throw new TRPCError({ code: 'FORBIDDEN', message: NBI_OWNER_ONLY });
+          const sent = await sendEventNow(ctx.user.id, input.id);
+          if (!sent.ok) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: sent.message });
+          return { success: true, nbiBookingId: undefined, platform: true as const, message: sent.message };
+        }
         if (result.pushed) {
           return { success: true, nbiBookingId: result.nbiBookingId };
         }

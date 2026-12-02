@@ -11,9 +11,76 @@
 
 import { Request, Response } from "express";
 import { getDb } from "./db";
-import { bookings, venueSettings, leadActivity } from "../drizzle/schema";
-import { eq, and } from "drizzle-orm";
-import { NBI_IMPORT_EVENT_TYPE } from "../shared/conversion";
+import { bookings, venueSettings, leadActivity, nbiConnections, nbiLinks } from "../drizzle/schema";
+import { eq, and, or, sql } from "drizzle-orm";
+import { NBI_IMPORT_EVENT_TYPE, isImportedBooking } from "../shared/conversion";
+import { localStamp } from "./nbi/plan";
+
+/** A Now Book It reference VenueFlow's new connection puts in its notes. */
+const PLATFORM_REF_RE = /VF#\d+-[a-z0-9]{4}/;
+
+type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
+
+/** Is this Now Book It booking one the new connection made (now or before a
+ *  date move), so it must not come back into VenueFlow as an import? By its
+ *  id, or by the reference Now Book It gave it. */
+async function isPlatformReservation(db: Db, ownerId: number, id: string | undefined, ref: string | undefined): Promise<boolean> {
+  if (!id && !ref) return false;
+  const asList = JSON.stringify([id ?? ""]);
+  const [row] = await db.select({ id: nbiLinks.id }).from(nbiLinks).where(and(
+    eq(nbiLinks.ownerId, ownerId),
+    or(
+      ...(id ? [
+        eq(nbiLinks.nbiReservationId, id),
+        sql`${nbiLinks.previousReservationIds} @> ${asList}::jsonb`,
+        sql`${nbiLinks.toCancelIds} @> ${asList}::jsonb`,
+      ] : []),
+      ...(ref ? [eq(nbiLinks.bookingRef, ref)] : []),
+    ),
+  )).limit(1);
+  return !!row;
+}
+
+type Guest = { email?: string; lastName?: string; firstName?: string };
+const norm = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : "");
+
+/** The same guest as one VenueFlow sent? Compares the first detail both
+ *  have (email, then last name, then first name); with none to compare,
+ *  the day, time and guests have to do. */
+function sameGuest(sent: unknown, who: Guest): boolean {
+  const s = (sent ?? {}) as Record<string, unknown>;
+  for (const k of ["email", "lastName", "firstName"] as const) {
+    const a = norm(s[k]);
+    const b = norm(who[k]);
+    if (a && b) return a === b;
+  }
+  return true;
+}
+
+/** A new booking this route hears about that matches one the new connection
+ *  is sending right now (its answer not back yet, so its id isn't known) or
+ *  has sent: same day, time and guests, and the same guest. Notes aren't
+ *  always in this route's payload, so the "VF#" reference can't be relied
+ *  on. */
+async function matchesPlatformSend(db: Db, ownerId: number, when: Date, covers: number, tz: string, who: Guest): Promise<boolean> {
+  const local = localStamp(when, tz);
+  const date = local.slice(0, 10);
+  const time = local.slice(11);
+  const party = String(covers);
+  const rows = await db.select({ pendingRefToken: nbiLinks.pendingRefToken, pendingRefDate: nbiLinks.pendingRefDate, pendingSent: nbiLinks.pendingSent, sent: nbiLinks.sent, state: nbiLinks.state }).from(nbiLinks).where(and(
+    eq(nbiLinks.ownerId, ownerId),
+    or(
+      sql`(${nbiLinks.pendingRefToken} IS NOT NULL AND ${nbiLinks.pendingRefDate} = ${date} AND ${nbiLinks.pendingSent}->>'slotTime' = ${time} AND (${nbiLinks.pendingSent}->>'partySize') = ${party})`,
+      sql`(${nbiLinks.state} IN ('pending', 'live') AND ${nbiLinks.sent}->>'date' = ${date} AND ${nbiLinks.sent}->>'slotTime' = ${time} AND (${nbiLinks.sent}->>'partySize') = ${party})`,
+    ),
+  ));
+  const fits = (x: unknown, day: string | null | undefined) => {
+    const v = x as { date?: string; slotTime?: string; partySize?: unknown } | null;
+    return !!v && (day ?? v.date) === date && v.slotTime === time && String(v.partySize) === party && sameGuest(v, who);
+  };
+  return rows.some(r => (!!r.pendingRefToken && fits(r.pendingSent, r.pendingRefDate))
+    || ((r.state === "pending" || r.state === "live") && fits(r.sent, null)));
+}
 
 interface NbiWebhookBody {
   event?: string;
@@ -136,6 +203,47 @@ export async function handleNbiWebhook(req: Request, res: Response) {
       .where(and(eq(bookings.ownerId, venue.ownerId), eq(bookings.nbiBookingId, nbiBookingIdStr)))
       .limit(1);
     existingByNbiId = row ?? null;
+  }
+
+  // While the new Now Book It connection is on (Preview only or Send for
+  // real), this older route must not fight it: VenueFlow's own bookings
+  // there never come back as imports, and only rows that were imports are
+  // ever changed or cancelled here. Otherwise an edit in Now Book It would
+  // rewrite a function's date, guests and space, the new connection would
+  // send that back, and so on.
+  const [platform] = await db.select({ mode: nbiConnections.mode }).from(nbiConnections)
+    .where(eq(nbiConnections.ownerId, venue.ownerId)).limit(1);
+  if (platform && platform.mode !== "off") {
+    const notesText = String(pick<string>(b, ["notes", "specialRequests", "comments", "message"]) ?? "");
+    const refRaw = pick<string | number>(b, ["bookingRef", "booking_ref", "reference", "ref"]);
+    if (PLATFORM_REF_RE.test(notesText) || await isPlatformReservation(db, venue.ownerId, nbiBookingIdStr, refRaw != null ? String(refRaw) : undefined)) {
+      res.json({ ok: true, action: "ignored", reason: "platform_reservation" });
+      return;
+    }
+    // A booking this route would import: is it one the new connection is
+    // sending (or sent) itself?
+    if (!existingByNbiId && !/cancel|deleted|removed/.test(action)) {
+      const tz = venue.timezone ?? "Pacific/Auckland";
+      const when = parseEventDate(
+        pick<string>(b, ["date", "bookingDate", "datetime", "dateTime", "startDateTime", "start"]),
+        pick<string>(b, ["time", "startTime", "bookingTime"]), tz,
+      );
+      const coversRaw = pick(b, ["covers", "numOfPeople", "partySize", "guests", "guestCount", "numberOfGuests"]);
+      const covers = coversRaw != null ? Number(coversRaw) : NaN;
+      const who: Guest = {
+        email: pick<string>(b, ["email", "customer.email", "guest.email"]),
+        lastName: pick<string>(b, ["lastName", "last_name", "customer.lastName", "customer.last_name", "guest.lastName"]),
+        firstName: pick<string>(b, ["firstName", "first_name", "customer.firstName", "customer.first_name", "guest.firstName"]),
+      };
+      if (when && Number.isInteger(covers) && covers > 0 && await matchesPlatformSend(db, venue.ownerId, when, covers, tz, who)) {
+        res.json({ ok: true, action: "ignored", reason: "platform_reservation" });
+        return;
+      }
+    }
+    if (existingByNbiId && !isImportedBooking(existingByNbiId)) {
+      res.json({ ok: true, action: "ignored", reason: "not_an_import" });
+      return;
+    }
   }
 
   // Cancellation

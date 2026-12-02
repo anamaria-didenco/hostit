@@ -1642,6 +1642,12 @@ export const nbiConnections = pgTable("nbi_connections", {
   // Areas, services, statuses and tags last read from Now Book It (NbiCatalog).
   catalog: jsonb("catalog"),
   catalogFetchedAt: timestamp("catalogFetchedAt"),
+  // How many days ahead Now Book It takes bookings at this venue, as last
+  // found out (migration 0109). An event further ahead waits until then.
+  horizonDays: integer("horizonDays"),
+  horizonCheckedAt: timestamp("horizonCheckedAt"),
+  // When "Send for real" was last turned on.
+  liveSince: timestamp("liveSince"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().notNull(),
 }, (t) => ({
@@ -1683,3 +1689,117 @@ export const nbiAreaMappings = pgTable("nbi_area_mappings", {
   spaceSectionUnique: uniqueIndex("nbi_area_mappings_space_section_uq").on(t.ownerId, t.spaceId, t.sectionId),
 }));
 export type NbiAreaMapping = typeof nbiAreaMappings.$inferSelect;
+
+// ─── Sending events to Now Book It (migration 0109) ──────────────────────────
+// One row per event and Now Book It area. Written before VenueFlow asks Now
+// Book It to create anything (state "pending"), so a create whose answer was
+// lost is looked up by its reference before it is tried again. No foreign
+// key to bookings: a deleted event's booking still has to be cancelled.
+export const nbiLinks = pgTable("nbi_links", {
+  id: serial("id").primaryKey(),
+  ownerId: integer("ownerId").notNull(),
+  bookingId: integer("bookingId").notNull(),
+  // "section:<sectionId>": one per event and area.
+  linkKey: varchar("linkKey", { length: 200 }).notNull(),
+  // The Now Book It system and venue it was sent to ("uat:1001").
+  connectionKey: varchar("connectionKey", { length: 120 }).notNull(),
+  sectionId: varchar("sectionId", { length: 150 }).notNull(),
+  sectionName: varchar("sectionName", { length: 255 }),
+  serviceId: varchar("serviceId", { length: 150 }),
+  nbiReservationId: varchar("nbiReservationId", { length: 150 }),
+  // The event's spaces this booking was sent for, and their names then: an
+  // area the event left is told apart from a space renamed, deleted or
+  // unlinked in Settings (which holds the event's changes back).
+  spaceIds: jsonb("spaceIds").$type<number[]>().default(sql`'[]'::jsonb`).notNull(),
+  spaceNames: jsonb("spaceNames").$type<string[]>().default(sql`'[]'::jsonb`).notNull(),
+  // Ids this booking had before a date move (Now Book It gives a new id).
+  previousReservationIds: jsonb("previousReservationIds").$type<string[]>().default(sql`'[]'::jsonb`).notNull(),
+  // Replaced reservations VenueFlow still has to cancel (a move that had to
+  // add the new one first).
+  toCancelIds: jsonb("toCancelIds").$type<string[]>().default(sql`'[]'::jsonb`).notNull(),
+  // The reference Now Book It shows the venue.
+  bookingRef: varchar("bookingRef", { length: 50 }),
+  // "VF#<event>-<4 letters>", kept in the booking's notes.
+  refToken: varchar("refToken", { length: 40 }).notNull(),
+  // A create that was sent but whose answer never came: look for this
+  // reference on this date before sending another.
+  pendingRefToken: varchar("pendingRefToken", { length: 40 }),
+  pendingRefDate: varchar("pendingRefDate", { length: 10 }),
+  // What that create asked for, so a booking found later is recorded exactly.
+  pendingSent: jsonb("pendingSent"),
+  // pending | live | failed | nbi_cancelled | cancelled
+  state: varchar("state", { length: 16 }).default("pending").notNull(),
+  // What VenueFlow last sent (server/nbi/plan.ts SentFields) and its hash.
+  sent: jsonb("sent"),
+  sentHash: varchar("sentHash", { length: 64 }),
+  // The plan Now Book It last refused for this booking: not tried again
+  // until the event changes (or the owner presses "Send now").
+  refusedHash: varchar("refusedHash", { length: 64 }),
+  // What Now Book It last showed for it.
+  observed: jsonb("observed"),
+  // Set when the booking was changed in Now Book It's diary.
+  driftNote: varchar("driftNote", { length: 500 }),
+  // Venue-local date from which Now Book It takes bookings for this event.
+  sendFrom: varchar("sendFrom", { length: 10 }),
+  // Keep-clear check: can online guests still book this area during the event?
+  areaOpen: boolean("areaOpen"),
+  areaCheckedAt: timestamp("areaCheckedAt"),
+  areaNote: varchar("areaNote", { length: 300 }),
+  attempts: integer("attempts").default(0).notNull(),
+  nextAttemptAt: timestamp("nextAttemptAt"),
+  lastError: varchar("lastError", { length: 500 }),
+  lastErrorKind: varchar("lastErrorKind", { length: 30 }),
+  // Now Book It's reference for the last failure (absent on some answers).
+  requestId: varchar("requestId", { length: 100 }),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+}, (t) => ({
+  activeUnique: uniqueIndex("nbi_links_active_uq").on(t.ownerId, t.bookingId, t.linkKey)
+    .where(sql`${t.state} IN ('pending', 'live')`),
+  bookingIdx: index("nbi_links_booking_idx").on(t.ownerId, t.bookingId),
+  reservationIdx: index("nbi_links_reservation_idx").on(t.ownerId, t.nbiReservationId),
+}));
+export type NbiLink = typeof nbiLinks.$inferSelect;
+
+// Events to work out again (filled by the bookings trigger in 0109 and by
+// code). A change while one is being worked on bumps `version`, so finishing
+// only deletes the row if nothing changed meanwhile.
+export const nbiQueue = pgTable("nbi_queue", {
+  id: serial("id").primaryKey(),
+  ownerId: integer("ownerId").notNull(),
+  bookingId: integer("bookingId").notNull(),
+  reason: varchar("reason", { length: 40 }),
+  version: integer("version").default(1).notNull(),
+  requestedAt: timestamp("requestedAt").defaultNow().notNull(),
+  attempts: integer("attempts").default(0).notNull(),
+  nextAttemptAt: timestamp("nextAttemptAt").defaultNow().notNull(),
+  leaseUntil: timestamp("leaseUntil"),
+}, (t) => ({
+  bookingUnique: uniqueIndex("nbi_queue_booking_uq").on(t.ownerId, t.bookingId),
+  dueIdx: index("nbi_queue_due_idx").on(t.nextAttemptAt),
+}));
+export type NbiQueueRow = typeof nbiQueue.$inferSelect;
+
+// What VenueFlow did with Now Book It, or (Preview only) would have done.
+// No guest names, emails or phone numbers.
+export const nbiSyncLog = pgTable("nbi_sync_log", {
+  id: serial("id").primaryKey(),
+  ownerId: integer("ownerId").notNull(),
+  bookingId: integer("bookingId"),
+  linkId: integer("linkId"),
+  // create | update | move | cancel | adopt | check | wait | skip | refused | error
+  action: varchar("action", { length: 20 }).notNull(),
+  // ok | would | failed | info
+  outcome: varchar("outcome", { length: 12 }).notNull(),
+  preview: boolean("preview").default(false).notNull(),
+  httpStatus: integer("httpStatus"),
+  requestId: varchar("requestId", { length: 100 }),
+  summary: varchar("summary", { length: 500 }).notNull(),
+  // Preview only: the plan this line describes, so an unchanged plan isn't
+  // logged again on every pass.
+  planHash: varchar("planHash", { length: 64 }),
+  at: timestamp("at").defaultNow().notNull(),
+}, (t) => ({
+  ownerAtIdx: index("nbi_sync_log_owner_at_idx").on(t.ownerId, t.at),
+}));
+export type NbiSyncLogRow = typeof nbiSyncLog.$inferSelect;
