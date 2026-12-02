@@ -706,7 +706,8 @@ describe("K. the URL", () => {
     expect(stateFromParams(stateToParams(month), allowed).filters.date).toEqual({ month: "2026-12" });
   });
   it("70. the default state writes nothing; a view's own default sort is left out", () => {
-    expect(stateToParams(state({ view: "reply" })).toString()).toBe("");
+    expect(stateToParams(state({ view: "all" })).toString()).toBe("");
+    expect(stateToParams(state({ view: "reply" })).toString()).toBe("view=reply");
     expect(stateToParams(state({ view: "closed", sort: { key: "event", dir: "desc" } })).toString()).toBe("view=closed");
     expect(stateToParams(state({ view: "closed", sort: { key: "event", dir: "asc" } })).toString()).toBe("view=closed&sort=event");
     expect(stateToParams(state({ view: "open", sort: { key: "event", dir: "desc" } })).toString()).toBe("view=open&sort=-event");
@@ -961,11 +962,10 @@ describe("L. kept rows and the opening view", () => {
     // Most urgent has one order whichever way round.
     expect(shownListKey(state({ sort: { key: "urgent", dir: "desc" } }))).toBe(shownListKey(state()));
   });
-  it("75. the opening view: reply, else follow-up, else open", () => {
+  it("75. the opening view is always All", () => {
     const c = { reply: 0, followup: 0, open: 0, confirmed: 4, closed: 1, all: 5 };
-    expect(defaultView({ ...c, reply: 2, followup: 3 })).toBe("reply");
-    expect(defaultView({ ...c, followup: 3 })).toBe("followup");
-    expect(defaultView(c)).toBe("open");
+    expect(defaultView({ ...c, reply: 2, followup: 3 })).toBe("all");
+    expect(defaultView(c)).toBe("all");
   });
 });
 

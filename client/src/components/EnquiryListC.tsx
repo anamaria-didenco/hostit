@@ -9,6 +9,7 @@ import { groupLane, type Lane } from "@shared/enquiryLane";
 import { STARTER_TEMPLATES } from "@shared/starterTemplates";
 import { allShownSelected } from "@shared/bulkSelection";
 import MovedNote from "@/components/MovedNote";
+import UnfinishedForms from "@/components/UnfinishedForms";
 import EnquiryRow, { ROW_GRID, ROW_GRID_SELECT, FROM_L, FROM_XL, TABLE_ONLY, CARDS_ONLY, LaneDot, fullName } from "@/components/EnquiryRow";
 import { useFocusKeeper } from "@/hooks/useFocusKeeper";
 
@@ -51,6 +52,9 @@ export interface EnquiryListCProps {
   /** Close enquiries whose event date has passed (marks them Lost). */
   onCloseAsLost?: (ids: number[]) => void;
   closing?: boolean;
+  /** "Not interested" on an unfinished form: close it as Lost. */
+  onDismissPartial?: (ids: number[]) => void;
+  dismissingIds?: ReadonlySet<number>;
   /** Enquiries whose status was just changed — kept in place with a "Moved to
       … · Undo" note instead of vanishing from the view they no longer match.
       `place` is where each was (keptPlace, from layoutRef). */
@@ -227,11 +231,10 @@ export default function EnquiryListC(props: EnquiryListCProps) {
   // What a screen reader hears when the table's count changes (once typing stops).
   const liveText = useSettled(props.loaded === false ? "" : liveCountText(view, state, shownCount, totalCount), 500);
   const chips = quickChips(view);
-  // Open enquiries left past their date, and forms nobody finished: each gets
-  // a one-line way in, so neither needs a tab of its own. The date-passed
-  // count is of the rows your filters and search show: what "Review them" lists.
+  // Open enquiries left past their date get a one-line way in (unfinished
+  // forms get their own section under Needs reply). The count is of the rows
+  // your filters and search show: what "Review them" lists.
   const passedCount = React.useMemo(() => datePassedCount(allRows, { filters: state.filters, q: state.q }, ctx), [allRows, state.filters, state.q, ctx]);
-  const partialCount = React.useMemo(() => allRows.filter(r => r.signal.kind === "partial").length, [allRows]);
   const pinnedOutside = React.useMemo(() => new Set(result.pinnedOutside), [result.pinnedOutside]);
   const showPassed = view === "open" && !passedOnly && passedCount > 0 && props.loaded !== false;
   // "Review them" goes away once pressed: focus moves on to "Close all N as
@@ -481,6 +484,14 @@ export default function EnquiryListC(props: EnquiryListCProps) {
 
         {/* A heading for the list itself (screen readers jump by headings);
             the month and pile dividers inside it are level 3. */}
+        {/* All (the opening list): unfinished forms above the list, so they
+            aren't buried under every enquiry. Needs reply has them below. */}
+        {view === "all" && !searching && (
+          <div className="mb-5 [&>section]:mt-0">
+            <UnfinishedForms rows={allRows} ctx={ctx} venueName={venueName} onOpen={onOpen}
+              onDismiss={props.onDismissPartial} dismissingIds={props.dismissingIds} />
+          </div>
+        )}
         <h2 className="sr-only">{searching ? "Search results" : viewInfo(view).label}</h2>
         {rows.length > 0 ? (
           // One bordered block with hairlines between rows. overflow:clip (not
@@ -579,13 +590,11 @@ export default function EnquiryListC(props: EnquiryListCProps) {
             <button type="button" onClick={clearAllFilters} className="font-bold text-primary underline underline-offset-[3px]">Show them</button>
           </p>
         )}
-        {/* Needs reply: forms people started but never sent. */}
-        {view === "reply" && !searching && partialCount > 0 && (
-          <p className="font-sans text-[13px] text-muted-foreground">
-            {partialCount === 1 ? "1 person" : `${partialCount} people`} started the form but didn't finish.{" "}
-            <button type="button" onClick={() => { props.onViewChange("open"); props.onFiltersChange(() => ({ ...clearFilters(), needs: ["partial"] })); }}
-              className="font-bold text-primary underline underline-offset-[3px]">Show them</button>
-          </p>
+        {/* Needs reply: people who started the form but never sent it, each
+            with Call, Email and Not interested, newest first. */}
+        {view === "reply" && !searching && (
+          <UnfinishedForms rows={allRows} ctx={ctx} venueName={venueName} onOpen={onOpen}
+            onDismiss={props.onDismissPartial} dismissingIds={props.dismissingIds} />
         )}
       </div>
     </div>

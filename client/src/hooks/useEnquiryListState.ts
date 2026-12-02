@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  LIST_PARAM_KEYS, clearFilters, defaultView, filtersKey, hasListParams, sameSort, sortFromParam, sortToParam,
+  LIST_PARAM_KEYS, DEFAULT_VIEW, clearFilters, defaultView, filtersKey, hasListParams, sameSort, sortFromParam, sortToParam,
   stateFromParams, stateToParams, viewDefaultSort,
   type EnquiryFilters, type EnquiryView, type ListSort, type ListState,
 } from "@shared/enquiryFilters";
@@ -35,7 +35,7 @@ function saveSort(view: EnquiryView, sort: ListSort) {
 
 function fromParams(sp: URLSearchParams, allowed: Allowed): ListState {
   const p = stateFromParams(sp, allowed);
-  const view = p.view ?? "reply";
+  const view = p.view ?? DEFAULT_VIEW;
   return { view, filters: p.filters, q: p.q ?? "", searchIn: !!p.searchIn, sort: p.sort ?? viewDefaultSort(view) };
 }
 
@@ -64,10 +64,9 @@ function writeUrl(s: ListState) {
  * Where it starts, once the enquiries have loaded:
  *  1. the page address, when it says anything about the list (bookmarks, tiles, the badge);
  *  2. else this browser session's last view and filters;
- *  3. else the first of Needs reply, Follow-up due, Open with something in it.
- *     Decided once, so a refetch never flips the view under you.
- * The Enquiries item in the sidebar and bottom nav (it carries the Needs reply
- * badge) always opens 3, with nothing filtered: `openFromNav`.
+ *  3. else All (defaultView).
+ * The Enquiries item in the sidebar and bottom nav always opens 3, with
+ * nothing filtered: `openFromNav`.
  *
  * While the Enquiries tab is showing, the state is written to the address
  * (replaced, not pushed; the search 300ms after typing stops), so a reload or a
@@ -87,7 +86,7 @@ export function useEnquiryListState(opts: {
   const initialSearch = useRef(typeof window === "undefined" ? "" : window.location.search);
   const [state, setStateRaw] = useState<ListState>(() => {
     const sp = new URLSearchParams(initialSearch.current);
-    const view = (stateFromParams(sp, { statuses: [], spaceIds: [] }).view) ?? "reply";
+    const view = (stateFromParams(sp, { statuses: [], spaceIds: [] }).view) ?? DEFAULT_VIEW;
     return { view, filters: clearFilters(), q: sp.get("q") ?? "", sort: rememberedSort(view) };
   });
   const [decided, setDecided] = useState(false);
@@ -176,11 +175,9 @@ export function useEnquiryListState(opts: {
   }, [setState]);
 
   /**
-   * The Enquiries item in the sidebar and bottom nav. It carries the Needs
-   * reply badge, so it opens the list that number counts: the opening view
-   * (Needs reply when anyone is waiting) with no filters or search, in your
-   * sort for that view. A filtered list you left for another tab is still one
-   * Back away.
+   * The Enquiries item in the sidebar and bottom nav: the opening view (All)
+   * with no filters or search, in your sort for that view. A filtered list
+   * you left for another tab is still one Back away.
    */
   const openFromNav = useCallback(() => {
     if (decidedRef.current) setState(homeState); else navFirst.current = true;
