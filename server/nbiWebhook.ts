@@ -41,23 +41,45 @@ async function isPlatformReservation(db: Db, ownerId: number, id: string | undef
   return !!row;
 }
 
+type Guest = { email?: string; lastName?: string; firstName?: string };
+const norm = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : "");
+
+/** The same guest as one VenueFlow sent? Compares the first detail both
+ *  have (email, then last name, then first name); with none to compare,
+ *  the day, time and guests have to do. */
+function sameGuest(sent: unknown, who: Guest): boolean {
+  const s = (sent ?? {}) as Record<string, unknown>;
+  for (const k of ["email", "lastName", "firstName"] as const) {
+    const a = norm(s[k]);
+    const b = norm(who[k]);
+    if (a && b) return a === b;
+  }
+  return true;
+}
+
 /** A new booking this route hears about that matches one the new connection
  *  is sending right now (its answer not back yet, so its id isn't known) or
- *  has sent: same day and guests, and for a sent one the same time. Notes
- *  aren't always in this route's payload, so the "VF#" reference can't be
- *  relied on. */
-async function matchesPlatformSend(db: Db, ownerId: number, when: Date, covers: number, tz: string): Promise<boolean> {
+ *  has sent: same day, time and guests, and the same guest. Notes aren't
+ *  always in this route's payload, so the "VF#" reference can't be relied
+ *  on. */
+async function matchesPlatformSend(db: Db, ownerId: number, when: Date, covers: number, tz: string, who: Guest): Promise<boolean> {
   const local = localStamp(when, tz);
   const date = local.slice(0, 10);
   const time = local.slice(11);
-  const [row] = await db.select({ id: nbiLinks.id }).from(nbiLinks).where(and(
+  const party = String(covers);
+  const rows = await db.select({ pendingRefToken: nbiLinks.pendingRefToken, pendingRefDate: nbiLinks.pendingRefDate, pendingSent: nbiLinks.pendingSent, sent: nbiLinks.sent, state: nbiLinks.state }).from(nbiLinks).where(and(
     eq(nbiLinks.ownerId, ownerId),
     or(
-      sql`(${nbiLinks.pendingRefToken} IS NOT NULL AND ${nbiLinks.pendingRefDate} = ${date} AND (${nbiLinks.pendingSent}->>'partySize') = ${String(covers)})`,
-      sql`(${nbiLinks.state} IN ('pending', 'live') AND ${nbiLinks.sent}->>'date' = ${date} AND ${nbiLinks.sent}->>'slotTime' = ${time} AND (${nbiLinks.sent}->>'partySize') = ${String(covers)})`,
+      sql`(${nbiLinks.pendingRefToken} IS NOT NULL AND ${nbiLinks.pendingRefDate} = ${date} AND ${nbiLinks.pendingSent}->>'slotTime' = ${time} AND (${nbiLinks.pendingSent}->>'partySize') = ${party})`,
+      sql`(${nbiLinks.state} IN ('pending', 'live') AND ${nbiLinks.sent}->>'date' = ${date} AND ${nbiLinks.sent}->>'slotTime' = ${time} AND (${nbiLinks.sent}->>'partySize') = ${party})`,
     ),
-  )).limit(1);
-  return !!row;
+  ));
+  const fits = (x: unknown, day: string | null | undefined) => {
+    const v = x as { date?: string; slotTime?: string; partySize?: unknown } | null;
+    return !!v && (day ?? v.date) === date && v.slotTime === time && String(v.partySize) === party && sameGuest(v, who);
+  };
+  return rows.some(r => (!!r.pendingRefToken && fits(r.pendingSent, r.pendingRefDate))
+    || ((r.state === "pending" || r.state === "live") && fits(r.sent, null)));
 }
 
 interface NbiWebhookBody {
@@ -208,7 +230,12 @@ export async function handleNbiWebhook(req: Request, res: Response) {
       );
       const coversRaw = pick(b, ["covers", "numOfPeople", "partySize", "guests", "guestCount", "numberOfGuests"]);
       const covers = coversRaw != null ? Number(coversRaw) : NaN;
-      if (when && Number.isInteger(covers) && covers > 0 && await matchesPlatformSend(db, venue.ownerId, when, covers, tz)) {
+      const who: Guest = {
+        email: pick<string>(b, ["email", "customer.email", "guest.email"]),
+        lastName: pick<string>(b, ["lastName", "last_name", "customer.lastName", "customer.last_name", "guest.lastName"]),
+        firstName: pick<string>(b, ["firstName", "first_name", "customer.firstName", "customer.first_name", "guest.firstName"]),
+      };
+      if (when && Number.isInteger(covers) && covers > 0 && await matchesPlatformSend(db, venue.ownerId, when, covers, tz, who)) {
         res.json({ ok: true, action: "ignored", reason: "platform_reservation" });
         return;
       }
