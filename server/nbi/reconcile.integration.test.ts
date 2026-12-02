@@ -705,6 +705,108 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect(live().map(x => x.requestedSectionId)).toEqual(["section_courtyard"]);
   });
 
+  describe("a booking moved to another day in Now Book It's diary is followed, never taken for cancelled", () => {
+    /** Staff move a booking in Now Book It's diary: a new booking on `day`, the old one cancelled. */
+    async function staffMove(id: string, day: string): Promise<string> {
+      const r = await fake.fetch(`http://127.0.0.1:5491/api/reservations/venue/1001/reservation/${encodeURIComponent(id)}`, {
+        method: "PATCH", headers: { authorization: `Bearer ${DEMO_KEY}`, "content-type": "application/json" },
+        body: JSON.stringify({ localBookingDateAndTime: `${day}T18:00:00`, includeDiaryOnlyTables: true }),
+      });
+      expect(r.status).toBe(200);
+      return ((await r.json()) as { id: string }).id;
+    }
+    const DAY3 = nzDay(24);
+
+    it("moved by hand to the event's new day after Now Book It refused the change (a payment): followed, nothing added", async () => {
+      const id = await event({ guestCount: 4 });
+      await reconcileBooking(OWNER, id);
+      const [link] = await linksOf(id);
+      fake.failNext({ method: "PATCH", status: 501, body: { detail: "The reservation involves a payment - a deposit, full payment or pre-auth." } });
+      await setEvent(id, { eventDate: at(DAY2, "18:00"), eventEndDate: at(DAY2, "21:00") });
+      const r = await reconcileBooking(OWNER, id);
+      expect(r.lines.map(l => l.summary).join("\n")).toMatch(/Make this change in Now Book It yourself/);
+      // The owner does as told.
+      const moved = await staffMove(link.nbiReservationId!, DAY2);
+      fake.markPaid(moved);
+      // "Check with Now Book It" follows it, and says nothing more is to be done.
+      const check = await reconcileBooking(OWNER, id, { forcePreview: true, checkAreas: true, checkDrift: true, recordChecks: true, explicitSend: true });
+      expect(check.lines.map(l => `${l.outcome}: ${l.summary}`).join("\n")).toMatch(new RegExp(`ok: Courtyard · followed the booking moved to ${dayLabel(DAY2)} in Now Book It`));
+      expect(check.lines.filter(l => l.outcome === "would")).toEqual([]);
+      const before = fake.writes().length;
+      await nbiDailySweep({ ownerId: OWNER });
+      expect((await linksOf(id))).toMatchObject([{ state: "live", nbiReservationId: moved, driftNote: null }]);
+      expect(await alerts(NBI_ALERT_KINDS.changed)).toEqual([]);
+      expect((await alerts(NBI_ALERT_KINDS.conflict)).map(a => !!a.readAt)).toEqual([true]);
+      expect((await reconcileBooking(OWNER, id)).lines).toEqual([]);
+      expect(fake.writes().length).toBe(before);
+      expect(live().map(x => x.id)).toEqual([moved]);
+    });
+
+    it("moved by hand to a day the event isn't on: shown as a change there; cancelling the event cancels the moved booking", async () => {
+      const id = await event();
+      await reconcileBooking(OWNER, id);
+      const [link] = await linksOf(id);
+      const moved = await staffMove(link.nbiReservationId!, DAY2);
+      await nbiDailySweep({ ownerId: OWNER });
+      const [after] = await linksOf(id);
+      expect(after).toMatchObject({ state: "live", nbiReservationId: moved });
+      expect(after.driftNote).toMatch(new RegExp(`Changed in Now Book It: now ${dayLabel(DAY2)} at 6:00 pm\\. VenueFlow sent ${dayLabel(DAY)} at 6:00 pm\\.`));
+      const [a] = await alerts(NBI_ALERT_KINDS.changed);
+      expect(a.title).toMatch(/was changed in Now Book It/);
+      // An ordinary run leaves Now Book It's version alone.
+      await reconcileBooking(OWNER, id);
+      expect(live().map(x => x.id)).toEqual([moved]);
+      await setEvent(id, { status: "cancelled" });
+      await reconcileBooking(OWNER, id);
+      expect(live()).toEqual([]);
+    });
+
+    it("\"Send now\" moves a booking moved by hand back to the event's day", async () => {
+      const id = await event();
+      await reconcileBooking(OWNER, id);
+      const [link] = await linksOf(id);
+      await staffMove(link.nbiReservationId!, DAY2);
+      await nbiDailySweep({ ownerId: OWNER });
+      const r = await reconcileBooking(OWNER, id, { retryRefused: true, checkAreas: true, explicitSend: true });
+      expect(r.lines.map(l => l.summary)).toContain(`${dayLabel(DAY)} · Courtyard · put back VenueFlow's day and time (${dayLabel(DAY)} at 6:00 pm) (Now Book It gave it a new reference: ${live()[0].bookingRef})`);
+      expect(live().map(x => x.bookingDateTime)).toEqual([`${DAY}T18:00:00`]);
+      expect((await linksOf(id))[0].driftNote).toBeNull();
+    });
+
+    it("the event is cancelled before anything read the move: the moved booking is cancelled too", async () => {
+      const id = await event();
+      await reconcileBooking(OWNER, id);
+      const [link] = await linksOf(id);
+      await staffMove(link.nbiReservationId!, DAY3);
+      await setEvent(id, { status: "cancelled" });
+      const r = await reconcileBooking(OWNER, id);
+      expect(r.lines.map(l => `${l.outcome}: ${l.summary}`)).toEqual([`ok: Courtyard · cancelled in Now Book It (the event was cancelled, moved to ${dayLabel(DAY3)} there)`]);
+      expect(live()).toEqual([]);
+    });
+
+    it("a booking already cancelled in Now Book It isn't logged as cancelled by VenueFlow", async () => {
+      const id = await event();
+      await reconcileBooking(OWNER, id);
+      fake.cancelInDiary(live()[0].id);
+      await setEvent(id, { status: "cancelled" });
+      const r = await reconcileBooking(OWNER, id);
+      expect(r.lines.map(l => `${l.outcome}: ${l.summary}`)).toEqual(["info: Courtyard · already cancelled, started or gone in Now Book It (the event was cancelled)"]);
+    });
+
+    it("a change made in VenueFlow after a move by hand goes to the moved booking, not a new one", async () => {
+      const id = await event();
+      await reconcileBooking(OWNER, id);
+      const [link] = await linksOf(id);
+      const moved = await staffMove(link.nbiReservationId!, DAY2);
+      await setEvent(id, { guestCount: 14 });
+      await reconcileBooking(OWNER, id);
+      expect(posts()).toHaveLength(1);
+      expect(live().map(x => [x.id, x.partySize])).toEqual([[moved, 14]]);
+      expect((await linksOf(id))).toMatchObject([{ state: "live", nbiReservationId: moved }]);
+      expect(await alerts(NBI_ALERT_KINDS.changed)).toHaveLength(1);
+    });
+  });
+
   it("a create whose answer was lost is found and adopted, never sent twice", async () => {
     const id = await event();
     fake.failNext({ status: 0, method: "POST", pathIncludes: "/reservation", dropAfterHandling: true });

@@ -250,6 +250,9 @@ export type ReconcileOptions = ContextOptions & {
   /** The owner chose this event ("Send existing events", "Send now", "Send
    *  again"): sent even if it was confirmed before "Send for real". */
   explicitSend?: boolean;
+  /** "Send again" on this link, a booking cancelled in Now Book It: it is
+   *  released, or followed if Now Book It moved it to another day. */
+  sendAgain?: number;
 };
 
 export type ReconcileResult = {
@@ -288,6 +291,8 @@ type Run = {
   links: Map<number, NbiLink>;
   /** Areas sent or moved this run (keep-clear check follows). */
   touched: Set<string>;
+  /** Links already followed to a booking Now Book It moved, this run. */
+  followed: Set<number>;
   today: string;
   who: string;
 };
@@ -559,6 +564,69 @@ async function adoptMoved(run: Run, link: NbiLink, found: Reservation, sent: Sto
   return row;
 }
 
+/**
+ * A booking that reads as cancelled may have been moved to another day in
+ * Now Book It's diary instead (a new booking; Now Book It cancels the old
+ * one itself). The moved one: the open booking whose movedFromBookingId is
+ * this link's, or else the one open booking carrying its reference (a booking
+ * moved twice). Looked for on `first` (the event's day) when given, then up
+ * to two weeks either side of the day it was sent for: at most three reads.
+ * Bookings another link of the event has are never taken.
+ */
+async function findMoved(run: Run, link: NbiLink, first?: string | null): Promise<Reservation | null> {
+  const had = sentOf(link);
+  if (!had || !link.nbiReservationId) return null;
+  const ours = new Set([...run.links.values()].flatMap(l => [l.nbiReservationId, ...(l.previousReservationIds ?? []), ...(l.toCancelIds ?? [])]).filter((x): x is string => !!x));
+  const from = new Set([link.nbiReservationId, ...(link.previousReservationIds ?? [])]);
+  const windows: [string, string][] = [];
+  if (first && first !== had.date) windows.push([first, first]);
+  windows.push([addDaysYmd(had.date, -13), had.date], [addDaysYmd(had.date, 1), addDaysYmd(had.date, 14)]);
+  for (const [start0, end] of windows) {
+    const start = start0 < run.today ? run.today : start0;
+    if (start > end) continue;
+    let list: Reservation[] = [];
+    try {
+      list = await run.ctx.client.listReservations({ startDate: start, endDate: end });
+    } catch (e) {
+      if (failureKind(e) !== "refused") rethrow(e, run);
+      continue;
+    }
+    const open = list.filter(r => r.status !== "X" && r.status !== "NS" && !ours.has(r.id));
+    const moved = open.find(r => !!r.movedFromBookingId && from.has(r.movedFromBookingId));
+    if (moved) return moved;
+    const byRef = open.filter(r => (r.notes ?? "").includes(`[${link.refToken}]`));
+    if (byRef.length === 1) return byRef[0];
+  }
+  return null;
+}
+
+/** Follow a booking Now Book It moved to another day. Moved to the event's
+ *  own day (as the owner is asked to do for a paid booking): that change is
+ *  done. Anywhere else: what VenueFlow sent stands, and the move shows as a
+ *  change made in Now Book It, which "Send now" puts back. Either way any
+ *  other difference (the time, guests) shows as a change there. */
+async function followMoved(run: Run, link: NbiLink, found: Reservation, want: DesiredReservation | null | undefined): Promise<NbiLink> {
+  const had = sentOf(link)!;
+  const day = found.bookingDateTime?.slice(0, 10) ?? had.date;
+  const done = !!want && want.date === day;
+  const sent: StoredSent = done ? { ...had, date: day } : had;
+  const driftNote = driftText(found, sent);
+  const old = link.nbiReservationId;
+  const row = await updateLinkRow(run, link.id, {
+    nbiReservationId: found.id, bookingRef: found.bookingRef ?? link.bookingRef, state: "live",
+    previousReservationIds: old && old !== found.id ? [...(link.previousReservationIds ?? []), old] : link.previousReservationIds,
+    sent, sentHash: hashFields(fieldsOf(sent)), observed: observedOf(found), driftNote, refusedHash: null,
+    pendingRefToken: null, pendingRefDate: null, pendingSent: null, lastError: null, lastErrorKind: null, requestId: null,
+  });
+  const area = link.sectionName ?? link.sectionId;
+  run.lines.push({ action: "adopt", outcome: "ok", linkId: row.id, summary: `${area} · followed the booking moved to ${dayLabel(day)} in Now Book It (ref ${found.bookingRef ?? found.id})` });
+  if (driftNote) {
+    run.lines.push({ action: "check", outcome: "info", linkId: row.id, summary: `${area} · ${driftNote}` });
+    if (raisesAlerts(run)) await alertChanged(run, row, driftNote, found);
+  }
+  return row;
+}
+
 /** Cancel replaced bookings a move left behind. */
 async function cancelLeftovers(run: Run, link: NbiLink): Promise<NbiLink> {
   let left = [...(link.toCancelIds ?? [])];
@@ -782,7 +850,7 @@ async function markCancelledInNbi(run: Run, link: NbiLink, how: string) {
   await raiseNbiAlert(run.ctx.ownerId, {
     kind: NBI_ALERT_KINDS.changed,
     title: `Booking for ${midSentence(run.who)} in ${link.sectionName ?? "its area"} was ${how} in Now Book It`,
-    body: `In Now Book It's diary, this booking was ${how}. VenueFlow hasn't changed the event, and won't add the booking again by itself.\n\nWhat to do: if the function is still going ahead as planned, open it and press "Send again" in the Now Book It panel. If the change in Now Book It was right, update the event in VenueFlow to match.`,
+    body: `In Now Book It's diary, this booking was ${how}. VenueFlow hasn't changed the event, and won't add the booking again by itself.\n\nWhat to do: if the function is still going ahead as planned, open it and press "Send again" in the Now Book It panel.${/moved/.test(how) ? ` VenueFlow looked two weeks either side and found no moved booking: if it was moved further than that, cancel the moved one in Now Book It first.` : ""} If the change in Now Book It was right, update the event in VenueFlow to match.`,
     bookingId: b?.id ?? null,
     dedupe: [link.id, link.nbiReservationId, how],
   });
@@ -795,13 +863,18 @@ async function markCancelledInNbi(run: Run, link: NbiLink, how: string) {
  *  out; once the owner has cancelled it, that closes the link. */
 async function cancelLink(run: Run, link: NbiLink, why: string): Promise<boolean> {
   if (link.pendingRefToken) link = await resolvePending(run, link);
-  const main = link.nbiReservationId;
+  let main = link.nbiReservationId;
   const ids = [main, ...(link.toCancelIds ?? [])].filter((x): x is string => !!x);
   let note: string | null = null;
   let kept = false;
-  for (const id of ids) {
+  let done = 0;
+  let movedTo: string | null = null;
+  /** Cancel one booking: true when it was cancelled now; "gone" when Now
+   *  Book It had it cancelled already. */
+  const cancelOne = async (id: string): Promise<boolean | "gone"> => {
     try {
       await run.ctx.client.cancelReservation(id);
+      return true;
     } catch (e) {
       const k = failureKind(e);
       if (k !== "refused") rethrow(e, run);
@@ -818,25 +891,46 @@ async function cancelLink(run: Run, link: NbiLink, why: string): Promise<boolean
             dedupe: [link.id, id, "cancel"],
           });
         }
-      } else if (/concurrent/i.test(ne.detail ?? "")) {
+        return false;
+      }
+      if (/concurrent/i.test(ne.detail ?? "")) {
         throw new RetryLater(new Date(run.ctx.now.getTime() + 60_000), "Now Book It was changing it at the same moment.");
       }
       // Already cancelled, already started or not found: nothing more to do.
+      return /already cancelled/i.test(ne.detail ?? "") ? "gone" : false;
+    }
+  };
+  for (const id of ids) {
+    const r = await cancelOne(id);
+    if (r === true) done++;
+    // Cancelled already: it may have been moved to another day in Now Book
+    // It's diary (a new booking) rather than cancelled. That one goes too.
+    if (r === "gone" && id === main) {
+      const moved = await findMoved(run, link);
+      if (moved) {
+        movedTo = moved.bookingDateTime?.slice(0, 10) ?? null;
+        link = await updateLinkRow(run, link.id, { nbiReservationId: moved.id, bookingRef: moved.bookingRef ?? link.bookingRef, previousReservationIds: [...(link.previousReservationIds ?? []), id] });
+        main = moved.id;
+        if ((await cancelOne(moved.id)) === true) done++;
+      }
     }
   }
   const area = link.sectionName ?? link.sectionId;
+  const where = movedTo ? `, moved to ${dayLabel(movedTo)} there` : "";
   if (kept) {
     // Said once (and whenever the owner sends it), not on every daily sweep.
     const told = link.lastError === PAID_CANCEL;
     await updateLinkRow(run, link.id, { toCancelIds: [], lastError: PAID_CANCEL, pendingRefToken: null, pendingRefDate: null, pendingSent: null });
-    if (!told || run.opts.explicitSend) run.lines.push({ action: "cancel", outcome: "failed", linkId: link.id, summary: `${area} · not cancelled in Now Book It (${why}): ${PAID_CANCEL}` });
+    if (!told || run.opts.explicitSend) run.lines.push({ action: "cancel", outcome: "failed", linkId: link.id, summary: `${area} · not cancelled in Now Book It (${why}${where}): ${PAID_CANCEL}` });
     return false;
   }
   await updateLinkRow(run, link.id, { state: "cancelled", toCancelIds: [], lastError: note, pendingRefToken: null, pendingRefDate: null, pendingSent: null });
   if (ids.length) {
     run.lines.push(note
       ? { action: "cancel", outcome: "failed", linkId: link.id, summary: `${area} · cancelled in Now Book It (${why}), but not the booking it replaced: ${PAID_CANCEL}` }
-      : { action: "cancel", outcome: "ok", linkId: link.id, summary: `${area} · cancelled in Now Book It (${why})` });
+      : done > 0
+        ? { action: "cancel", outcome: "ok", linkId: link.id, summary: `${area} · cancelled in Now Book It (${why}${where})` }
+        : { action: "cancel", outcome: "info", linkId: link.id, summary: `${area} · already cancelled, started or gone in Now Book It (${why})` });
   }
   return true;
 }
@@ -860,8 +954,9 @@ function changesFor(sent: StoredSent, d: DesiredReservation) {
 
 function describeChanges(c: ReturnType<typeof changesFor>, sent: StoredSent, d: DesiredReservation): string {
   const out: string[] = [];
-  if (c.date) out.push(`day ${dayLabel(sent.date)} → ${dayLabel(d.date)}`);
-  if (c.time) out.push(`time ${timeLabel(sent.startTime)} → ${timeLabel(d.startTime)}`);
+  // (The same at both ends: putting back a change made in Now Book It.)
+  if (c.date) out.push(sent.date !== d.date ? `day ${dayLabel(sent.date)} → ${dayLabel(d.date)}` : `day back to ${dayLabel(d.date)}`);
+  if (c.time) out.push(sent.startTime !== d.startTime ? `time ${timeLabel(sent.startTime)} → ${timeLabel(d.startTime)}` : `time back to ${timeLabel(d.startTime)}`);
   if (c.section) out.push(`area → ${d.sectionName}`);
   if (c.party) out.push(`guests ${sent.partySize} → ${d.partySize}`);
   if (c.service) out.push("service");
@@ -884,7 +979,10 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
   if (link.refusedHash === d.hash && !run.opts.retryRefused) return;
   const asked = changesFor(sent, d);
   const c = { ...asked };
-  if (drift?.time && !c.date && !c.section && !c.service) c.time = true;
+  // Moved to another day in the diary: back to the event's day as a move
+  // (a slot is looked for there), not as a new time on the same day.
+  if (drift?.day) c.date = true;
+  else if (drift?.time && !c.date && !c.section && !c.service) c.time = true;
   if (drift?.party) c.party = true;
   const reallocate = c.date || c.time || c.service || c.party || c.section;
   // The event moved further ahead than Now Book It takes bookings: the old
@@ -953,7 +1051,7 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
   const changed = describeChanges(asked, sent, d);
   const what = [
     changed ? `changed ${changed}` : "",
-    drift ? `put back VenueFlow's ${[drift.time ? `time (${timeLabel(d.startTime)})` : null, drift.party ? `guests (${d.partySize})` : null].filter(Boolean).join(" and ")}` : "",
+    drift ? `put back VenueFlow's ${[drift.day ? `day and time (${dayLabel(d.date)} at ${timeLabel(d.startTime)})` : drift.time ? `time (${timeLabel(d.startTime)})` : null, drift.party ? `guests (${d.partySize})` : null].filter(Boolean).join(" and ")}` : "",
   ].filter(Boolean).join("; ");
   const resId = link.nbiReservationId;
   // A move to another day: Now Book It answers with a new booking. Mark it
@@ -1044,15 +1142,21 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
 async function afterRefusedUpdate(run: Run, link: NbiLink, d: DesiredReservation, e: NbiError, c: ReturnType<typeof changesFor>, attempted: StoredSent) {
   const r = refusal(e, d);
   if (r.code === "already_cancelled") {
-    // Moving to another day cancels the old booking: if Now Book It already
-    // has it on the new day, moved from this one, follow it.
-    if (c.date && link.nbiReservationId) {
-      let found: Reservation | undefined;
-      try {
-        const list = await run.ctx.client.listReservations({ startDate: d.date, endDate: d.date });
-        found = list.find(x => x.movedFromBookingId === link.nbiReservationId && x.status !== "X" && x.status !== "NS");
-      } catch (err) { rethrow(err, run); }
-      if (found) { await adoptMoved(run, link, found, attempted, d, "Now Book It had already moved the booking to this day"); return; }
+    // Moving to another day cancels the old booking: if Now Book It moved it
+    // (to this event's day or another), follow it. Once per run.
+    if (link.nbiReservationId && !run.followed.has(link.id)) {
+      run.followed.add(link.id);
+      const found = await findMoved(run, link, d.date);
+      if (found) {
+        // The move VenueFlow was sending: done already.
+        if (c.date && found.bookingDateTime?.slice(0, 10) === d.date) {
+          await adoptMoved(run, link, found, attempted, d, "Now Book It had already moved the booking to this day");
+          return;
+        }
+        // Moved somewhere else: the change goes to the moved booking.
+        await update(run, await followMoved(run, link, found, d), d);
+        return;
+      }
     }
     await markCancelledInNbi(run, link, "cancelled (or moved to another day)");
     return;
@@ -1182,12 +1286,13 @@ function driftText(r: Pick<Reservation, "bookingDateTime" | "partySize">, sent: 
 }
 
 /** What the last read of Now Book It found changed there, from `observed`. */
-function driftOf(link: Pick<NbiLink, "observed">, sent: StoredSent): { time: boolean; party: boolean } | null {
+function driftOf(link: Pick<NbiLink, "observed">, sent: StoredSent): { time: boolean; day: boolean; party: boolean } | null {
   const o = link.observed as { bookingDateTime?: string | null; partySize?: number | null } | null;
   if (!o) return null;
   const time = !!o.bookingDateTime && o.bookingDateTime !== `${sent.date}T${sent.slotTime}`;
+  const day = time && o.bookingDateTime!.slice(0, 10) !== sent.date;
   const party = typeof o.partySize === "number" && o.partySize !== sent.partySize;
-  return time || party ? { time, party } : null;
+  return time || party ? { time, day, party } : null;
 }
 
 async function checkDrift(run: Run, link: NbiLink): Promise<NbiLink | null> {
@@ -1203,24 +1308,34 @@ async function checkDrift(run: Run, link: NbiLink): Promise<NbiLink | null> {
     if (isNbiError(e) && e.kind === "not_found") { await markCancelledInNbi(run, link, "removed"); return null; }
     rethrow(e, run);
   }
-  if (r.status === "X") { await markCancelledInNbi(run, link, "cancelled (or moved to another day)"); return null; }
+  if (r.status === "X") {
+    // Moved to another day in the diary (as the owner is asked to do for a
+    // paid booking), or cancelled.
+    const want = run.plan.kind === "send" ? run.plan.reservations.find(x => x.linkKey === link.linkKey) : undefined;
+    const moved = await findMoved(run, link, want?.date);
+    if (moved) return followMoved(run, link, moved, want);
+    await markCancelledInNbi(run, link, "cancelled (or moved to another day)");
+    return null;
+  }
   if (r.status === "NS") { await markCancelledInNbi(run, link, "marked as a no-show"); return null; }
   const sent = sentOf(link);
   const driftNote = sent ? driftText(r, sent) : null;
   const row = await updateLinkRow(run, link.id, { observed: observedOf(r), driftNote });
   if (driftNote && driftNote !== link.driftNote) {
     run.lines.push({ action: "check", outcome: "info", linkId: link.id, summary: `${link.sectionName ?? link.sectionId} · ${driftNote}` });
-    if (raisesAlerts(run)) {
-      await raiseNbiAlert(run.ctx.ownerId, {
-        kind: NBI_ALERT_KINDS.changed,
-        title: `${run.who}'s booking was changed in Now Book It (${link.sectionName ?? "its area"})`,
-        body: `${driftNote}\n\nVenueFlow hasn't changed the event. What to do: if Now Book It is right, update the event in VenueFlow. If VenueFlow is right, open the event and press "Send now" to put VenueFlow's version back.`,
-        bookingId: run.data.booking?.id ?? null,
-        dedupe: [link.id, r.bookingDateTime, r.partySize],
-      });
-    }
+    if (raisesAlerts(run)) await alertChanged(run, link, driftNote, r);
   }
   return row;
+}
+
+async function alertChanged(run: Run, link: NbiLink, driftNote: string, r: Pick<Reservation, "bookingDateTime" | "partySize">) {
+  await raiseNbiAlert(run.ctx.ownerId, {
+    kind: NBI_ALERT_KINDS.changed,
+    title: `${run.who}'s booking was changed in Now Book It (${link.sectionName ?? "its area"})`,
+    body: `${driftNote}\n\nVenueFlow hasn't changed the event. What to do: if Now Book It is right, update the event in VenueFlow. If VenueFlow is right, open the event and press "Send now" to put VenueFlow's version back.`,
+    bookingId: run.data.booking?.id ?? null,
+    dedupe: [link.id, r.bookingDateTime, r.partySize],
+  });
 }
 
 async function checkArea(run: Run, d: DesiredReservation, link: NbiLink | null) {
@@ -1455,8 +1570,10 @@ async function previewRun(run: Run) {
   const { plan, ctx } = run;
   const paused = ctx.writesPaused && ctx.row.mode === "live" ? ` (${WRITES_PAUSED_MESSAGE})` : "";
   const would = (summary: string, action: SyncLine["action"] = "create") => run.lines.push({ action, outcome: "would", summary: `${summary}${paused}` });
-  const active = [...run.links.values()].filter(l => l.connectionKey === ctx.connectionKey && ACTIVE.includes(l.state));
-  if (run.opts.checkDrift && plan.kind !== "cancel") for (const l of active) await checkDrift(run, l);
+  const activeNow = () => [...run.links.values()].filter(l => l.connectionKey === ctx.connectionKey && ACTIVE.includes(l.state));
+  if (run.opts.checkDrift && plan.kind !== "cancel") for (const l of activeNow()) await checkDrift(run, l);
+  // As the check left them (a booking followed to another day, or cancelled).
+  const active = activeNow();
   if (plan.kind === "cancel") {
     for (const l of active) would(`${l.sectionName ?? l.sectionId} · would cancel the booking in Now Book It (${plan.reason === "deleted" ? "the event was deleted" : "the event was cancelled"})`, "cancel");
     return;
@@ -1532,6 +1649,19 @@ async function keepForLater(run: Run) {
   }
 }
 
+/** "Send again" on a booking cancelled in Now Book It's diary: released, so
+ *  it is added again; but one Now Book It moved to another day (it reads as
+ *  cancelled) is followed instead, never added a second time. */
+async function releaseForSendAgain(run: Run, id: number) {
+  const link = run.links.get(id);
+  if (!link || link.state !== "nbi_cancelled" || link.connectionKey !== run.ctx.connectionKey) return;
+  const taken = [...run.links.values()].some(l => l.id !== id && l.linkKey === link.linkKey && ACTIVE.includes(l.state));
+  const want = run.plan.kind === "send" ? run.plan.reservations.find(x => x.linkKey === link.linkKey) : undefined;
+  const moved = taken ? null : await findMoved(run, link, want?.date);
+  if (moved) { await followMoved(run, link, moved, want); return; }
+  await updateLinkRow(run, id, { state: "cancelled" });
+}
+
 /** "a function" inside a sentence; a client's name as it is. */
 export function midSentence(who: string): string {
   return /^A [a-z]/.test(who) ? `a${who.slice(1)}` : who;
@@ -1554,13 +1684,14 @@ export async function reconcileBooking(ownerId: number, bookingId: number, opts:
   const data = await loadBookingData(ownerId, bookingId);
   const plan = planFor(ctx, data, bookingId, { explicitSend: opts.explicitSend });
   const run: Run = {
-    ctx, data, plan, opts, lines: [], links: new Map(data.links.map(l => [l.id, l])), touched: new Set(),
+    ctx, data, plan, opts, lines: [], links: new Map(data.links.map(l => [l.id, l])), touched: new Set(), followed: new Set(),
     today: localStamp(ctx.now, ctx.tz).slice(0, 10), who: data.booking ? eventName(data.booking.firstName) : "A deleted function",
   };
   const writesPaused = ctx.writesPaused && ctx.row.mode === "live" && !opts.forcePreview;
   const where = bookingsInWords(run);
   let result: ReconcileResult = { outcome: "done", lines: run.lines, plan, preview: ctx.preview, writesPaused, who: run.who, where };
   try {
+    if (opts.sendAgain && !opts.forcePreview) await releaseForSendAgain(run, opts.sendAgain);
     if (ctx.preview) await previewRun(run); else await liveRun(run);
     if (writesPaused && opts.explicitSend) await keepForLater(run);
   } catch (e) {

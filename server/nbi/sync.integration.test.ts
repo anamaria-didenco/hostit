@@ -345,6 +345,25 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     expect(live()).toHaveLength(1);
   });
 
+  it("Send again on a booking Now Book It had moved to another day follows it and puts it back, never adding a second one", async () => {
+    const id = await event();
+    await owner.nbi.sendNow({ bookingId: id });
+    const [link] = await (await db()).select().from(nbiLinks).where(eq(nbiLinks.bookingId, id));
+    // Staff move it a week on in Now Book It's diary; it was marked cancelled
+    // here (the old booking reads as cancelled).
+    const day2 = nzDay(17);
+    await fake.fetch(`http://127.0.0.1:5491/api/reservations/venue/1001/reservation/${link.nbiReservationId}`, {
+      method: "PATCH", headers: { authorization: `Bearer ${DEMO_KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({ localBookingDateAndTime: `${day2}T18:00:00`, includeDiaryOnlyTables: true }),
+    });
+    await (await db()).update(nbiLinks).set({ state: "nbi_cancelled" }).where(eq(nbiLinks.id, link.id));
+    const r = await owner.nbi.sendAgain({ bookingId: id, linkId: link.id });
+    expect(r.ok).toBe(true);
+    expect(r.lines.map(l => l.summary).join("\n")).toMatch(new RegExp(`followed the booking moved to ${dayLabel(day2)} in Now Book It`));
+    expect(fake.requests.filter(x => x.method === "POST" && x.path.endsWith("/reservation"))).toHaveLength(1);
+    expect(live().map(x => x.bookingDateTime)).toEqual([`${DAY}T18:00:00`]);
+  });
+
   it("Send existing events: listed without asking Now Book It, checked with reads only, then sent", async () => {
     const a = await event();
     const b = await event({ firstName: "Wiremu", guestCount: 8, eventDate: at(nzDay(17), "18:00"), eventEndDate: at(nzDay(17), "21:00") });

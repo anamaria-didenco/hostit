@@ -99,7 +99,9 @@ export default function NbiEventPanel({ bookingId }: { bookingId: number }) {
       return { tone: "green", text: `In Now Book It: ${l.partySize ?? area.partySize} guests at ${l.time ?? area.time}${l.bookingRef ? `, ref ${l.bookingRef}` : ""}${word ? `, ${word}` : ""}` };
     }
     if (l?.state === "nbi_cancelled") {
-      return { tone: "amber", text: live ? "Cancelled in Now Book It. VenueFlow won't add it again unless you press Send again." : "Cancelled in Now Book It. VenueFlow won't add it again by itself." };
+      // Not found moved within two weeks either side; it may have gone further.
+      const maybeMoved = live && /moved to another day/.test(l.driftNote ?? "") ? " If it was moved to another day there, cancel the moved one in Now Book It first." : "";
+      return { tone: "amber", text: live ? `Cancelled in Now Book It. VenueFlow won't add it again unless you press Send again.${maybeMoved}` : "Cancelled in Now Book It. VenueFlow won't add it again by itself." };
     }
     if (l?.state === "failed") return { tone: "red", text: `Not in Now Book It: ${l.lastError ?? "Now Book It refused it."}` };
     if (l?.state === "pending" && l.sendFrom) return { tone: "gray", text: `Will be sent from ${l.sendFrom} (Now Book It doesn't take bookings that far ahead yet).` };

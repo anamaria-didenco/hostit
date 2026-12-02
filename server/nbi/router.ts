@@ -209,11 +209,11 @@ export async function requeueAfterSpaceChange(ownerId: number, names: (string | 
 
 /** Send one event now (the event panel's "Send now", and the older "Push to
  *  NowBookIt" button once the new connection sends for real). */
-export async function sendEventNow(ownerId: number, bookingId: number): Promise<{ ok: boolean; message: string; lines: { outcome: string; summary: string }[] }> {
+export async function sendEventNow(ownerId: number, bookingId: number, opts: { sendAgain?: number } = {}): Promise<{ ok: boolean; message: string; lines: { outcome: string; summary: string }[] }> {
   const row = await getConnectionRow(ownerId);
   if (row?.mode !== "live") return { ok: false, message: NOT_LIVE, lines: [] };
   if (!(await ownsBooking(ownerId, bookingId))) return { ok: false, message: "Event not found", lines: [] };
-  const r = await reconcileLocked(ownerId, bookingId, { retryRefused: true, checkAreas: true, explicitSend: true });
+  const r = await reconcileLocked(ownerId, bookingId, { retryRefused: true, checkAreas: true, explicitSend: true, sendAgain: opts.sendAgain });
   // Not before the run said it can be tried again (a lost answer is given a
   // minute to arrive before anything is sent again).
   if (r.outcome === "retry") await enqueueBookings(ownerId, [bookingId], "retry", { at: r.retryAt });
@@ -716,10 +716,12 @@ export const nbiRouter = router({
       await assertLive(ctx.user.id);
       const db = (await getDb())!;
       const { nbiLinks } = await import("../../drizzle/schema");
-      const released = await db.update(nbiLinks).set({ state: "cancelled", updatedAt: new Date() }).where(and(
+      const [link] = await db.select({ id: nbiLinks.id }).from(nbiLinks).where(and(
         eq(nbiLinks.id, input.linkId), eq(nbiLinks.ownerId, ctx.user.id), eq(nbiLinks.bookingId, input.bookingId), eq(nbiLinks.state, "nbi_cancelled"),
-      )).returning({ id: nbiLinks.id });
-      if (released.length === 0) throw new TRPCError({ code: "BAD_REQUEST", message: "That booking isn't marked as cancelled in Now Book It." });
-      return sendEventNow(ctx.user.id, input.bookingId);
+      )).limit(1);
+      if (!link) throw new TRPCError({ code: "BAD_REQUEST", message: "That booking isn't marked as cancelled in Now Book It." });
+      // Released inside the event's run, which first looks for the booking
+      // in case Now Book It moved it to another day rather than cancelled it.
+      return sendEventNow(ctx.user.id, input.bookingId, { sendAgain: link.id });
     }),
 });
