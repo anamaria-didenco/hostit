@@ -47,4 +47,8 @@ CREATE TABLE IF NOT EXISTS "nbi_area_mappings" (
   "createdAt" timestamp DEFAULT now() NOT NULL,
   "updatedAt" timestamp DEFAULT now() NOT NULL
 );--> statement-breakpoint
+-- A development database that ran the first version of this migration has
+-- the table without "connectionKey"; the migration runner runs this file
+-- again because it changed, and this adds the column there.
+ALTER TABLE "nbi_area_mappings" ADD COLUMN IF NOT EXISTS "connectionKey" varchar(120);--> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS "nbi_area_mappings_space_section_uq" ON "nbi_area_mappings" ("ownerId", "spaceId", "sectionId");
