@@ -8,7 +8,7 @@
  * that arrived mid-run bumped it (and made it due again), so it is worked out
  * again instead of being lost with the finished row (verify-code.md note 11).
  */
-import { and, asc, eq, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { getDb } from "../db";
 import { nbiConnections, nbiQueue } from "../../drizzle/schema";
 
@@ -41,13 +41,19 @@ export async function enqueueBookings(ownerId: number, bookingIds: number[], rea
 }
 
 /** Claim up to `limit` due rows. Each is leased for 5 minutes: if this
- *  worker dies, another picks it up after that. */
+ *  worker dies, another picks it up after that. A change that arrives while
+ *  a row is leased makes it due again, but it isn't taken by a second worker
+ *  (two servers overlap during a deploy) until the first lets it go. */
 export async function claimDue(limit = 20, now = new Date(), ownerId?: number): Promise<Claimed[]> {
   const db = await getDb();
   if (!db) return [];
   const lease = new Date(now.getTime() + LEASE_MS);
   const due = db.select({ id: nbiQueue.id }).from(nbiQueue)
-    .where(and(lte(nbiQueue.nextAttemptAt, now), ownerId !== undefined ? eq(nbiQueue.ownerId, ownerId) : undefined))
+    .where(and(
+      lte(nbiQueue.nextAttemptAt, now),
+      or(isNull(nbiQueue.leaseUntil), lt(nbiQueue.leaseUntil, now)),
+      ownerId !== undefined ? eq(nbiQueue.ownerId, ownerId) : undefined,
+    ))
     .orderBy(asc(nbiQueue.nextAttemptAt), asc(nbiQueue.id))
     .limit(limit)
     .for("update", { skipLocked: true });

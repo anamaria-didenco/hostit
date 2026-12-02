@@ -744,6 +744,8 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     const [claimed] = await claimDue(10, new Date(), OWNER);
     expect(claimed.bookingId).toBe(id);
     await setEvent(id, { guestCount: 13 }); // arrives mid-run
+    // Due again, but a second worker doesn't take it while it is being worked on.
+    expect(await claimDue(10, new Date(Date.now() + 1000), OWNER)).toEqual([]);
     expect(await finishClaim(claimed)).toBe(false);
     const rows = await (await db()).select().from(nbiQueue).where(eq(nbiQueue.ownerId, OWNER));
     expect(rows).toHaveLength(1);
