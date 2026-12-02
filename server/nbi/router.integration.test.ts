@@ -6,8 +6,9 @@ import type { TrpcContext } from "../_core/context";
 import { getDb } from "../db";
 import { eventSpaces, nbiAreaMappings, nbiConnections, venueSettings } from "../../drizzle/schema";
 import { __setNbiLimiterForTests, __setNbiTransportForTests } from "./connection";
-import { createFakeNbi, DEMO_KEY, DEMO_KEY_NO_WEBHOOKS, DEMO_VENUE_ID, type FakeNbi } from "./testing/fakeNbi";
-import { LIVE_NEEDS_CONFIRM, NBI_OWNER_ONLY } from "./router";
+import { createFakeNbi, demoVenue, DEMO_KEY, DEMO_KEY_NO_WEBHOOKS, DEMO_VENUE_ID, type FakeNbi } from "./testing/fakeNbi";
+import type { NbiTransport } from "./platformClient";
+import { AREAS_VENUE_CHANGED, CHANGED_WHILE_CHECKING, LIVE_NEEDS_CONFIRM, NBI_OWNER_ONLY } from "./router";
 
 /**
  * nbi.* against a real database and the in-process fake Now Book It.
@@ -74,12 +75,15 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
   });
 
   const dbRow = async () => (await (await getDb())!.select().from(nbiConnections).where(eq(nbiConnections.ownerId, OWNER)))[0];
+  // As the Areas card saves: with the venue and system it loaded the rows for.
+  const saveAreas = async (input: Omit<Parameters<typeof owner.nbi.saveMappings>[0], "expectedConnectionKey">) =>
+    owner.nbi.saveMappings({ expectedConnectionKey: (await owner.nbi.listAreas()).connectionKey, ...input });
 
   it("is owner only: team-link and staff sessions are refused for reads and changes", async () => {
     const calls = (c: typeof owner) => [
       c.nbi.getConnection(), c.nbi.listAreas(),
       c.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" }), c.nbi.removeKey(),
-      c.nbi.testConnection(), c.nbi.refreshAreas(), c.nbi.saveMappings({ rows: [] }),
+      c.nbi.testConnection(), c.nbi.refreshAreas(), c.nbi.saveMappings({ expectedConnectionKey: null, rows: [] }),
       c.nbi.setOptions({ confirmedStatusId: null }), c.nbi.setMode({ mode: "off" }),
     ];
     for (const p of calls(team)) await expect(p).rejects.toMatchObject({ code: "FORBIDDEN", message: NBI_OWNER_ONLY });
@@ -147,7 +151,7 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     vi.stubEnv("RENDER", "");
     vi.stubEnv("NBI_ALLOW_REAL_HOSTS", "");
     try {
-      expect(await owner.nbi.getConnection()).toMatchObject({ localTestServer: false, canReachNbi: false });
+      expect(await owner.nbi.getConnection()).toMatchObject({ localTestServer: false, canReachNbi: false, reachProblem: "real_hosts_refused" });
       const r = await owner.nbi.testConnection();
       expect(r).toMatchObject({ ok: false, status: "error" });
       expect(r.message).toMatch(/isn't allowed to contact Now Book It/);
@@ -155,11 +159,19 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
       expect(fake.requests).toEqual([]);
       // An override that isn't on this computer doesn't count as a local test copy.
       vi.stubEnv("NBI_PLATFORM_BASE_URL", "https://example.test");
-      expect(await owner.nbi.getConnection()).toMatchObject({ localTestServer: false, canReachNbi: false });
+      expect(await owner.nbi.getConnection()).toMatchObject({ localTestServer: false, canReachNbi: false, reachProblem: "bad_override" });
+      // On the hosted server too: the card names the setting, not "only the live server can".
+      vi.stubEnv("RENDER", "true");
+      vi.stubEnv("NODE_ENV", "production");
+      vi.stubEnv("NBI_PLATFORM_BASE_URL", "https://platform.uat.nowbookit.com");
+      expect(await owner.nbi.getConnection()).toMatchObject({ localTestServer: false, canReachNbi: false, reachProblem: "bad_override" });
+      expect(fake.requests).toEqual([]);
     } finally {
+      vi.stubEnv("RENDER", "");
+      vi.stubEnv("NODE_ENV", "test");
       vi.stubEnv("NBI_PLATFORM_BASE_URL", "http://127.0.0.1:5491");
     }
-    expect(await owner.nbi.getConnection()).toMatchObject({ localTestServer: true, canReachNbi: true });
+    expect(await owner.nbi.getConnection()).toMatchObject({ localTestServer: true, canReachNbi: true, reachProblem: null });
   });
 
   it("reports updates switched on, or a key without that permission", async () => {
@@ -208,6 +220,16 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     expect(down.message).toMatch(/problem on their side/);
   });
 
+  it("a long refusal from Now Book It is saved and shown, not lost to a database error", async () => {
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" });
+    fake.failNext({ status: 400, pathIncludes: "/reservation-statuses", body: { code: "ValidationError", message: "Refused. ".repeat(60), requestId: "req-long-1" } });
+    const r = await owner.nbi.testConnection();
+    expect(r).toMatchObject({ ok: false, status: "error" });
+    expect(r.message).toMatch(/^Now Book It refused the check: Refused\./);
+    expect(r.message).toMatch(/\(Now Book It reference req-long-1\)\.$/);
+    expect((await dbRow()).statusMessage).toBe(r.message);
+  });
+
   it("a saved key that can't be read any more asks the owner to paste it again, without crashing", async () => {
     await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" });
     const db = (await getDb())!;
@@ -240,7 +262,7 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
   });
 
   it("saves and loads the area for each space, including one entered by hand", async () => {
-    await owner.nbi.saveMappings({ rows: [
+    await saveAreas({ rows: [
       { spaceId: space["Restaurant"], sectionId: "section_main", serviceId: "service_dinner", keepClear: true, setupMinutes: 30, packdownMinutes: 15 },
       { spaceId: space["Function Room"], sectionId: "section_mezzanine", serviceId: null, keepClear: false, setupMinutes: 60, packdownMinutes: 60 },
       { spaceId: space["Courtyard Garden"], sectionId: null },
@@ -261,7 +283,7 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     expect(stamped.map(m => m.connectionKey)).toEqual(["uat:1001", "uat:1001"]);
 
     // Changing one space leaves the others alone.
-    await owner.nbi.saveMappings({ rows: [{ spaceId: space["Restaurant"], sectionId: null }] });
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: null }] });
     areas = await owner.nbi.listAreas();
     expect(areas.mappings.map(m => m.spaceName)).toEqual(["Function Room"]);
     expect(fake.writes()).toEqual([]);
@@ -269,19 +291,19 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
 
   it("needs a saved venue before areas can be chosen", async () => {
     const other = appRouter.createCaller(ctx({}, OTHER_OWNER));
-    await expect(other.nbi.saveMappings({ rows: [{ spaceId: otherOwnersSpace, sectionId: "section_main" }] }))
+    await expect(other.nbi.saveMappings({ expectedConnectionKey: null, rows: [{ spaceId: otherOwnersSpace, sectionId: "section_main" }] }))
       .rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
     expect(await (await getDb())!.select().from(nbiAreaMappings).where(eq(nbiAreaMappings.ownerId, OTHER_OWNER))).toEqual([]);
   });
 
   it("refuses another owner's space, a space listed twice, and silly minutes", async () => {
-    await expect(owner.nbi.saveMappings({ rows: [{ spaceId: otherOwnersSpace, sectionId: "section_main" }] }))
+    await expect(saveAreas({ rows: [{ spaceId: otherOwnersSpace, sectionId: "section_main" }] }))
       .rejects.toMatchObject({ code: "BAD_REQUEST" });
-    await expect(owner.nbi.saveMappings({ rows: [{ spaceId: space["Restaurant"], sectionId: "a" }, { spaceId: space["Restaurant"], sectionId: "b" }] }))
+    await expect(saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: "a" }, { spaceId: space["Restaurant"], sectionId: "b" }] }))
       .rejects.toMatchObject({ code: "BAD_REQUEST", message: "Each space can only be listed once." });
-    await expect(owner.nbi.saveMappings({ rows: [{ spaceId: space["Restaurant"], sectionId: "section_main", setupMinutes: 9999 }] }))
+    await expect(saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: "section_main", setupMinutes: 9999 }] }))
       .rejects.toMatchObject({ code: "BAD_REQUEST" });
-    await expect(owner.nbi.saveMappings({ rows: [{ spaceId: space["Restaurant"], sectionId: "has a space" }] }))
+    await expect(saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: "has a space" }] }))
       .rejects.toMatchObject({ code: "BAD_REQUEST" });
     const db = (await getDb())!;
     const other = await db.select().from(nbiAreaMappings).where(and(eq(nbiAreaMappings.ownerId, OWNER), eq(nbiAreaMappings.spaceId, otherOwnersSpace)));
@@ -336,7 +358,7 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     await owner.nbi.refreshAreas();
     await owner.nbi.setOptions({ confirmedStatusId: "status_confirmed" });
     await owner.nbi.setMode({ mode: "preview" });
-    await owner.nbi.saveMappings({ rows: [{ spaceId: space["Restaurant"], sectionId: "section_main", keepClear: true, setupMinutes: 30, packdownMinutes: 30 }] });
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: "section_main", keepClear: true, setupMinutes: 30, packdownMinutes: 30 }] });
     // Fix only the system without re-pasting the key.
     const moved = await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, env: "production" });
     expect(moved).toMatchObject({ env: "production", keySaved: true, mode: "off", status: "untested", confirmedStatusId: null, statuses: [] });
@@ -350,7 +372,7 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     expect(stale["Function Room"]).toMatchObject({ stale: true });
 
     // Saving another space leaves the unchecked choices alone.
-    await owner.nbi.saveMappings({ rows: [{ spaceId: space["Courtyard Garden"], sectionId: "section_courtyard" }] });
+    await saveAreas({ rows: [{ spaceId: space["Courtyard Garden"], sectionId: "section_courtyard" }] });
     areas = await owner.nbi.listAreas();
     expect(Object.fromEntries(areas.mappings.map(m => [m.spaceName, m.stale]))).toEqual({ "Courtyard Garden": false, "Function Room": true, "Restaurant": true });
     expect(areas.mappings.find(m => m.spaceName === "Courtyard Garden")!.chosenFor).toEqual({ env: "production", venueId: DEMO_VENUE_ID });
@@ -363,14 +385,64 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
 
     // Saving a space again makes it this venue's. A name chosen earlier for
     // this venue is kept even though the area list was cleared.
-    await owner.nbi.saveMappings({ rows: [
+    await saveAreas({ rows: [
       { spaceId: space["Restaurant"], sectionId: "section_main", keepClear: true },
       { spaceId: space["Courtyard Garden"], sectionId: "section_courtyard" },
     ] });
     areas = await owner.nbi.listAreas();
     expect(areas.mappings.every(m => !m.stale)).toBe(true);
     expect(areas.mappings.find(m => m.spaceName === "Restaurant")).toMatchObject({ sectionName: "Main Dining" });
-    await owner.nbi.saveMappings({ rows: [{ spaceId: space["Restaurant"], sectionId: null }, { spaceId: space["Courtyard Garden"], sectionId: null }] });
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: null }, { spaceId: space["Courtyard Garden"], sectionId: null }] });
+  });
+
+  it("areas loaded before a venue or system change aren't saved for the new one", async () => {
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" });
+    await owner.nbi.refreshAreas();
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: "section_main", keepClear: true, setupMinutes: 30, packdownMinutes: 30 }] });
+    // What the Areas card loaded while the owner edits.
+    const loaded = await owner.nbi.listAreas();
+    expect(loaded.connectionKey).toBe("uat:1001");
+    // The owner changes the system above and confirms, then presses "Save
+    // areas" with the rows (and the key) the card had.
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, env: "production" });
+    const stale = { expectedConnectionKey: loaded.connectionKey, rows: [
+      { spaceId: space["Restaurant"], sectionId: "section_main", keepClear: true, setupMinutes: 45, packdownMinutes: 30 },
+      { spaceId: space["Courtyard Garden"], sectionId: "section_courtyard" },
+    ] };
+    await expect(owner.nbi.saveMappings(stale)).rejects.toMatchObject({ code: "CONFLICT", message: AREAS_VENUE_CHANGED });
+    // Nothing was stamped for the live system: the choice still waits to be checked.
+    const after = await owner.nbi.listAreas();
+    expect(after.connectionKey).toBe("production:1001");
+    expect(after.mappings.find(m => m.spaceName === "Restaurant")).toMatchObject({ setupMinutes: 30, stale: true, chosenFor: { env: "uat", venueId: DEMO_VENUE_ID } });
+    expect(after.mappings.find(m => m.spaceName === "Courtyard Garden")).toBeUndefined();
+    // A card that never loaded a venue can't save either.
+    await expect(owner.nbi.saveMappings({ ...stale, expectedConnectionKey: null })).rejects.toMatchObject({ code: "CONFLICT" });
+    // Loaded again for the live system, the owner's check is saved.
+    await owner.nbi.saveMappings({ expectedConnectionKey: after.connectionKey, rows: [{ spaceId: space["Restaurant"], sectionId: "section_main" }] });
+    expect((await owner.nbi.listAreas()).mappings.find(m => m.spaceName === "Restaurant")).toMatchObject({ stale: false, chosenFor: { env: "production", venueId: DEMO_VENUE_ID } });
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, env: "uat" });
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: null }] });
+  });
+
+  it("keeping an area chosen for another system keeps its name", async () => {
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" });
+    await owner.nbi.refreshAreas();
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: "section_main", serviceId: "service_dinner" }] });
+    // Same venue on the live system: the list is empty, and the choice shows
+    // as "Main Dining (chosen earlier)" to check.
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, env: "production" });
+    const restaurant = async () => (await owner.nbi.listAreas()).mappings.find(m => m.spaceName === "Restaurant");
+    expect(await restaurant()).toMatchObject({ sectionName: "Main Dining", serviceName: "Dinner", stale: true });
+    // "Keep this area", then "Save areas": the row goes as it was.
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: "section_main", serviceId: "service_dinner" }] });
+    expect(await restaurant()).toMatchObject({
+      sectionId: "section_main", sectionName: "Main Dining", serviceName: "Dinner", stale: false, chosenFor: { env: "production", venueId: DEMO_VENUE_ID },
+    });
+    // Another area typed by hand has no name to carry over.
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: "section_terrace", serviceId: "service_dinner" }] });
+    expect(await restaurant()).toMatchObject({ sectionId: "section_terrace", sectionName: null, serviceName: "Dinner" });
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, env: "uat" });
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: null }] });
   });
 
   it("removing the key turns the connection off and forgets the key", async () => {
@@ -387,5 +459,106 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     expect(vs.nbiApiKey ?? null).toBeNull();
     expect(vs.nbiVenueId ?? null).toBeNull();
     expect(vs.nbiSyncEnabled ?? 0).toBe(0);
+  });
+});
+
+d("A test or area scan still running when the venue or key changes (DB + fake Now Book It)", () => {
+  const OWNER_B = OWNER + 40000;
+  const owner = appRouter.createCaller(ctx({}, OWNER_B));
+  const KEY_2002 = "test_key_venue2002_e5f6";
+  const dbRow = async () => (await (await getDb())!.select().from(nbiConnections).where(eq(nbiConnections.ownerId, OWNER_B)))[0];
+
+  beforeAll(() => {
+    vi.stubEnv("NBI_PLATFORM_BASE_URL", "http://127.0.0.1:5491");
+    __setNbiLimiterForTests(null);
+  });
+  afterAll(async () => {
+    __setNbiTransportForTests(null);
+    __setNbiLimiterForTests(undefined);
+    vi.unstubAllEnvs();
+    await (await getDb())!.delete(nbiConnections).where(eq(nbiConnections.ownerId, OWNER_B));
+  });
+
+  /** Starts `op` for venue 1001, makes the change while Now Book It is slow
+   *  to answer, then lets it answer (with a refusal when `refused`). */
+  async function overtake(op: "testConnection" | "refreshAreas", change: () => Promise<unknown>, refused = false) {
+    await (await getDb())!.delete(nbiConnections).where(eq(nbiConnections.ownerId, OWNER_B));
+    const today = new Date().toLocaleDateString("en-CA", { timeZone: "Pacific/Auckland" });
+    const fake = createFakeNbi({
+      venues: [demoVenue(today), demoVenue(today, "2002")],
+      keys: [
+        { key: DEMO_KEY, venueId: DEMO_VENUE_ID, permissions: ["reservations", "webhooks:manage"] },
+        { key: DEMO_KEY_NO_WEBHOOKS, venueId: DEMO_VENUE_ID, permissions: ["reservations"] },
+        { key: KEY_2002, venueId: "2002", permissions: ["reservations"] },
+      ],
+    });
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    let reached!: () => void;
+    const atGate = new Promise<void>(r => { reached = r; });
+    let held = false;
+    const transport: NbiTransport = async (url, init) => {
+      if (!held && url.includes("/availability")) { held = true; reached(); await gate; }
+      return fake.fetch(url, init);
+    };
+    __setNbiTransportForTests(transport);
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" });
+    const running = owner.nbi[op]();
+    await atGate;
+    await change();
+    const left = await dbRow();
+    if (refused) fake.failNext({ status: 401, pathIncludes: "/availability" });
+    release();
+    const r = await running;
+    const now = await dbRow();
+    const seen = (x: typeof now) => ({
+      venueId: x.venueId, env: x.env, apiKeyEnc: x.apiKeyEnc, status: x.status, statusMessage: x.statusMessage, lastTestedAt: x.lastTestedAt,
+      webhooksStatus: x.webhooksStatus, catalog: x.catalog, catalogFetchedAt: x.catalogFetchedAt, mode: x.mode,
+    });
+    return { r, left: seen(left), now: seen(now), fake };
+  }
+
+  for (const op of ["testConnection", "refreshAreas"] as const) {
+    it(`${op}: another venue saved meanwhile keeps what saving it set`, async () => {
+      const { r, left, now, fake } = await overtake(op, () => owner.nbi.saveKey({ venueId: "2002", apiKey: KEY_2002, env: "uat" }));
+      expect(r).toMatchObject({ ok: false, message: CHANGED_WHILE_CHECKING });
+      expect(left).toMatchObject({ venueId: "2002", status: "untested", catalog: null });
+      expect(now).toEqual(left);
+      // Venue 1001's areas and statuses aren't listed for 2002.
+      expect(await owner.nbi.getConnection()).toMatchObject({ venueId: "2002", status: "untested", statuses: [] });
+      expect((await owner.nbi.listAreas()).sections).toEqual([]);
+      await expect(owner.nbi.setMode({ mode: "preview" })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      expect(fake.requests.some(q => q.path.includes("/venue/2002/"))).toBe(false);
+    });
+
+    it(`${op}: a new key for the same venue isn't marked as working`, async () => {
+      const { r, left, now } = await overtake(op, () => owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY_NO_WEBHOOKS, env: "uat" }));
+      expect(r).toMatchObject({ ok: false, message: CHANGED_WHILE_CHECKING });
+      expect(left).toMatchObject({ status: "untested" });
+      expect(now).toEqual(left);
+    });
+
+    it(`${op}: a key removed meanwhile stays removed and not set`, async () => {
+      const { r, left, now } = await overtake(op, () => owner.nbi.removeKey());
+      expect(r).toMatchObject({ ok: false, message: CHANGED_WHILE_CHECKING });
+      expect(left).toMatchObject({ apiKeyEnc: null, status: "not_set" });
+      expect(now).toEqual(left);
+    });
+
+    it(`${op}: a refusal for the old venue isn't written onto the new one`, async () => {
+      const { r, left, now } = await overtake(op, () => owner.nbi.saveKey({ venueId: "2002", apiKey: KEY_2002, env: "uat" }), true);
+      expect(r).toMatchObject({ ok: false, message: CHANGED_WHILE_CHECKING });
+      expect(now).toEqual(left);
+      expect(now.status).toBe("untested");
+    });
+  }
+
+  it("with nothing changed, the result is saved as before", async () => {
+    const { r, now } = await overtake("refreshAreas", async () => {});
+    expect(r).toMatchObject({ ok: true, sectionCount: 4 });
+    expect(now).toMatchObject({ venueId: DEMO_VENUE_ID, status: "ok", statusMessage: "Connected to Now Book It for venue 1001." });
+    const t = await overtake("testConnection", async () => {});
+    expect(t.r).toMatchObject({ ok: true, status: "ok" });
+    expect(t.now.status).toBe("ok");
   });
 });

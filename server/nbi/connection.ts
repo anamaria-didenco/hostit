@@ -2,12 +2,12 @@
  * The owner's Now Book It connection row (nbi_connections), its encrypted
  * key, and the plain-language words the owner sees about it.
  */
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { getDb } from "../db";
 import { nbiConnections, type NbiConnection } from "../../drizzle/schema";
 import { open, seal, UNREADABLE_KEY_MESSAGE } from "./secretBox";
 import {
-  createPlatformClient, defaultNbiLimiter, NbiError, resolveNbiOrigin, type NbiRateLimiter, type NbiTransport, type PlatformClient, type WebhooksProbe,
+  createPlatformClient, defaultNbiLimiter, NbiError, originOptionsFromEnv, resolveNbiOrigin, type NbiRateLimiter, type NbiTransport, type PlatformClient, type WebhooksProbe,
 } from "./platformClient";
 import type { NbiEnv } from "./types";
 
@@ -40,6 +40,31 @@ export async function saveConnection(ownerId: number, patch: Partial<Omit<NbiCon
     .onConflictDoUpdate({ target: nbiConnections.ownerId, set: values })
     .returning();
   return row;
+}
+
+/**
+ * Save what a check of Now Book It found, but only onto the connection that
+ * was checked: the same venue, system and key. A check takes seconds, and the
+ * owner may change the venue, or replace or remove the key, meanwhile; the
+ * old venue's areas, statuses or "ok" must not land on the new one. Null when
+ * the connection changed, and nothing was saved.
+ * (apiKeySetAt, not apiKeyEnc: reading the key can seal it again.)
+ */
+export async function saveConnectionIfUnchanged(
+  checked: Pick<NbiConnection, "ownerId" | "venueId" | "env" | "apiKeySetAt">,
+  patch: Partial<Omit<NbiConnection, "id" | "ownerId" | "createdAt">>,
+): Promise<NbiConnection | null> {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  const [row] = await db.update(nbiConnections).set({ ...patch, updatedAt: new Date() })
+    .where(and(
+      eq(nbiConnections.ownerId, checked.ownerId),
+      checked.venueId === null ? isNull(nbiConnections.venueId) : eq(nbiConnections.venueId, checked.venueId),
+      eq(nbiConnections.env, checked.env),
+      checked.apiKeySetAt === null ? isNull(nbiConnections.apiKeySetAt) : eq(nbiConnections.apiKeySetAt, checked.apiKeySetAt),
+    ))
+    .returning();
+  return row ?? null;
 }
 
 /** Which Now Book It system and venue the connection points at ("uat:1001").
@@ -96,10 +121,19 @@ export function usingLocalTestServer(): boolean {
   try { return resolveNbiOrigin("uat").local; } catch { return false; }
 }
 
-/** False when this server may not contact Now Book It at all: no local test
- *  copy, and the real hosts are refused (not the hosted server). */
+/** Why this server may not contact Now Book It at all, or null when it may.
+ *  "bad_override": NBI_PLATFORM_BASE_URL is set, but not to a local test
+ *  copy, so it is refused (even on the hosted server).
+ *  "real_hosts_refused": not the hosted server, and no local test copy. */
+export type NbiReachProblem = "bad_override" | "real_hosts_refused";
+export function nbiReachProblem(): NbiReachProblem | null {
+  const opts = originOptionsFromEnv();
+  try { resolveNbiOrigin("uat", opts); return null; } catch { return opts.override.trim() ? "bad_override" : "real_hosts_refused"; }
+}
+
+/** False when this server may not contact Now Book It at all. */
 export function canReachNbi(): boolean {
-  try { resolveNbiOrigin("uat"); return true; } catch { return false; }
+  return nbiReachProblem() === null;
 }
 
 // ─── Words for the owner ─────────────────────────────────────────────────────
@@ -132,8 +166,12 @@ export function describeFailure(e: unknown, venueId: string | null): { status: N
       return { status: "error", message: `Now Book It had a problem on their side${ref}. Try again later.` };
     case "config":
       return { status: "error", message: e.message };
-    default:
-      return { status: "error", message: `Now Book It refused the check${e.detail ? `: ${e.detail}` : ""}${ref}.` };
+    default: {
+      // Saved as the status message (500 characters at most): Now Book It's
+      // words are cut short so its reference still fits.
+      const detail = e.detail && e.detail.length > 300 ? `${e.detail.slice(0, 300).trimEnd()}…` : e.detail;
+      return { status: "error", message: `Now Book It refused the check${detail ? `: ${detail}` : ""}${ref}.` };
+    }
   }
 }
 

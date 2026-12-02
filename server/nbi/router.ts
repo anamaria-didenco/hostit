@@ -26,7 +26,7 @@ import { TRPCError } from "@trpc/server";
 import { and, eq, inArray } from "drizzle-orm";
 import { protectedProcedure, router, isAccountManager } from "../_core/trpc";
 import { getDb, getEventSpaces, getVenueSettings } from "../db";
-import { bookings, eventSpaces, nbiAreaMappings, type NbiConnection } from "../../drizzle/schema";
+import { bookings, eventSpaces, nbiAreaMappings, nbiConnections, type NbiConnection } from "../../drizzle/schema";
 import { isImportedBooking } from "@shared/conversion";
 import { loadBookingData, loadContext, linksFor, bookingIdsWithActiveLinks, planFor, type StoredSent } from "./reconcile";
 import { reconcileLocked } from "./jobs";
@@ -43,8 +43,8 @@ import {
   catalogStatuses, catalogTags, defaultConfirmedStatusId, readCatalog, scanCatalog, scanStart, venueToday, type CatalogStatus, type NbiCatalog,
 } from "./catalog";
 import {
-  apiKeyContext, canReachNbi, clientFor, describeFailure, describeWebhooks, getConnectionRow, nbiConnectionKey, parseBufferMinutes,
-  parseConnectionKey, readApiKey, saveConnection, sealApiKey, UNREADABLE_KEY_MESSAGE, usingLocalTestServer, type NbiMode, type NbiStatus,
+  apiKeyContext, canReachNbi, clientFor, describeFailure, describeWebhooks, getConnectionRow, nbiConnectionKey, nbiReachProblem, parseBufferMinutes,
+  parseConnectionKey, readApiKey, saveConnection, saveConnectionIfUnchanged, sealApiKey, UNREADABLE_KEY_MESSAGE, usingLocalTestServer, type NbiMode, type NbiStatus,
 } from "./connection";
 
 export const NBI_OWNER_ONLY = "Only the venue owner can set up the Now Book It connection.";
@@ -54,6 +54,8 @@ export const NOT_LIVE = "Turn on \"Send for real\" in Settings → Integrations 
 export const WRITES_PAUSED_LATER = `${WRITES_PAUSED_MESSAGE} Nothing was sent yet: VenueFlow sends it once sending is allowed again.`;
 /** Events at a time for "Send existing events" (each takes a few requests). */
 export const BATCH_MAX = 25;
+export const CHANGED_WHILE_CHECKING = "The venue or key changed while VenueFlow was asking Now Book It, so nothing was saved. Try again.";
+export const AREAS_VENUE_CHANGED = "The Now Book It venue or system changed, so these areas weren't saved. Check them again.";
 
 const ownerProcedure = protectedProcedure.use(({ ctx, next }) => {
   if (!isAccountManager(ctx)) throw new TRPCError({ code: "FORBIDDEN", message: NBI_OWNER_ONLY });
@@ -119,6 +121,9 @@ function connectionView(row: NbiConnection | null) {
     /** False on a copy of VenueFlow that may not contact Now Book It at all
      *  (not the hosted server, and no local test copy). */
     canReachNbi: canReachNbi(),
+    /** Why not: "bad_override" (NBI_PLATFORM_BASE_URL set to an address
+     *  VenueFlow won't use) or "real_hosts_refused" (not the hosted server). */
+    reachProblem: nbiReachProblem(),
     /** False when APP_SECRETS_KEY is set but not valid. */
     canStoreKeys: canStoreKeys(),
   };
@@ -146,6 +151,17 @@ async function readyConnection(ownerId: number) {
   } catch (e) {
     return { row, failure: describeFailure(e, row.venueId) };
   }
+}
+
+/** The venue, system or key changed while a test or scan waited on Now Book
+ *  It: its result was for the connection before, so it was dropped. */
+async function testOvertaken(ownerId: number) {
+  const connection = connectionView(await getConnectionRow(ownerId));
+  return { ok: false, status: connection.status, message: CHANGED_WHILE_CHECKING, connection };
+}
+async function scanOvertaken(ownerId: number) {
+  const catalog = readCatalog((await getConnectionRow(ownerId))?.catalog);
+  return { ok: false, message: CHANGED_WHILE_CHECKING, sectionCount: catalog.sections.length, serviceCount: catalog.services.length };
 }
 
 function logFailure(what: string, ownerId: number, e: unknown) {
@@ -288,16 +304,18 @@ export const nbiRouter = router({
     } catch (e) {
       logFailure("connection test", ownerId, e);
       const f = describeFailure(e, row.venueId);
-      const saved = await saveConnection(ownerId, { status: f.status, statusMessage: f.message, lastTestedAt: new Date() });
+      const saved = await saveConnectionIfUnchanged(row, { status: f.status, statusMessage: f.message, lastTestedAt: new Date() });
+      if (!saved) return testOvertaken(ownerId);
       return { ok: false, ...f, connection: connectionView(saved) };
     }
     const probe = await probeWebhooks(client);
     const catalog: NbiCatalog = { ...readCatalog(row.catalog), statuses: catalogStatuses(statuses), tags: catalogTags(tags) };
     const where = client.isLocal ? " (a local test copy)" : row.env === "uat" ? " (test system)" : "";
     const message = `Connected to Now Book It${where} for venue ${row.venueId}. Found ${catalog.statuses.length} booking statuses and ${catalog.tags.length} tags.`;
-    const saved = await saveConnection(ownerId, {
+    const saved = await saveConnectionIfUnchanged(row, {
       status: "ok", statusMessage: message, lastTestedAt: new Date(), webhooksStatus: probe.state, catalog,
     });
+    if (!saved) return testOvertaken(ownerId);
     return { ok: true, status: "ok" as NbiStatus, message, connection: connectionView(saved) };
   }),
 
@@ -318,7 +336,7 @@ export const nbiRouter = router({
     } catch (e) {
       logFailure("area scan", ownerId, e);
       const f = describeFailure(e, row.venueId);
-      await saveConnection(ownerId, { status: f.status, statusMessage: f.message, lastTestedAt: new Date() });
+      if (!(await saveConnectionIfUnchanged(row, { status: f.status, statusMessage: f.message, lastTestedAt: new Date() }))) return scanOvertaken(ownerId);
       return { ok: false, message: f.message, sectionCount: previous.sections.length, serviceCount: previous.services.length };
     }
     const fresh = catalog.sections.filter(s => !previous.sections.some(p => p.sectionId === s.sectionId)).length;
@@ -328,7 +346,7 @@ export const nbiRouter = router({
       patch.statusMessage = `Connected to Now Book It for venue ${row.venueId}.`;
       patch.lastTestedAt = new Date();
     }
-    await saveConnection(ownerId, patch);
+    if (!(await saveConnectionIfUnchanged(row, patch))) return scanOvertaken(ownerId);
     const seenNow = catalog.sections.filter(s => !previous.sections.some(p => p.sectionId === s.sectionId && p.lastSeenAt === s.lastSeenAt)).length;
     const partly = skippedWindows ? " Now Book It wouldn't show some of those days, so an area may be missing: enter its ID by hand if so." : "";
     const message = catalog.sections.length === 0
@@ -346,6 +364,10 @@ export const nbiRouter = router({
     const active = new Set(spaces.map(s => s.id));
     const currentKey = nbiConnectionKey(row);
     return {
+      /** The venue and system these choices are listed for. Sent back with
+       *  saveMappings, so choices made for one venue are never saved for
+       *  another that was connected meanwhile. */
+      connectionKey: currentKey,
       spaces: spaces
         .map(s => ({ id: s.id, name: s.name, maxCapacity: s.maxCapacity ?? null }))
         .sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" })),
@@ -371,6 +393,8 @@ export const nbiRouter = router({
 
   saveMappings: ownerProcedure
     .input(z.object({
+      /** listAreas' connectionKey when these rows were loaded. */
+      expectedConnectionKey: z.string().max(250).nullable(),
       rows: z.array(z.object({
         spaceId: z.number().int().positive(),
         /** null: this space isn't sent to Now Book It. */
@@ -401,24 +425,34 @@ export const nbiRouter = router({
       if (!connectionKey) {
         throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Save your Now Book It venue ID and API key first." });
       }
+      // The rows were chosen for the venue and system the card loaded; after
+      // a change (here or in another tab) they would be stamped for the new
+      // one without the check the owner was promised.
+      if (input.expectedConnectionKey !== connectionKey) {
+        throw new TRPCError({ code: "CONFLICT", message: AREAS_VENUE_CHANGED });
+      }
       const catalog = readCatalog(conn?.catalog);
-      // Keep the names saved before when the area isn't in the latest list
-      // (same venue and system only), so a choice never loses its name.
+      // Keep the names saved before when the area isn't in the latest list,
+      // so a choice never loses its name: the space's own choice when it
+      // keeps the same id (also one kept from another venue or system, as
+      // the owner saw it), or else one saved for this venue and system.
       const before = await db.select().from(nbiAreaMappings)
-        .where(and(eq(nbiAreaMappings.ownerId, ownerId), inArray(nbiAreaMappings.spaceId, ids), eq(nbiAreaMappings.connectionKey, connectionKey)));
-      const sectionName = (id: string) => catalog.sections.find(s => s.sectionId === id)?.sectionName
-        ?? before.find(m => m.sectionId === id)?.sectionName ?? null;
-      const serviceName = (id: string | null | undefined) => (id ? catalog.services.find(s => s.serviceId === id)?.serviceName
-        ?? before.find(m => m.serviceId === id)?.serviceName ?? null : null);
+        .where(and(eq(nbiAreaMappings.ownerId, ownerId), inArray(nbiAreaMappings.spaceId, ids)));
+      const sectionName = (spaceId: number, id: string) => catalog.sections.find(s => s.sectionId === id)?.sectionName
+        ?? before.find(m => m.spaceId === spaceId && m.sectionId === id)?.sectionName
+        ?? before.find(m => m.connectionKey === connectionKey && m.sectionId === id)?.sectionName ?? null;
+      const serviceName = (spaceId: number, id: string | null | undefined) => (id ? catalog.services.find(s => s.serviceId === id)?.serviceName
+        ?? before.find(m => m.spaceId === spaceId && m.serviceId === id)?.serviceName
+        ?? before.find(m => m.connectionKey === connectionKey && m.serviceId === id)?.serviceName ?? null : null);
       const toInsert = input.rows.filter(r => r.sectionId).map(r => ({
         ownerId,
         spaceId: r.spaceId,
         spaceName: names.get(r.spaceId)!,
         connectionKey,
         sectionId: r.sectionId!,
-        sectionName: sectionName(r.sectionId!),
+        sectionName: sectionName(r.spaceId, r.sectionId!),
         serviceId: r.serviceId ?? null,
-        serviceName: serviceName(r.serviceId),
+        serviceName: serviceName(r.spaceId, r.serviceId),
         keepClear: r.keepClear,
         // Extra time only widens the keep-clear check, so it means nothing
         // without it.
@@ -427,6 +461,10 @@ export const nbiRouter = router({
         includeDiaryOnlyTables: r.includeDiaryOnlyTables,
       }));
       await db.transaction(async (tx) => {
+        // A venue change saved since the check above waits for this, or wins.
+        const [locked] = await tx.select({ env: nbiConnections.env, venueId: nbiConnections.venueId }).from(nbiConnections)
+          .where(eq(nbiConnections.ownerId, ownerId)).for("update");
+        if (nbiConnectionKey(locked) !== connectionKey) throw new TRPCError({ code: "CONFLICT", message: AREAS_VENUE_CHANGED });
         await tx.delete(nbiAreaMappings).where(and(eq(nbiAreaMappings.ownerId, ownerId), inArray(nbiAreaMappings.spaceId, ids)));
         if (toInsert.length) await tx.insert(nbiAreaMappings).values(toInsert);
       });

@@ -6,6 +6,7 @@ import net from "node:net";
 import tls from "node:tls";
 import { request as namedHttpsRequest } from "node:https";
 import { connect as namedNetConnect } from "node:net";
+import dns from "node:dns";
 import axios from "axios";
 import { BLOCKED_NBI_MESSAGE, isNowBookItHost } from "./test/blockRealNbi";
 
@@ -67,6 +68,25 @@ describe("tests can never call a real NowBookIt server", () => {
     expect(() => tls.connect({ host: "platform.nowbookit.com", port: 443 })).toThrow(blocked);
     expect(() => tls.connect({ host: "127.0.0.1", port: 9, servername: "platform.nowbookit.com" })).toThrow(blocked);
     expect(() => tls.connect(9, "127.0.0.1", { servername: "platform.uat.nowbookit.com" })).toThrow(blocked);
+  });
+
+  it("a socket made first and connected after throws too", () => {
+    // Our own lookup answers with an error, and the name lookup is stopped
+    // too, so nothing is resolved or sent even if the guard missed it.
+    const stop = (_h: string, _o: unknown, cb: (e: Error) => void) => cb(new Error("lookup stopped, nothing sent"));
+    const realLookup = dns.lookup;
+    (dns as { lookup: unknown }).lookup = () => { throw new Error("dns.lookup must not run"); };
+    try {
+      const plain = new net.Socket();
+      plain.on("error", () => {});
+      expect(() => plain.connect({ host: "platform.nowbookit.com", port: 443, lookup: stop as never })).toThrow(blocked);
+      // A tls socket connects the same way.
+      const secure = new tls.TLSSocket(undefined as unknown as net.Socket);
+      secure.on("error", () => {});
+      expect(() => secure.connect({ host: "platform.uat.nowbookit.com", port: 443, lookup: stop as never })).toThrow(blocked);
+    } finally {
+      (dns as { lookup: unknown }).lookup = realLookup;
+    }
   });
 
   it("http2 sessions throw", () => {
