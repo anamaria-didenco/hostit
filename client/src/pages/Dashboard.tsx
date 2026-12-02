@@ -4291,8 +4291,6 @@ export default function Dashboard() {
 
               <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-6 items-start">
                 <div className="flex flex-col gap-7 min-w-0">
-                  {/* The full month calendar comes first, then Needs you today. */}
-                  {monthCalendarCard}
                   {/* Needs you today — clashes, overdue tasks and replies,
                       deposits, missing run sheets, start times to check. */}
                   {!isStaff && (
@@ -4326,6 +4324,8 @@ export default function Dashboard() {
                       onViewAll={() => showEnquiries({ view: 'all', filters: { status: ['new'] } })}
                     />
                   )}
+                  {/* The full month calendar, below what needs you today. */}
+                  {monthCalendarCard}
                 </div>
 
                 <aside aria-label="At a glance" className="flex flex-col gap-5 min-w-0">
