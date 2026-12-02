@@ -142,6 +142,10 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
     onError: (e) => toast.error(e.message || "Couldn't save the areas. Try again."),
   });
   useEffect(() => { if (result) resultRef.current?.focus(); }, [result]);
+  // A new venue or system clears the lists: an earlier "Found 4 areas" no
+  // longer applies.
+  const fetchedKey = data ? String(data.catalogFetchedAt ?? "") : null;
+  useEffect(() => { if (fetchedKey === "") setResult(null); }, [fetchedKey]);
 
   const update = (spaceId: number, patch: Partial<Row>) =>
     setRows(rs => rs.map(r => (r.spaceId === spaceId ? { ...r, stale: false, ...patch } : r)));
@@ -298,7 +302,9 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
                   </button>
                 </div>
               )}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)_auto_minmax(0,1.2fr)] gap-3 items-start">
+              {/* Two columns at most: the Settings column is narrow even on a
+                  wide screen, and four would squeeze the extra-time labels. */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
                 <div className="min-w-0">
                   <label htmlFor={id("area")} className={LABEL}>Now Book It area</label>
                   <select id={id("area")} value={r.choice} onChange={e => chooseArea(r, e.target.value)}
@@ -337,7 +343,7 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
                     Keep clear
                   </label>
                 </div>
-                <div className="grid grid-cols-2 gap-3 items-end min-w-0 sm:col-span-2 lg:col-span-1">
+                <div className="grid grid-cols-2 gap-3 items-end min-w-0">
                   <div className="min-w-0">
                     <label htmlFor={id("setup")} className={LABEL}>Extra time checked before (minutes)</label>
                     <input id={id("setup")} type="number" inputMode="numeric" min={0} max={480} step={5} value={r.setup} disabled={minutesOff}
