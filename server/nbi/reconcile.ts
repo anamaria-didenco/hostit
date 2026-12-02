@@ -1075,13 +1075,14 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
   };
   let notesRefused = false;
   /** One PATCH; if Now Book It can't change notes or tags yet (the docs
-   *  disagree), the rest is sent without them. Null: nothing left to send. */
+   *  disagree), the rest is sent without them. Null: nothing left to send.
+   *  Not for a payment on the booking: that refuses any change. */
   const patch = async (b: UpdateReservationRequest): Promise<Reservation | null> => {
     try {
       return await run.ctx.client.updateReservation(resId, b);
     } catch (e) {
       const ne = e as NbiError;
-      if (failureKind(e) === "refused" && ne.kind === "not_implemented" && (b.notes !== undefined || b.tagIds !== undefined)) {
+      if (failureKind(e) === "refused" && ne.kind === "not_implemented" && !/payment/i.test(ne.detail ?? "") && (b.notes !== undefined || b.tagIds !== undefined)) {
         const { notes: _n, tagIds: _t, ...rest } = b;
         void _n; void _t;
         notesRefused = true;

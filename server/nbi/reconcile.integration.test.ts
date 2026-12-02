@@ -550,6 +550,16 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect(r2.lines.map(l => l.summary)).toContain(`${dayLabel(DAY)} · Courtyard · changed guests 4 → 5, notes; put back VenueFlow's time (6:00 pm)`);
   });
 
+  it("a change to a paid booking is one PATCH, not a second one without the notes", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    fake.markPaid(live()[0].id);
+    await setEvent(id, { guestCount: 14 });
+    const r = await reconcileBooking(OWNER, id);
+    expect(r.lines.map(l => l.summary).join("\n")).toMatch(/not changed \(guests 12 → 14, notes\): Now Book It won't change a booking with a payment on it/);
+    expect(fake.writes().filter(w => w.method === "PATCH" && w.status === 501)).toHaveLength(1);
+  });
+
   it("notes Now Book It won't change yet don't stop the rest of a change", async () => {
     fake = createFakeNbi();
     fake.venue()!.notesPatch501 = true;
