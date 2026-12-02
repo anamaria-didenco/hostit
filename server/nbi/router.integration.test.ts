@@ -4,7 +4,7 @@ import { appRouter } from "../routers";
 import { userFacingMessage } from "../_core/trpc";
 import type { TrpcContext } from "../_core/context";
 import { getDb } from "../db";
-import { eventSpaces, nbiAreaMappings, nbiConnections, venueSettings } from "../../drizzle/schema";
+import { eventSpaces, nbiAreaMappings, nbiConnections, nbiLinks, nbiQueue, nbiSyncLog, venueNotifications, venueSettings } from "../../drizzle/schema";
 import { __setNbiLimiterForTests, __setNbiTransportForTests } from "./connection";
 import { createFakeNbi, demoVenue, DEMO_KEY, DEMO_KEY_NO_WEBHOOKS, DEMO_VENUE_ID, type FakeNbi } from "./testing/fakeNbi";
 import type { NbiTransport } from "./platformClient";
@@ -84,7 +84,7 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
       c.nbi.getConnection(), c.nbi.listAreas(),
       c.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" }), c.nbi.removeKey(),
       c.nbi.testConnection(), c.nbi.refreshAreas(), c.nbi.saveMappings({ expectedConnectionKey: null, rows: [] }),
-      c.nbi.setOptions({ confirmedStatusId: null }), c.nbi.setMode({ mode: "off" }),
+      c.nbi.setOptions({ confirmedStatusId: null }), c.nbi.setMode({ mode: "off" }), c.nbi.deleteConnection(),
     ];
     for (const p of calls(team)) await expect(p).rejects.toMatchObject({ code: "FORBIDDEN", message: NBI_OWNER_ONLY });
     for (const p of calls(staff)) await expect(p).rejects.toMatchObject({ code: "FORBIDDEN" });
@@ -463,6 +463,39 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     expect(row.apiKeyEnc).toBeNull();
     await expect(owner.nbi.testConnection()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
     expect(fake.requests).toEqual([]);
+  });
+
+  it("deleting the connection removes it all but keeps the record of what is in the diary", async () => {
+    const db = (await getDb())!;
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" });
+    const key = (await owner.nbi.listAreas()).connectionKey!;
+    await db.insert(nbiAreaMappings).values({ ownerId: OWNER, spaceId: space["Restaurant"], spaceName: "Restaurant", sectionId: "section_main", connectionKey: key });
+    await db.insert(nbiQueue).values({ ownerId: OWNER, bookingId: 999001 });
+    await db.insert(nbiSyncLog).values({ ownerId: OWNER, action: "create", outcome: "ok", summary: "test line" });
+    await db.insert(nbiLinks).values({ ownerId: OWNER, bookingId: 999001, linkKey: "k1", connectionKey: key, sectionId: "section_main", refToken: "t1" });
+    const [alert] = await db.insert(venueNotifications).values({ ownerId: OWNER, kind: "nbi_conflict", title: "test alert" }).returning();
+    const [other] = await db.insert(venueNotifications).values({ ownerId: OWNER, kind: "new_enquiry", title: "not Now Book It" }).returning();
+    // Another owner's connection is left alone.
+    await db.insert(nbiConnections).values({ ownerId: OTHER_OWNER, venueId: "2002" });
+
+    const v = await owner.nbi.deleteConnection();
+    expect(v).toMatchObject({ keySaved: false, venueId: null, mode: "off", status: "not_set" });
+    expect(await dbRow()).toBeUndefined();
+    const count = async (t: any) => (await db.select().from(t).where(eq(t.ownerId, OWNER))).length;
+    expect(await count(nbiAreaMappings)).toBe(0);
+    expect(await count(nbiQueue)).toBe(0);
+    expect(await count(nbiSyncLog)).toBe(0);
+    expect(await count(nbiLinks)).toBe(1);
+    const read = async (id: number) => (await db.select().from(venueNotifications).where(eq(venueNotifications.id, id)))[0].readAt;
+    expect(await read(alert.id)).not.toBeNull();
+    expect(await read(other.id)).toBeNull();
+    expect((await db.select().from(nbiConnections).where(eq(nbiConnections.ownerId, OTHER_OWNER))).length).toBe(1);
+    expect(fake.requests).toEqual([]);
+    // Connecting again works.
+    expect(await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" })).toMatchObject({ keySaved: true });
+
+    for (const t of [nbiLinks, venueNotifications] as const) await db.delete(t).where(eq((t as any).ownerId, OWNER));
+    await db.delete(nbiConnections).where(eq(nbiConnections.ownerId, OTHER_OWNER));
   });
 
   it("the old booking-widget settings are untouched", async () => {
