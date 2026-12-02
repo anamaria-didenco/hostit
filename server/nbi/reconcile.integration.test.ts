@@ -489,6 +489,40 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect(live()).toHaveLength(1);
   });
 
+  describe("moving back to an area Now Book It refused before is a move, never a bare cancel", () => {
+    /** Refused in Main Dining, then sent to the Courtyard. */
+    async function refusedThenCourtyard() {
+      const id = await event({ spaceName: "Restaurant", guestCount: 12 });
+      fake.failNext({ method: "POST", pathIncludes: "/reservation", status: 409, body: { detail: "No table can seat 12 at the requested time" } });
+      await reconcileBooking(OWNER, id);
+      expect((await linksOf(id)).map(l => l.state)).toEqual(["failed"]);
+      await setEvent(id, { spaceName: "Courtyard" });
+      await reconcileBooking(OWNER, id);
+      const [court] = live();
+      expect(court.requestedSectionId).toBe("section_courtyard");
+      return { id, court };
+    }
+
+    it("refused again: the Courtyard booking stays, and the owner is told", async () => {
+      const { id, court } = await refusedThenCourtyard();
+      await setEvent(id, { spaceName: "Restaurant", guestCount: 14 });
+      fake.failNext({ method: "PATCH", status: 409, body: { detail: "No table can seat 14 at the requested time" } });
+      fake.failNext({ method: "POST", pathIncludes: "/reservation", status: 409, body: { detail: "No table can seat 14 at the requested time" } });
+      const r = await reconcileBooking(OWNER, id);
+      expect(r.lines.map(l => `${l.outcome}: ${l.summary}`).join("\n")).not.toMatch(/ok: .*cancelled in Now Book It/);
+      expect(live().map(x => x.id)).toEqual([court.id]);
+      expect((await alerts(NBI_ALERT_KINDS.conflict)).filter(a => !a.readAt)).toHaveLength(1);
+    });
+
+    it("the same details as the refusal: moved there with a PATCH, and the old refusal no longer shows", async () => {
+      const { id, court } = await refusedThenCourtyard();
+      await setEvent(id, { spaceName: "Restaurant" });
+      await reconcileBooking(OWNER, id);
+      expect(live().map(x => [x.id, x.requestedSectionId])).toEqual([[court.id, "section_main"]]);
+      expect((await linksOf(id)).map(l => `${l.linkKey}=${l.state}`)).toEqual(["section:section_main=cancelled", "section:section_main=live"]);
+    });
+  });
+
   it("an area change Now Book It accepts is a PATCH on the same booking", async () => {
     const id = await event();
     await reconcileBooking(OWNER, id);

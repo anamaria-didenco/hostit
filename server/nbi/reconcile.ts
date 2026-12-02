@@ -1315,15 +1315,25 @@ async function liveRun(run: Run) {
   // says so). A space that was never sent doesn't hold the others back.
   const held = heldBack(run, active());
   // A different area for the event: move the booking rather than cancel and
-  // re-add (only when every space was worked out).
+  // re-add (only when every space was worked out). An area Now Book It
+  // refused before is a move too, so the old booking stays if it is refused
+  // again; one cancelled in Now Book It isn't (see replacedCancels).
   const pairs: [NbiLink, DesiredReservation][] = [];
   if (!plan.freeze) {
     for (const l of extra.filter(x => x.state === "live" && x.nbiReservationId)) {
-      const d = missing.find(m => !pairs.some(p => p[1] === m) && !blockedKey(run, m.linkKey));
+      const d = missing.find(m => !pairs.some(p => p[1] === m) && blockedKey(run, m.linkKey) !== "nbi_cancelled");
       if (d) pairs.push([l, d]);
     }
   }
-  for (const [l, d] of pairs) await update(run, l, d);
+  for (const [l, d] of pairs) {
+    await update(run, l, d);
+    // Moved there: the area's old refusal is over.
+    if (run.links.get(l.id)?.linkKey === d.linkKey) {
+      for (const f of [...run.links.values()].filter(x => x.connectionKey === ctx.connectionKey && x.linkKey === d.linkKey && x.state === "failed")) {
+        await updateLinkRow(run, f.id, { state: "cancelled" });
+      }
+    }
+  }
 
   for (const d of held ? [] : plan.reservations) {
     if (pairs.some(p => p[1] === d)) continue;
