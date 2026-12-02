@@ -223,6 +223,48 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect(fake.requests.length).toBe(before);
   });
 
+  for (const guests of [12, 4]) {
+    it(`a move to another day whose answer was lost is found on the new day, never doubled or left behind (${guests} guests)`, async () => {
+      const id = await event({ guestCount: guests });
+      await reconcileBooking(OWNER, id);
+      const [first] = await linksOf(id);
+      await setEvent(id, { eventDate: at(DAY2, "18:00"), eventEndDate: at(DAY2, "21:00") });
+      // Now Book It moves it, but its answer never arrives.
+      fake.failNext({ status: 200, method: "PATCH", dropAfterHandling: true });
+      expect((await reconcileBooking(OWNER, id)).outcome).toBe("retry");
+      const [marked] = await linksOf(id);
+      expect(marked.pendingRefDate).toBe(DAY2);
+      const r2 = await reconcileBooking(OWNER, id);
+      expect(r2.lines.map(l => l.summary).join("\n")).toMatch(/found the booking Now Book It moved/);
+      const links = await linksOf(id);
+      expect(links).toHaveLength(1);
+      expect(links[0]).toMatchObject({ state: "live", pendingRefToken: null, pendingSent: null });
+      expect(links[0].previousReservationIds).toEqual([first.nbiReservationId]);
+      expect(live()).toHaveLength(1);
+      expect(live()[0]).toMatchObject({ id: links[0].nbiReservationId, bookingDateTime: `${DAY2}T18:00:00`, movedFromBookingId: first.nbiReservationId });
+      expect(await alerts()).toEqual([]);
+      // Nothing more to send; cancelling the event cancels the moved booking.
+      const before = fake.writes().length;
+      expect((await reconcileBooking(OWNER, id)).lines).toEqual([]);
+      expect(fake.writes().length).toBe(before);
+      await setEvent(id, { status: "cancelled" });
+      await reconcileBooking(OWNER, id);
+      expect(live()).toEqual([]);
+    });
+  }
+
+  it("a lost move answer while the event is cancelled: the moved booking is found and cancelled", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    await setEvent(id, { eventDate: at(DAY2, "18:00"), eventEndDate: at(DAY2, "21:00") });
+    fake.failNext({ status: 200, method: "PATCH", dropAfterHandling: true });
+    await reconcileBooking(OWNER, id);
+    await setEvent(id, { status: "cancelled" });
+    await reconcileBooking(OWNER, id);
+    expect(live()).toEqual([]);
+    expect((await linksOf(id)).map(l => l.state)).toEqual(["cancelled"]);
+  });
+
   it("notes Now Book It won't change yet don't stop the rest of a change", async () => {
     fake = createFakeNbi();
     fake.venue()!.notesPatch501 = true;

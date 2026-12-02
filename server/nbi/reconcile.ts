@@ -53,6 +53,22 @@ const ACTIVE = ["pending", "live"];
 /** `sent` on a link: the fields VenueFlow sent, plus the slot and service
  *  Now Book It actually booked. */
 export type StoredSent = SentFields & { slotTime: string; actualServiceId: string };
+/** `pendingSent` while a PATCH that moves a booking to another day is out:
+ *  Now Book It answers a date change with a new booking (its
+ *  movedFromBookingId is `moveFrom`), so a lost answer is found on the new
+ *  day before anything else is sent. */
+type PendingMove = StoredSent & { moveFrom: string };
+
+function pendingMoveOf(link: Pick<NbiLink, "pendingSent">): PendingMove | null {
+  const p = link.pendingSent as PendingMove | null;
+  return p && typeof p === "object" && typeof p.moveFrom === "string" && p.moveFrom ? p : null;
+}
+
+function withoutMove(p: PendingMove): StoredSent {
+  const { moveFrom: _m, ...rest } = p;
+  void _m;
+  return rest;
+}
 
 function sentOf(link: Pick<NbiLink, "sent">): StoredSent | null {
   const s = link.sent as StoredSent | null;
@@ -415,14 +431,20 @@ async function pauseForAuth(ctx: NbiContext, e: NbiError) {
 
 // ─── Live steps ──────────────────────────────────────────────────────────────
 
-/** A create whose answer was lost: find it by its reference, or forget it. */
+/** A create (or a move to another day) whose answer was lost: find it on
+ *  its day, by Now Book It's link to the booking it moved or by our
+ *  reference, or forget it. */
 async function resolvePending(run: Run, link: NbiLink): Promise<NbiLink> {
   if (!link.pendingRefToken || !link.pendingRefDate) return link;
+  const move = pendingMoveOf(link);
   let found: Reservation | undefined;
   try {
     const list = await run.ctx.client.listReservations({ startDate: link.pendingRefDate, endDate: link.pendingRefDate });
-    found = list.find(r => (r.notes ?? "").includes(link.pendingRefToken!) && r.status !== "X" && r.status !== "NS");
+    const open = list.filter(r => r.status !== "X" && r.status !== "NS");
+    found = (move ? open.find(r => r.movedFromBookingId === move.moveFrom) : undefined)
+      ?? open.find(r => (r.notes ?? "").includes(link.pendingRefToken!) && r.id !== link.nbiReservationId);
   } catch (e) { rethrow(e, run); }
+  if (found && move) return adoptMoved(run, link, found, withoutMove(move), "found the booking Now Book It moved when its answer didn't arrive");
   if (!found) {
     return updateLinkRow(run, link.id, { pendingRefToken: null, pendingRefDate: null, pendingSent: null });
   }
@@ -442,6 +464,24 @@ async function resolvePending(run: Run, link: NbiLink): Promise<NbiLink> {
     sendFrom: null, attempts: 0, lastError: null, lastErrorKind: null, requestId: null,
   });
   run.lines.push({ action: "adopt", outcome: "ok", linkId: row.id, summary: `${dayLabel(link.pendingRefDate)} · ${link.sectionName ?? link.sectionId} · found the booking Now Book It made when its answer didn't arrive (ref ${found.bookingRef ?? found.id})` });
+  return row;
+}
+
+/** Now Book It moved `link`'s booking to another day (a new booking; it
+ *  cancelled the old one itself): follow it. */
+async function adoptMoved(run: Run, link: NbiLink, found: Reservation, sent: StoredSent, said: string): Promise<NbiLink> {
+  const old = link.nbiReservationId;
+  const row = await updateLinkRow(run, link.id, {
+    nbiReservationId: found.id,
+    bookingRef: found.bookingRef ?? link.bookingRef,
+    pendingRefToken: null, pendingRefDate: null, pendingSent: null,
+    state: "live",
+    sent, sentHash: hashFields(fieldsOf(sent)), observed: observedOf(found), driftNote: null,
+    previousReservationIds: old && old !== found.id ? [...(link.previousReservationIds ?? []), old] : link.previousReservationIds,
+    sendFrom: null, attempts: 0, lastError: null, lastErrorKind: null, requestId: null, refusedHash: null,
+  });
+  run.touched.add(link.linkKey);
+  run.lines.push({ action: "adopt", outcome: "ok", linkId: row.id, summary: `${dayLabel(found.bookingDateTime?.slice(0, 10) ?? sent.date)} · ${link.sectionName ?? link.sectionId} · ${said} (ref ${found.bookingRef ?? found.id})` });
   return row;
 }
 
@@ -774,6 +814,15 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
   }
   const what = describeChanges(c, sent, d);
   const resId = link.nbiReservationId;
+  // A move to another day: Now Book It answers with a new booking. Mark it
+  // first, so a lost answer is looked for on the new day before anything
+  // else is sent (resolvePending).
+  if (c.date) {
+    link = await updateLinkRow(run, link.id, { pendingRefToken: link.refToken, pendingRefDate: d.date, pendingSent: { ...next, moveFrom: resId } satisfies PendingMove });
+  }
+  const clearMove = async () => {
+    if (c.date) link = await updateLinkRow(run, link.id, { pendingRefToken: null, pendingRefDate: null, pendingSent: null });
+  };
   let notesRefused = false;
   /** One PATCH; if Now Book It can't change notes or tags yet (the docs
    *  disagree), the rest is sent without them. Null: nothing left to send. */
@@ -795,7 +844,11 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
   try {
     res = await patch(body);
   } catch (e) {
-    if (failureKind(e) !== "refused") rethrow(e, run);
+    const k = failureKind(e);
+    // No answer: the move may have happened; the mark stays for next time.
+    if (k === "auth" || k === "not_sent") await clearMove();
+    if (k !== "refused") rethrow(e, run);
+    await clearMove();
     let ne = e as NbiError;
     const r = refusal(ne, d);
     // The exact start wasn't bookable: take Now Book It's nearest time.
@@ -813,28 +866,29 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
         } catch (e3) {
           if (failureKind(e3) !== "refused") rethrow(e3, run);
           ne = e3 as NbiError;
-          await afterRefusedUpdate(run, link, d, ne, c);
+          await afterRefusedUpdate(run, link, d, ne, c, next);
           return;
         }
       } else {
-        await afterRefusedUpdate(run, link, d, ne, c);
+        await afterRefusedUpdate(run, link, d, ne, c, next);
         return;
       }
     } else {
-      await afterRefusedUpdate(run, link, d, ne, c);
+      await afterRefusedUpdate(run, link, d, ne, c, next);
       return;
     }
   }
   if (notesRefused) run.lines.push({ action: "update", outcome: "info", linkId: link.id, summary: `${say(d)} · Now Book It doesn't take changes to notes or tags yet, so those stay as first sent` });
   if (!res) {
-    await updateLinkRow(run, link.id, { sent: next, sentHash: hashFields(fieldsOf(next)) });
+    await updateLinkRow(run, link.id, { sent: next, sentHash: hashFields(fieldsOf(next)), pendingRefToken: null, pendingRefDate: null, pendingSent: null });
     return;
   }
   const moved = res.id && res.id !== link.nbiReservationId;
   const row = await updateLinkRow(run, link.id, {
-    ...(moved ? { nbiReservationId: res.id, bookingRef: res.bookingRef ?? link.bookingRef, previousReservationIds: [...(link.previousReservationIds ?? []), link.nbiReservationId] } : {}),
+    ...(moved ? { nbiReservationId: res.id, bookingRef: res.bookingRef ?? link.bookingRef, previousReservationIds: [...(link.previousReservationIds ?? []), link.nbiReservationId!] } : {}),
     linkKey: d.linkKey, sectionId: d.sectionId, sectionName: d.sectionName, serviceId: next.actualServiceId,
     sent: next, sentHash: hashFields(fieldsOf(next)), observed: observedOf(res), refusedHash: null, driftNote: null,
+    pendingRefToken: null, pendingRefDate: null, pendingSent: null,
     lastError: null, lastErrorKind: null, requestId: null, attempts: 0,
   });
   if (reallocate) run.touched.add(d.linkKey);
@@ -842,9 +896,22 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
   await settleNbiAlert(run.ctx.ownerId, NBI_ALERT_KINDS.conflict, run.plan.bookingId, d.sectionId, d.hash, "change");
 }
 
-async function afterRefusedUpdate(run: Run, link: NbiLink, d: DesiredReservation, e: NbiError, c: ReturnType<typeof changesFor>) {
+async function afterRefusedUpdate(run: Run, link: NbiLink, d: DesiredReservation, e: NbiError, c: ReturnType<typeof changesFor>, attempted: StoredSent) {
   const r = refusal(e, d);
-  if (r.code === "already_cancelled") { await markCancelledInNbi(run, link, "cancelled (or moved to another day)"); return; }
+  if (r.code === "already_cancelled") {
+    // Moving to another day cancels the old booking: if Now Book It already
+    // has it on the new day, moved from this one, follow it.
+    if (c.date && link.nbiReservationId) {
+      let found: Reservation | undefined;
+      try {
+        const list = await run.ctx.client.listReservations({ startDate: d.date, endDate: d.date });
+        found = list.find(x => x.movedFromBookingId === link.nbiReservationId && x.status !== "X" && x.status !== "NS");
+      } catch (err) { rethrow(err, run); }
+      if (found) { await adoptMoved(run, link, found, attempted, "Now Book It had already moved the booking to this day"); return; }
+    }
+    await markCancelledInNbi(run, link, "cancelled (or moved to another day)");
+    return;
+  }
   if (r.code === "started") return;
   if (/concurrent/i.test(e.detail ?? "")) throw new RetryLater(new Date(run.ctx.now.getTime() + 60_000), "Now Book It was changing it at the same moment.");
   if ((c.date || c.section) && (r.code === "no_table" || r.code === "other" || r.code === "options" || r.code === "too_big")) {
