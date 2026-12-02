@@ -321,7 +321,7 @@ d("Now Book It: reconcile against the fake (DB)", () => {
 
   it("a create whose answer was lost is found and adopted, never sent twice", async () => {
     const id = await event();
-    fake.failNext({ method: "POST", pathIncludes: "/reservation", dropAfterHandling: true });
+    fake.failNext({ status: 0, method: "POST", pathIncludes: "/reservation", dropAfterHandling: true });
     const first = await reconcileBooking(OWNER, id);
     expect(first.outcome).toBe("retry");
     const [pending] = await linksOf(id);

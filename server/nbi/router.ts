@@ -1,13 +1,15 @@
 /**
  * Settings → Integrations → Now Book It (new connection): the venue's
  * platform API key, the connection check, the venue's areas, which area each
- * VenueFlow space goes to, and the Off / Preview only switch.
+ * VenueFlow space goes to, the Off / Preview only / Send for real switch,
+ * the sync log and "Send existing events"; and each event's Now Book It
+ * panel (what is or would be there, Send now, Send again, Check again).
  *
  * Owner only, for reads as well as changes: the key acts on the venue's real
  * diary. Staff logins are also refused by the "nbi." read prefix (trpc.ts).
  * The key is never sent back to the browser — only its last 4 characters.
  *
- * Rules for whatever plans or sends events (the next update), set here:
+ * Rules for what plans and sends events (server/nbi/reconcile.ts):
  * - Do nothing unless status is "ok". Saving a new key or changing the venue
  *   sets "untested", and a failed test sets a failure status, while the
  *   chosen mode (Preview only) is kept so the owner doesn't have to turn it
@@ -24,7 +26,14 @@ import { TRPCError } from "@trpc/server";
 import { and, eq, inArray } from "drizzle-orm";
 import { protectedProcedure, router, isAccountManager } from "../_core/trpc";
 import { getDb, getEventSpaces, getVenueSettings } from "../db";
-import { eventSpaces, nbiAreaMappings, type NbiConnection } from "../../drizzle/schema";
+import { bookings, eventSpaces, nbiAreaMappings, type NbiConnection } from "../../drizzle/schema";
+import { isImportedBooking } from "@shared/conversion";
+import { loadBookingData, loadContext, linksFor, bookingIdsWithActiveLinks, planFor, type StoredSent } from "./reconcile";
+import { reconcileLocked } from "./jobs";
+import { clearQueue, enqueueBookings } from "./queue";
+import { bookingSyncLog, recentSyncLog } from "./syncLog";
+import { dayLabel, timeLabel } from "./plan";
+import { gte, lte, ne, asc } from "drizzle-orm";
 import { currentKeyId, open, SecretBoxConfigError } from "./secretBox";
 import { NBI_VENUE_ID_RE, probeWebhooks } from "./platformClient";
 import {
@@ -36,7 +45,11 @@ import {
 } from "./connection";
 
 export const NBI_OWNER_ONLY = "Only the venue owner can set up the Now Book It connection.";
-export const LIVE_NOT_YET = "Sending for real comes in the next update.";
+export const LIVE_NEEDS_CONFIRM = "Confirm that VenueFlow may add, move and cancel bookings in your Now Book It diary.";
+export const LIVE_NEEDS_AREAS = "Choose a Now Book It area for at least one space first.";
+export const NOT_LIVE = "Turn on \"Send for real\" in Settings → Integrations → Now Book It first.";
+/** Events at a time for "Send existing events" (each takes a few requests). */
+export const BATCH_MAX = 25;
 
 const ownerProcedure = protectedProcedure.use(({ ctx, next }) => {
   if (!isAccountManager(ctx)) throw new TRPCError({ code: "FORBIDDEN", message: NBI_OWNER_ONLY });
@@ -134,6 +147,35 @@ async function readyConnection(ownerId: number) {
 function logFailure(what: string, ownerId: number, e: unknown) {
   const x = e as { kind?: string; status?: number | null; requestId?: string | null };
   console.warn(`[nbi] ${what} failed for owner ${ownerId}: ${x?.kind ?? "error"}${x?.status ? ` ${x.status}` : ""}${x?.requestId ? ` request ${x.requestId}` : ""}`);
+}
+
+async function ownsBooking(ownerId: number, bookingId: number): Promise<boolean> {
+  const db = await getDb();
+  if (!db) return false;
+  const [b] = await db.select({ id: bookings.id }).from(bookings).where(and(eq(bookings.id, bookingId), eq(bookings.ownerId, ownerId))).limit(1);
+  return !!b;
+}
+
+async function assertLive(ownerId: number) {
+  const row = await getConnectionRow(ownerId);
+  if (row?.mode !== "live") throw new TRPCError({ code: "PRECONDITION_FAILED", message: NOT_LIVE });
+}
+
+/** Send one event now (the event panel's "Send now", and the older "Push to
+ *  NowBookIt" button once the new connection sends for real). */
+export async function sendEventNow(ownerId: number, bookingId: number): Promise<{ ok: boolean; message: string; lines: { outcome: string; summary: string }[] }> {
+  const row = await getConnectionRow(ownerId);
+  if (row?.mode !== "live") return { ok: false, message: NOT_LIVE, lines: [] };
+  if (!(await ownsBooking(ownerId, bookingId))) return { ok: false, message: "Event not found", lines: [] };
+  const r = await reconcileLocked(ownerId, bookingId, { retryRefused: true, checkAreas: true });
+  if (r.outcome === "retry") await enqueueBookings(ownerId, [bookingId], "retry");
+  const lines = r.lines.map(l => ({ outcome: l.outcome, summary: l.summary }));
+  if (r.outcome === "paused" || r.outcome === "off") return { ok: false, message: r.message ?? "Sending to Now Book It is paused.", lines };
+  if (r.outcome === "retry") return { ok: false, message: `Now Book It didn't answer just now. VenueFlow will try again in a few minutes.${r.message ? ` (${r.message})` : ""}`, lines };
+  const failed = lines.find(l => l.outcome === "failed");
+  if (failed) return { ok: false, message: failed.summary, lines };
+  const message = lines.length ? lines.map(l => l.summary).join(" ") : (r.plan?.kind === "send" ? "Now Book It already has this event as it is in VenueFlow." : (r.plan?.message ?? "Nothing to send."));
+  return { ok: true, message, lines };
 }
 
 export const nbiRouter = router({
@@ -353,6 +395,8 @@ export const nbiRouter = router({
         await tx.delete(nbiAreaMappings).where(and(eq(nbiAreaMappings.ownerId, ownerId), inArray(nbiAreaMappings.spaceId, ids)));
         if (toInsert.length) await tx.insert(nbiAreaMappings).values(toInsert);
       });
+      // Events already in Now Book It follow a changed area or setting.
+      await enqueueBookings(ownerId, await bookingIdsWithActiveLinks(ownerId, connectionKey), "areas");
       return { saved: toInsert.length };
     }),
 
@@ -382,22 +426,195 @@ export const nbiRouter = router({
         patch.functionTagId = input.functionTagId;
       }
       if (Object.keys(patch).length === 0) return connectionView(row);
-      return connectionView(await saveConnection(ownerId, patch));
+      const saved = await saveConnection(ownerId, patch);
+      const key = nbiConnectionKey(saved);
+      if (key) await enqueueBookings(ownerId, await bookingIdsWithActiveLinks(ownerId, key), "options");
+      return connectionView(saved);
     }),
 
   setMode: ownerProcedure
-    .input(z.object({ mode: z.enum(["off", "preview", "live"]) }))
+    .input(z.object({
+      mode: z.enum(["off", "preview", "live"]),
+      /** Sending for real: the owner has read and accepted what it does. */
+      confirmLive: z.boolean().optional(),
+    }))
     .mutation(async ({ ctx, input }) => {
       const ownerId = ctx.user.id;
-      if (input.mode === "live") throw new TRPCError({ code: "BAD_REQUEST", message: LIVE_NOT_YET });
       const row = await getConnectionRow(ownerId);
       if (input.mode === "off") {
         if (!row) return connectionView(null);
+        await clearQueue(ownerId);
         return connectionView(await saveConnection(ownerId, { mode: "off" }));
       }
       if (!row?.apiKeyEnc || !row.venueId || keyUnreadable(row) || row.status !== "ok") {
-        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Test the connection first: Preview only needs a working connection to Now Book It." });
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: input.mode === "live"
+          ? "Test the connection first: sending needs a working connection to Now Book It."
+          : "Test the connection first: Preview only needs a working connection to Now Book It." });
       }
-      return connectionView(await saveConnection(ownerId, { mode: "preview" }));
+      if (input.mode === "preview") return connectionView(await saveConnection(ownerId, { mode: "preview" }));
+      if (!input.confirmLive) throw new TRPCError({ code: "BAD_REQUEST", message: LIVE_NEEDS_CONFIRM });
+      const key = nbiConnectionKey(row)!;
+      const db = await getDb();
+      const current = db ? await db.select({ id: nbiAreaMappings.id }).from(nbiAreaMappings)
+        .where(and(eq(nbiAreaMappings.ownerId, ownerId), eq(nbiAreaMappings.connectionKey, key))).limit(1) : [];
+      if (current.length === 0) throw new TRPCError({ code: "PRECONDITION_FAILED", message: LIVE_NEEDS_AREAS });
+      const catalog = readCatalog(row.catalog);
+      if (confirmedStatusProblem(row.confirmedStatusId, catalog.statuses)) {
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Pick a status for confirmed events first: the one chosen isn't a confirmed status in Now Book It any more." });
+      }
+      return connectionView(await saveConnection(ownerId, { mode: "live", liveSince: row.mode === "live" ? row.liveSince : new Date() }));
+    }),
+
+  /** The latest 50 lines: what was sent, or in Preview only what would be. */
+  syncLog: ownerProcedure.query(async ({ ctx }) => {
+    const rows = await recentSyncLog(ctx.user.id, 50);
+    return rows.map(r => ({ id: r.id, at: r.at, bookingId: r.bookingId, action: r.action, outcome: r.outcome, preview: r.preview, summary: r.summary, requestId: r.requestId }));
+  }),
+
+  /** Confirmed events in the next 90 days and where each stands, for
+   *  "Send existing events". Worked out here only; nothing is asked of Now
+   *  Book It until the owner checks or sends. */
+  existingEvents: ownerProcedure.query(async ({ ctx }) => {
+    const ownerId = ctx.user.id;
+    const ready = await loadContext(ownerId, { forcePreview: true });
+    if (!("client" in ready)) return { ready: false as const, message: ready.message, mode: (await getConnectionRow(ownerId))?.mode ?? "off", events: [] };
+    const db = (await getDb())!;
+    const now = new Date();
+    const rows = await db.select({ id: bookings.id, leadId: bookings.leadId, eventType: bookings.eventType, email: bookings.email }).from(bookings).where(and(
+      eq(bookings.ownerId, ownerId), eq(bookings.status, "confirmed"), gte(bookings.eventDate, now), lte(bookings.eventDate, new Date(now.getTime() + 90 * 86_400_000)),
+    )).orderBy(asc(bookings.eventDate)).limit(200);
+    const events = [];
+    for (const r of rows.filter(x => !isImportedBooking(x))) {
+      const data = await loadBookingData(ownerId, r.id);
+      const plan = planFor(ready, data, r.id);
+      const mine = data.links.filter(l => l.connectionKey === ready.connectionKey);
+      const sent = mine.filter(l => l.state === "live").length;
+      events.push({
+        bookingId: r.id,
+        name: [data.booking?.firstName, data.booking?.lastName].filter(Boolean).join(" ") || "Event",
+        eventType: data.booking?.eventType ?? null,
+        day: plan.reservations[0] ? dayLabel(plan.reservations[0].date) : null,
+        time: plan.reservations[0] ? timeLabel(plan.reservations[0].startTime) : null,
+        spaceName: data.booking?.spaceName ?? null,
+        kind: plan.kind,
+        reason: plan.reason,
+        message: plan.message,
+        areas: plan.reservations.map(d => ({ sectionName: d.sectionName, partySize: d.partySize, sendFrom: d.sendFrom })),
+        /** Already in Now Book It through this connection. */
+        sent,
+        canSend: plan.kind === "send" && sent === 0 && !mine.some(l => l.state === "pending"),
+      });
+    }
+    return { ready: true as const, message: null, mode: ready.row.mode, events };
+  }),
+
+  /** Ask Now Book It (reads only) what sending these events would do. */
+  checkEvents: ownerProcedure
+    .input(z.object({ bookingIds: z.array(z.number().int().positive()).min(1).max(BATCH_MAX) }))
+    .mutation(async ({ ctx, input }) => {
+      const results = [];
+      for (const id of [...new Set(input.bookingIds)]) {
+        if (!(await ownsBooking(ctx.user.id, id))) continue;
+        const r = await reconcileLocked(ctx.user.id, id, { forcePreview: true });
+        results.push({ bookingId: id, outcome: r.outcome, message: r.message ?? null, lines: r.lines.map(l => ({ outcome: l.outcome, summary: l.summary })) });
+        if (r.outcome === "paused" || r.outcome === "off") break;
+      }
+      return { results };
+    }),
+
+  /** Send these events now ("Send for real" only). */
+  sendExisting: ownerProcedure
+    .input(z.object({ bookingIds: z.array(z.number().int().positive()).min(1).max(BATCH_MAX) }))
+    .mutation(async ({ ctx, input }) => {
+      await assertLive(ctx.user.id);
+      const results = [];
+      for (const id of [...new Set(input.bookingIds)]) {
+        if (!(await ownsBooking(ctx.user.id, id))) continue;
+        const r = await reconcileLocked(ctx.user.id, id);
+        if (r.outcome === "retry") await enqueueBookings(ctx.user.id, [id], "retry");
+        results.push({ bookingId: id, outcome: r.outcome, message: r.message ?? null, lines: r.lines.map(l => ({ outcome: l.outcome, summary: l.summary })) });
+        if (r.outcome === "paused" || r.outcome === "off") break;
+      }
+      return { results };
+    }),
+
+  /** One event's Now Book It panel. */
+  eventStatus: ownerProcedure
+    .input(z.object({ bookingId: z.number().int().positive() }))
+    .query(async ({ ctx, input }) => {
+      const ownerId = ctx.user.id;
+      const row = await getConnectionRow(ownerId);
+      const mode = (row?.mode as NbiMode) ?? "off";
+      if (!row || mode === "off") return { mode: "off" as NbiMode, ready: false, message: null, plan: null, links: [], log: [] };
+      const ready = await loadContext(ownerId, { forcePreview: true });
+      const links = await linksFor(ownerId, input.bookingId);
+      const currentKey = nbiConnectionKey(row);
+      let plan = null;
+      if ("client" in ready) {
+        const data = await loadBookingData(ownerId, input.bookingId);
+        if (!data.booking) throw new TRPCError({ code: "NOT_FOUND", message: "Event not found" });
+        const p = planFor(ready, data, input.bookingId);
+        plan = {
+          kind: p.kind, reason: p.reason, message: p.message, warnings: p.warnings, problems: p.problems.map(x => x.message),
+          areas: p.reservations.map(d => ({
+            linkKey: d.linkKey, sectionName: d.sectionName, partySize: d.partySize, day: dayLabel(d.date), time: timeLabel(d.startTime),
+            keepClear: d.keepClear, sendFrom: d.sendFrom ? dayLabel(d.sendFrom) : null,
+          })),
+        };
+      } else if (!(await ownsBooking(ownerId, input.bookingId))) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Event not found" });
+      }
+      const log = await bookingSyncLog(ownerId, input.bookingId, 8);
+      return {
+        mode,
+        ready: "client" in ready,
+        message: "client" in ready ? null : ready.message,
+        plan,
+        links: links.filter(l => l.state !== "cancelled" || l.connectionKey === currentKey).slice(-12).map(l => {
+          const sent = l.sent as StoredSent | null;
+          const observed = l.observed as { status?: string | null } | null;
+          return {
+            id: l.id, linkKey: l.linkKey, state: l.state, sectionName: l.sectionName ?? l.sectionId,
+            otherConnection: l.connectionKey !== currentKey,
+            bookingRef: l.bookingRef, status: observed?.status ?? null,
+            partySize: sent?.partySize ?? null, time: sent?.slotTime ? timeLabel(sent.slotTime) : null, day: sent?.date ? dayLabel(sent.date) : null,
+            sendFrom: l.sendFrom ? dayLabel(l.sendFrom) : null,
+            areaOpen: l.areaOpen, areaNote: l.areaNote, areaCheckedAt: l.areaCheckedAt,
+            driftNote: l.driftNote, lastError: l.lastError, waitingForAnswer: !!l.pendingRefToken,
+          };
+        }),
+        log: log.map(r => ({ id: r.id, at: r.at, outcome: r.outcome, preview: r.preview, summary: r.summary })),
+      };
+    }),
+
+  /** What sending this event would do, asked of Now Book It (reads only). */
+  checkEvent: ownerProcedure
+    .input(z.object({ bookingId: z.number().int().positive() }))
+    .mutation(async ({ ctx, input }) => {
+      if (!(await ownsBooking(ctx.user.id, input.bookingId))) throw new TRPCError({ code: "NOT_FOUND", message: "Event not found" });
+      const row = await getConnectionRow(ctx.user.id);
+      // Sending for real: a check also runs the keep-clear check and updates
+      // what's stored; in Preview only it changes nothing.
+      const r = await reconcileLocked(ctx.user.id, input.bookingId, row?.mode === "live" ? { checkAreas: true, checkDrift: true, forcePreview: false } : { forcePreview: true });
+      return { outcome: r.outcome, message: r.message ?? null, lines: r.lines.map(l => ({ outcome: l.outcome, summary: l.summary })) };
+    }),
+
+  /** Send this event now, trying again whatever Now Book It refused. */
+  sendNow: ownerProcedure
+    .input(z.object({ bookingId: z.number().int().positive() }))
+    .mutation(async ({ ctx, input }) => sendEventNow(ctx.user.id, input.bookingId)),
+
+  /** A booking cancelled in Now Book It's diary: add it again. */
+  sendAgain: ownerProcedure
+    .input(z.object({ bookingId: z.number().int().positive(), linkId: z.number().int().positive() }))
+    .mutation(async ({ ctx, input }) => {
+      await assertLive(ctx.user.id);
+      const db = (await getDb())!;
+      const { nbiLinks } = await import("../../drizzle/schema");
+      const released = await db.update(nbiLinks).set({ state: "cancelled", updatedAt: new Date() }).where(and(
+        eq(nbiLinks.id, input.linkId), eq(nbiLinks.ownerId, ctx.user.id), eq(nbiLinks.bookingId, input.bookingId), eq(nbiLinks.state, "nbi_cancelled"),
+      )).returning({ id: nbiLinks.id });
+      if (released.length === 0) throw new TRPCError({ code: "BAD_REQUEST", message: "That booking isn't marked as cancelled in Now Book It." });
+      return sendEventNow(ctx.user.id, input.bookingId);
     }),
 });

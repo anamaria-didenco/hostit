@@ -3323,6 +3323,14 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           source: 'bookings.pushToNbi(manual)',
           force: input.force,
         });
+        // The new connection is sending for real: "push" means send this
+        // event through it now (server/nbi), never through the widget too.
+        if (result.reason === 'platform_live') {
+          const { sendEventNow } = await import('./nbi/router');
+          const sent = await sendEventNow(ctx.user.id, input.id);
+          if (!sent.ok) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: sent.message });
+          return { success: true, nbiBookingId: undefined, platform: true as const, message: sent.message };
+        }
         if (result.pushed) {
           return { success: true, nbiBookingId: result.nbiBookingId };
         }

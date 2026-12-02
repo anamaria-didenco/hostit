@@ -7,7 +7,7 @@ import { getDb } from "../db";
 import { eventSpaces, nbiAreaMappings, nbiConnections, venueSettings } from "../../drizzle/schema";
 import { __setNbiLimiterForTests, __setNbiTransportForTests } from "./connection";
 import { createFakeNbi, DEMO_KEY, DEMO_KEY_NO_WEBHOOKS, DEMO_VENUE_ID, type FakeNbi } from "./testing/fakeNbi";
-import { LIVE_NOT_YET, NBI_OWNER_ONLY } from "./router";
+import { LIVE_NEEDS_CONFIRM, NBI_OWNER_ONLY } from "./router";
 
 /**
  * nbi.* against a real database and the in-process fake Now Book It.
@@ -319,8 +319,10 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     expect(await owner.nbi.getConnection()).toMatchObject({ confirmedStatusProblem: null });
   });
 
-  it("turns Preview only on after a good test; sending for real isn't available yet", async () => {
-    await expect(owner.nbi.setMode({ mode: "live" })).rejects.toMatchObject({ code: "BAD_REQUEST", message: LIVE_NOT_YET });
+  it("turns Preview only on after a good test; sending for real needs the owner's confirmation", async () => {
+    await expect(owner.nbi.setMode({ mode: "live" })).rejects.toMatchObject({ code: "BAD_REQUEST", message: LIVE_NEEDS_CONFIRM });
+    await expect(owner.nbi.setMode({ mode: "live", confirmLive: false })).rejects.toMatchObject({ code: "BAD_REQUEST", message: LIVE_NEEDS_CONFIRM });
+    expect((await dbRow()).mode).not.toBe("live");
     expect(await owner.nbi.setMode({ mode: "preview" })).toMatchObject({ mode: "preview" });
     expect(await owner.nbi.setMode({ mode: "off" })).toMatchObject({ mode: "off" });
     // A key that hasn't passed a test can't go to preview.
