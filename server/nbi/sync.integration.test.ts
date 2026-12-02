@@ -14,6 +14,7 @@ import { createFakeNbi, demoStatuses, demoTags, DEMO_KEY, DEMO_VENUE_ID, type Fa
 import { LIVE_NEEDS_AREAS, LIVE_NEEDS_CONFIRM, NBI_OWNER_ONLY, NOT_LIVE } from "./router";
 import { pushBookingToNbi } from "../nowbookit";
 import { handleNbiWebhook } from "../nbiWebhook";
+import { processNbiQueue } from "./jobs";
 
 /**
  * The Now Book It event panel and Settings procedures, and the places the
@@ -72,13 +73,19 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
   const db = async () => (await getDb())!;
   const live = () => fake.reservations().filter(r => r.status !== "X");
 
-  async function connect(mode: "off" | "preview" | "live") {
+  async function connect(mode: "off" | "preview" | "live", over: Partial<typeof nbiConnections.$inferInsert> = {}) {
     await saveConnection(OWNER, {
       mode, env: "uat", venueId: DEMO_VENUE_ID, apiKeyEnc: sealApiKey(OWNER, DEMO_KEY), apiKeyLast4: DEMO_KEY.slice(-4), apiKeySetAt: new Date(),
       status: "ok", statusMessage: "ok", confirmedStatusId: "status_confirmed", functionTagId: null,
       catalog: { sections: [], services: [], statuses: catalogStatuses(demoStatuses()), tags: catalogTags(demoTags()) },
+      ...over,
     });
   }
+  const linksOf = async (bookingId: number) => (await db()).select().from(nbiLinks).where(and(eq(nbiLinks.ownerId, OWNER), eq(nbiLinks.bookingId, bookingId))).orderBy(nbiLinks.id);
+  // The trigger stamps microseconds; a second's grace makes the row due.
+  const drain = () => processNbiQueue({ ownerId: OWNER, now: new Date(Date.now() + 1000) });
+  const queued = async () => (await (await db()).select().from(nbiQueue).where(eq(nbiQueue.ownerId, OWNER))).map(r => r.bookingId);
+  const alertsOf = async (kind?: string) => (await (await db()).select().from(venueNotifications).where(eq(venueNotifications.ownerId, OWNER))).filter(a => !kind || a.kind === kind);
   async function event(over: Partial<typeof bookings.$inferInsert> = {}): Promise<number> {
     const [b] = await (await db()).insert(bookings).values({
       ownerId: OWNER, firstName: "Ana", lastName: "Testwhetu", email: "ana@example.test", eventType: "Birthday dinner",
@@ -163,6 +170,31 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     expect(fake.writes()).toEqual([]);
     await expect(owner.nbi.sendNow({ bookingId: id })).resolves.toMatchObject({ ok: false, message: NOT_LIVE });
     expect(fake.writes()).toEqual([]);
+  });
+
+  it("Check with Now Book It only reads while sending for real, and what it finds raises its alert", async () => {
+    const id = await event();
+    await (await db()).delete(nbiQueue).where(eq(nbiQueue.ownerId, OWNER));
+    const c = await owner.nbi.checkEvent({ bookingId: id });
+    expect(c.outcome).toBe("done");
+    expect(c.lines.map(l => l.summary).join(" ")).toMatch(/would add 10 guests at 6:00 pm/);
+    expect(fake.writes()).toEqual([]);
+    expect(live()).toEqual([]);
+    expect(await linksOf(id)).toEqual([]);
+    // A live check logs what it found, never "would" lines as a Preview.
+    const log = await owner.nbi.syncLog();
+    expect(log.filter(r => r.bookingId === id)).toEqual([]);
+    // Sent, then cancelled in Now Book It's diary: the check finds it and
+    // raises the alert, and still writes nothing.
+    await owner.nbi.sendNow({ bookingId: id });
+    const [link] = await linksOf(id);
+    await fake.fetch(`http://127.0.0.1:5491/api/reservations/venue/1001/reservation/${link.nbiReservationId}/cancel`, { method: "POST", headers: { authorization: `Bearer ${DEMO_KEY}` } });
+    const writes = fake.writes().length;
+    const c2 = await owner.nbi.checkEvent({ bookingId: id });
+    expect(c2.lines.map(l => l.summary).join(" ")).toMatch(/cancelled \(or moved to another day\) in Now Book It/);
+    expect(fake.writes().length).toBe(writes);
+    expect((await linksOf(id))[0].state).toBe("nbi_cancelled");
+    expect(await alertsOf("nbi_changed")).toHaveLength(1);
   });
 
   it("Send now adds the event; the panel then shows it with Now Book It's reference", async () => {

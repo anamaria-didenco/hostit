@@ -209,6 +209,12 @@ export type ReconcileOptions = ContextOptions & {
   checkAreas?: boolean;
   /** "Send now": try again what Now Book It refused before. */
   retryRefused?: boolean;
+  /** "Check with Now Book It" while sending for real: reads only (run with
+   *  forcePreview), but what it finds is acted on as a real run would: a
+   *  booking cancelled or changed in Now Book It, or a keep-clear area that
+   *  can still be booked online, raises its alert. Nothing is ever written to
+   *  Now Book It. */
+  recordChecks?: boolean;
 };
 
 export type ReconcileResult = {
@@ -286,6 +292,10 @@ function refusal(e: NbiError, d: Pick<DesiredReservation, "partySize" | "section
 }
 
 const say = (d: Pick<DesiredReservation, "date" | "sectionName">) => `${dayLabel(d.date)} · ${d.sectionName}`;
+
+/** Alerts come from runs that send for real, and from "Check with Now Book
+ *  It" while sending for real (reads only); never from Preview only. */
+const raisesAlerts = (run: Run) => !run.ctx.preview || !!run.opts.recordChecks;
 
 async function updateLinkRow(run: Run, id: number, patch: Partial<NbiLink>): Promise<NbiLink> {
   const db = (await getDb())!;
@@ -609,7 +619,7 @@ async function refuseCreate(run: Run, d: DesiredReservation, existing: NbiLink |
 async function markCancelledInNbi(run: Run, link: NbiLink, how: string) {
   await updateLinkRow(run, link.id, { state: "nbi_cancelled", driftNote: `It was ${how} in Now Book It.` });
   run.lines.push({ action: "check", outcome: "info", linkId: link.id, summary: `${link.sectionName ?? link.sectionId} · ${how} in Now Book It; VenueFlow won't add it again unless you press "Send again"` });
-  if (run.ctx.preview) return;
+  if (!raisesAlerts(run)) return;
   const b = run.data.booking;
   await raiseNbiAlert(run.ctx.ownerId, {
     kind: NBI_ALERT_KINDS.changed,
@@ -945,7 +955,7 @@ async function checkDrift(run: Run, link: NbiLink): Promise<NbiLink | null> {
   const row = await updateLinkRow(run, link.id, { observed: observedOf(r), driftNote });
   if (driftNote && driftNote !== link.driftNote) {
     run.lines.push({ action: "check", outcome: "info", linkId: link.id, summary: `${link.sectionName ?? link.sectionId} · ${driftNote}` });
-    if (!run.ctx.preview) {
+    if (raisesAlerts(run)) {
       await raiseNbiAlert(run.ctx.ownerId, {
         kind: NBI_ALERT_KINDS.changed,
         title: `${run.who}'s booking was changed in Now Book It (${link.sectionName ?? "its area"})`,
@@ -970,7 +980,7 @@ async function checkArea(run: Run, d: DesiredReservation, link: NbiLink | null) 
   if (link) await updateLinkRow(run, link.id, { areaOpen: result.open, areaCheckedAt: new Date(), areaNote: result.open ? title.slice(0, 300) : null });
   if (result.open) {
     run.lines.push({ action: "check", outcome: "info", linkId: link?.id ?? null, summary: `${say(d)} · can still be booked online ${rangeLabel(d.clearFrom, d.clearTo)}: block it out in Now Book It` });
-    if (!run.ctx.preview && link) {
+    if (raisesAlerts(run) && link) {
       await raiseNbiAlert(run.ctx.ownerId, {
         kind: NBI_ALERT_KINDS.areaOpen,
         title,
@@ -1182,7 +1192,10 @@ export async function reconcileBooking(ownerId: number, bookingId: number, opts:
     }
   } finally {
     try {
-      await writeSyncLines(ownerId, bookingId, run.lines, { preview: ctx.preview });
+      // A check while sending for real logs what it found in Now Book It; what
+      // sending would do is shown to the owner, not logged as a Preview.
+      const logged = opts.recordChecks ? run.lines.filter(l => l.outcome !== "would") : run.lines;
+      await writeSyncLines(ownerId, bookingId, logged, { preview: ctx.preview && !opts.recordChecks });
     } catch (err) {
       console.error(`[nbi] couldn't write the sync log for owner ${ownerId} (non-fatal):`, err);
     }

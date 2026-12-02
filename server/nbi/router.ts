@@ -593,15 +593,19 @@ export const nbiRouter = router({
       };
     }),
 
-  /** What sending this event would do, asked of Now Book It (reads only). */
+  /** How this event stands in Now Book It, and what sending it would do.
+   *  Reads only, in every mode: it never adds, changes or cancels anything in
+   *  Now Book It ("Send now" does that). While sending for real, what it finds
+   *  (a booking changed or cancelled there, a keep-clear area still bookable
+   *  online) is stored on the event and raises its alert. */
   checkEvent: ownerProcedure
     .input(z.object({ bookingId: z.number().int().positive() }))
     .mutation(async ({ ctx, input }) => {
       if (!(await ownsBooking(ctx.user.id, input.bookingId))) throw new TRPCError({ code: "NOT_FOUND", message: "Event not found" });
       const row = await getConnectionRow(ctx.user.id);
-      // Sending for real: a check also runs the keep-clear check and updates
-      // what's stored; in Preview only it changes nothing.
-      const r = await reconcileLocked(ctx.user.id, input.bookingId, row?.mode === "live" ? { checkAreas: true, checkDrift: true, forcePreview: false } : { forcePreview: true });
+      const r = await reconcileLocked(ctx.user.id, input.bookingId, {
+        forcePreview: true, checkAreas: true, checkDrift: true, recordChecks: row?.mode === "live",
+      });
       return { outcome: r.outcome, message: r.message ?? null, lines: r.lines.map(l => ({ outcome: l.outcome, summary: l.summary })) };
     }),
 

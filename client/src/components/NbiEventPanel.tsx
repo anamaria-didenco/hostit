@@ -33,7 +33,7 @@ export default function NbiEventPanel({ bookingId }: { bookingId: number }) {
     onSuccess: (r) => {
       setResult({
         ok: r.outcome === "done",
-        text: r.outcome === "done" ? "Checked with Now Book It." : r.outcome === "retry" ? "Now Book It didn't answer just now. Try again in a minute." : (r.message ?? "Couldn't check just now."),
+        text: r.outcome === "done" ? "Checked with Now Book It. Nothing was changed there." : r.outcome === "retry" ? "Now Book It didn't answer just now. Try again in a minute." : (r.message ?? "Couldn't check just now."),
         lines: r.lines,
       });
       refresh();
@@ -170,7 +170,7 @@ export default function NbiEventPanel({ bookingId }: { bookingId: number }) {
       </div>
       <p id={`${uid}-check-help`} className="font-sans text-[12px] text-muted-foreground mt-1">
         {live
-          ? "Check asks Now Book It how this event stands, including whether its keep-clear areas can still be booked online. Send now sends any change straight away."
+          ? "Check asks Now Book It how this event stands, including whether its keep-clear areas can still be booked online. It never changes anything in Now Book It. Send now sends any change straight away."
           : "Check asks Now Book It whether there's room, without sending anything."}
       </p>
 
