@@ -659,6 +659,14 @@ d("Now Book It: reconcile against the fake (DB)", () => {
       expect(notes.endsWith(staff)).toBe(true);
       expect(notes).toMatch(new RegExp(`… \\[${REF_TOKEN_RE.source}\\]`));
       expect(live()[0].partySize).toBe(14);
+      // The part cut to fit is found again on the next change.
+      await setEvent(id, { guestCount: 15, eventType: "Corporate dinner" });
+      const r = await reconcileBooking(OWNER, id);
+      expect(r.lines.map(l => l.summary).join("\n")).not.toMatch(/notes left as they are/);
+      const after = live()[0].notes!;
+      expect(after).toContain("Corporate dinner · 15 guests");
+      expect(after.endsWith(staff)).toBe(true);
+      expect(after.match(new RegExp(REF_TOKEN_RE.source, "g"))).toHaveLength(1);
     });
 
     it("tags staff added stay when the Function tag changes or is cleared", async () => {

@@ -51,8 +51,10 @@ const ACTIVE = ["pending", "live"];
 // ─── What was sent ───────────────────────────────────────────────────────────
 
 /** `sent` on a link: the fields VenueFlow sent, plus the slot and service
- *  Now Book It actually booked. */
-export type StoredSent = SentFields & { slotTime: string; actualServiceId: string };
+ *  Now Book It actually booked. `notesSent`: VenueFlow's part of the notes as
+ *  it is in Now Book It, when not notesBody with the reference (cut to fit
+ *  beside staff notes, or not changed there). */
+export type StoredSent = SentFields & { slotTime: string; actualServiceId: string; notesSent?: string };
 /** `pendingSent` while a PATCH that moves a booking to another day is out:
  *  Now Book It answers a date change with a new booking (its
  *  movedFromBookingId is `moveFrom`), so a lost answer is found on the new
@@ -88,6 +90,16 @@ function sentOf(link: Pick<NbiLink, "sent">): StoredSent | null {
 
 /** The event's spaces a booking for `d` is sent for (see heldBack). */
 const spacesOf = (d: Pick<DesiredReservation, "spaceIds" | "spaceNames">) => ({ spaceIds: d.spaceIds, spaceNames: d.spaceNames });
+
+/** VenueFlow's part of a booking's notes, as it was last put in Now Book It. */
+const notesPartOf = (s: StoredSent, ref: string) => s.notesSent ?? notesWithRef(s.notesBody ?? "", ref);
+
+/** `s`, with `part` as VenueFlow's part of the notes in Now Book It. */
+function withNotesPart(s: StoredSent, part: string, ref: string): StoredSent {
+  const { notesSent: _n, ...rest } = s;
+  void _n;
+  return part === notesWithRef(rest.notesBody ?? "", ref) ? rest : { ...rest, notesSent: part };
+}
 
 function fieldsOf(s: StoredSent): SentFields {
   return {
@@ -1054,8 +1066,13 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
   if (c.notes) body.notes = notesWithRef(d.fields.notesBody, link.refToken);
   if (c.tags) body.tagIds = d.fields.tagIds;
   if (c.status && d.fields.statusId) body.status = d.fields.statusId;
-  if (body.notes !== undefined || body.tagIds !== undefined) await keepStaffEdits(run, link, sent, d, body);
-  const next: StoredSent = { ...d.fields, statusId: c.status || !d.fields.statusId ? d.fields.statusId : sent.statusId, slotTime: slot?.time ?? sent.slotTime, actualServiceId: slot?.serviceId ?? sent.actualServiceId };
+  const oldPart = notesPartOf(sent, link.refToken);
+  let part: string | undefined = body.notes;
+  if (body.notes !== undefined || body.tagIds !== undefined) part = await keepStaffEdits(run, link, sent, d, body);
+  let next: StoredSent = { ...d.fields, statusId: c.status || !d.fields.statusId ? d.fields.statusId : sent.statusId, slotTime: slot?.time ?? sent.slotTime, actualServiceId: slot?.serviceId ?? sent.actualServiceId };
+  // What VenueFlow's part of the notes will be in Now Book It, so the next
+  // change finds it (it may be cut to fit, or left as it was).
+  next = withNotesPart(next, part ?? oldPart, link.refToken);
   if (Object.keys(body).length === 0) {
     // Only something Now Book It can't change (a cleared phone number).
     await updateLinkRow(run, link.id, { sent: next, sentHash: hashFields(fieldsOf(next)) });
@@ -1132,7 +1149,10 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
       return;
     }
   }
-  if (notesRefused) run.lines.push({ action: "update", outcome: "info", linkId: link.id, summary: `${say(d)} · Now Book It doesn't take changes to notes or tags yet, so those stay as first sent` });
+  if (notesRefused) {
+    next = withNotesPart(next, oldPart, link.refToken);
+    run.lines.push({ action: "update", outcome: "info", linkId: link.id, summary: `${say(d)} · Now Book It doesn't take changes to notes or tags yet, so those stay as first sent` });
+  }
   if (!res) {
     await updateLinkRow(run, link.id, { sent: next, sentHash: hashFields(fieldsOf(next)), pendingRefToken: null, pendingRefDate: null, pendingSent: null });
     return;
@@ -1160,26 +1180,30 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
  * would pass Now Book It's limit; the [VF#…] reference always stays), and
  * if staff changed VenueFlow's part itself, the notes are left alone. Tags
  * are the booking's own, less the one VenueFlow sent before, plus VenueFlow's.
+ * Returns VenueFlow's part of the notes as sent (undefined: not sent).
  */
-async function keepStaffEdits(run: Run, link: NbiLink, sent: StoredSent, d: DesiredReservation, body: UpdateReservationRequest) {
+async function keepStaffEdits(run: Run, link: NbiLink, sent: StoredSent, d: DesiredReservation, body: UpdateReservationRequest): Promise<string | undefined> {
   let current: Reservation;
   try {
     current = await run.ctx.client.getReservation(link.nbiReservationId!);
   } catch (e) {
     if (failureKind(e) !== "refused") rethrow(e, run);
-    return; // the PATCH that follows says what is wrong
+    return body.notes; // the PATCH that follows says what is wrong
   }
+  let part = body.notes;
   if (body.notes !== undefined) {
     const now = current.notes ?? "";
-    const prev = notesWithRef(sent.notesBody ?? "", link.refToken);
+    const prev = notesPartOf(sent, link.refToken);
     if (now !== prev) {
       const room = NOTES_MAX - (now.length - prev.length);
       if (now.includes(prev) && room >= link.refToken.length + 3) {
         // As a function, so a "$" in the event's own words is kept as typed.
-        const part = notesWithRef(d.fields.notesBody, link.refToken, room);
-        body.notes = now.replace(prev, () => part);
+        const cut = notesWithRef(d.fields.notesBody, link.refToken, room);
+        body.notes = now.replace(prev, () => cut);
+        part = cut;
       } else {
         delete body.notes;
+        part = undefined;
         run.lines.push({ action: "update", outcome: "info", linkId: link.id, summary: `${say(d)} · notes left as they are: they were changed in Now Book It` });
       }
     }
@@ -1188,6 +1212,7 @@ async function keepStaffEdits(run: Run, link: NbiLink, sent: StoredSent, d: Desi
     const before = new Set(sent.tagIds ?? []);
     body.tagIds = [...new Set([...current.tagIds.filter(t => !before.has(t)), ...d.fields.tagIds])].slice(0, 20);
   }
+  return part;
 }
 
 async function afterRefusedUpdate(run: Run, link: NbiLink, d: DesiredReservation, e: NbiError, c: ReturnType<typeof changesFor>) {
