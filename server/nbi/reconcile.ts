@@ -1513,6 +1513,10 @@ export async function reconcileBooking(ownerId: number, bookingId: number, opts:
       run.lines.push({ action: "error", outcome: "failed", summary: "Now Book It refused the key, so sending is paused until a new key is tested", httpStatus: e.err.status, requestId: e.err.requestId });
       result = { outcome: "paused", message: describeFailure(e.err, ctx.row.venueId).message, lines: run.lines, plan, preview: ctx.preview, who: run.who, where };
     } else if (e instanceof RetryLater) {
+      // The owner chose this event and Now Book It failed before anything of
+      // it was recorded: waiting links keep that choice, so the queue sends
+      // it although it was confirmed before "Send for real".
+      if (opts.explicitSend && !ctx.preview && ![...run.links.values()].some(l => l.connectionKey === ctx.connectionKey)) await keepForLater(run);
       result = { outcome: "retry", retryAt: e.at, message: e.why, lines: run.lines, plan, preview: ctx.preview, who: run.who, where };
     } else {
       throw e;

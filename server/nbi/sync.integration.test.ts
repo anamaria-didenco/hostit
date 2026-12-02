@@ -243,6 +243,21 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     expect(live()).toHaveLength(1);
   });
 
+  it("Send now or Send existing events on an event confirmed before Send for real: a Now Book It hiccup is tried again, as promised", async () => {
+    await connect("live", { liveSince: new Date(Date.now() - 60_000) });
+    const a = await event({ confirmedAt: new Date(Date.now() - 3600_000) });
+    const b = await event({ firstName: "Wiremu", eventDate: at(nzDay(17), "18:00"), eventEndDate: at(nzDay(17), "21:00"), confirmedAt: new Date(Date.now() - 3600_000) });
+    fake.failNext({ status: 503, pathIncludes: "/availability", times: 2, body: { detail: "down" } });
+    const r = await owner.nbi.sendNow({ bookingId: a });
+    expect(r).toMatchObject({ ok: false, message: expect.stringMatching(/will try again in a few minutes/) });
+    const s = await owner.nbi.sendExisting({ bookingIds: [b] });
+    expect(s.results.map(x => x.outcome)).toEqual(["retry"]);
+    expect((await queued()).sort()).toEqual([a, b].sort());
+    await processNbiQueue({ ownerId: OWNER, now: new Date(Date.now() + 2 * 60_000) });
+    expect(live()).toHaveLength(2);
+    expect(await queued()).toEqual([]);
+  });
+
   it("while sending is stopped on the server, Send now and Send existing events say so, and the events go out once it's allowed", async () => {
     await connect("live", { liveSince: new Date(Date.now() - 60_000) });
     const a = await event({ confirmedAt: new Date(Date.now() - 3600_000) });
