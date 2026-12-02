@@ -143,7 +143,7 @@ export type ContextOptions = { forcePreview?: boolean; now?: Date };
 /** The owner's connection, ready to use, or why it isn't. */
 export async function loadContext(ownerId: number, opts: ContextOptions = {}): Promise<NbiContext | NotReady> {
   const row = await getConnectionRow(ownerId);
-  if (!row || row.mode === "off") return { outcome: "off", message: "The new Now Book It connection is off." };
+  if (!row || row.mode === "off") return { outcome: "off", message: "The Now Book It connection is off." };
   const connectionKey = nbiConnectionKey(row);
   if (!connectionKey || !row.apiKeyEnc) return { outcome: "paused", message: "Save your Now Book It venue ID and key first." };
   if (row.status !== "ok") {

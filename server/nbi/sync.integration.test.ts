@@ -166,6 +166,8 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     expect((await (await db()).select().from(nbiQueue).where(eq(nbiQueue.ownerId, OWNER))).length).toBe(1);
     await owner.nbi.setMode({ mode: "off" });
     expect(await (await db()).select().from(nbiQueue).where(eq(nbiQueue.ownerId, OWNER))).toEqual([]);
+    // "Send existing events" says so in the card's own words.
+    expect(await owner.nbi.existingEvents()).toMatchObject({ ready: false, mode: "off", message: "The Now Book It connection is off.", events: [] });
     expect(fake.requests).toEqual([]);
   });
 
