@@ -207,8 +207,8 @@ export async function requeueAfterSpaceChange(ownerId: number, names: (string | 
   }
 }
 
-/** Send one event now (the event panel's "Send now", and the older "Push to
- *  NowBookIt" button once the new connection sends for real). */
+/** Send one event now (the event panel's "Send now", and the event
+ *  drawer's "Push to Now Book It" button, bookings.pushToNbi). */
 export async function sendEventNow(ownerId: number, bookingId: number, opts: { sendAgain?: number } = {}): Promise<{ ok: boolean; message: string; lines: { outcome: string; summary: string }[] }> {
   const row = await getConnectionRow(ownerId);
   if (row?.mode !== "live") return { ok: false, message: NOT_LIVE, lines: [] };

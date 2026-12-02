@@ -491,7 +491,7 @@ export default function RunsheetBuilder() {
   const [location, navigate] = useLocation();
   // A staff login is read-only server-side — every autosave would be refused,
   // so the builder opens in view-only mode (banner below, writes short-circuited).
-  const { user, loading: authLoading, isStaff } = useAuth();
+  const { user, loading: authLoading, isStaff, isTeamMember } = useAuth();
 
   const params = new URLSearchParams(window.location.search);
   const runsheetId = params.get("id") ? Number(params.get("id")) : null;
@@ -2108,18 +2108,16 @@ export default function RunsheetBuilder() {
     { runsheetId: sheetId! },
     { enabled: !!sheetId }
   );
+  // "Push to NowBookIt" sends through the new Now Book It connection, so it
+  // shows only while that sends for real (owner only).
+  const canManageNbi = !authLoading && !!user && !isStaff && !isTeamMember;
+  const { data: nbiConnection } = trpc.nbi.getConnection.useQuery(undefined, {
+    enabled: canManageNbi, retry: false, staleTime: 60_000,
+  });
+  const nbiSendsForReal = canManageNbi && nbiConnection?.mode === "live";
   const pushRunsheetToNbi = trpc.bookings.pushToNbi.useMutation({
-    onSuccess: (data) => {
-      if ("platform" in data && data.platform) {
-        // The new connection sends for real: it sent (or checked) this event.
-        toast.success(data.message || "Sent to Now Book It.");
-      } else if (data.alreadyPushed) {
-        toast.success(data.nbiBookingId ? `Already in NowBookIt (#${data.nbiBookingId})` : "Already in Now Book It (sent by the new connection)");
-      } else {
-        toast.success(`Pushed to NowBookIt${data.nbiBookingId ? ` (#${data.nbiBookingId})` : ''}!`);
-      }
-    },
-    onError: (err) => toast.error(err.message || 'Failed to push to NowBookIt'),
+    onSuccess: (data) => toast.success(data.message || "Sent to Now Book It."),
+    onError: (err) => toast.error(err.message || "Couldn't send to Now Book It. Try again."),
   });
   const createStaffLinkMutation = trpc.staffPortal.createLink.useMutation({
     onSuccess: () => { toast.success('Staff link created'); refetchStaffLinks(); setCreatingStaffLink(false); setNewStaffLinkLabel('Staff Link'); },
@@ -3413,13 +3411,15 @@ export default function RunsheetBuilder() {
                       >
                         <Eye className="w-4 h-4 text-forest" /> Preview, print &amp; download BEO
                       </button>
+                      {nbiSendsForReal && (
                       <button
                         onClick={() => { setExportMenuOpen(false); pushRunsheetToNbi.mutate({ id: effectiveBookingId }); }}
                         disabled={pushRunsheetToNbi.isPending}
                         className="w-full flex items-center gap-2.5 px-4 py-2 font-dm text-sm text-ink hover:bg-linen/60 transition-colors disabled:opacity-50"
                       >
-                        <ExternalLink className="w-4 h-4 text-forest" /> {pushRunsheetToNbi.isPending ? 'Pushing to NowBookIt…' : 'Push to NowBookIt'}
+                        <ExternalLink className="w-4 h-4 text-forest" /> {pushRunsheetToNbi.isPending ? 'Sending to NowBookIt…' : 'Push to NowBookIt'}
                       </button>
+                      )}
                     </>
                   )}
                 </div>

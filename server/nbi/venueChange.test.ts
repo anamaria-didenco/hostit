@@ -8,7 +8,7 @@ describe("Now Book It card: the question before a change of venue or system", ()
     const q = venueChangeQuestion({ from, to: { venueId: "2002", env: "uat" }, unsavedAreaChanges: false });
     expect(q).toBe(
       "Change from venue 1001 to venue 2002?\n\n"
-      + "VenueFlow will forget the booking statuses, tag and areas it found for venue 1001 on Now Book It's test system, and turn the new connection off. "
+      + "VenueFlow will forget the booking statuses, tag and areas it found for venue 1001 on Now Book It's test system, and turn the Now Book It connection off. "
       + "Your saved area choices are kept, but each one is marked for you to check before anything is sent.",
     );
     expect(venueChangeQuestion({ from, to: { venueId: "1001", env: "production" }, unsavedAreaChanges: false }))

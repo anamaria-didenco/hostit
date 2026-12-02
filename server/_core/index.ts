@@ -22,7 +22,7 @@ import { upsertUser, pingDb } from "../db";
 import { ENV } from "./env";
 import { getSessionCookieOptions } from "./cookies";
 import { COOKIE_NAME, ONE_YEAR_MS } from "@shared/const";
-import { handleNbiWebhook } from "../nbiWebhook";
+import { registerOldNbiWebhookGone } from "./oldNbiWebhook";
 import { startEnquiryReportScheduler } from "../enquiryReport";
 import { startXeroSyncScheduler } from "../xeroSync";
 // Custom migration runner. The stock drizzle migrator runs all journal
@@ -201,17 +201,13 @@ async function startServer() {
   // it mounts ahead of the JSON parser like the GitHub webhook above.
   app.post("/api/xero/webhook", express.raw({ type: "*/*", limit: "5mb" }), handleXeroWebhook);
 
+  // The older Now Book It connection's inbound webhook is switched off:
+  // 410 Gone, nothing imported, nothing read (server/_core/oldNbiWebhook.ts).
+  registerOldNbiWebhookGone(app);
+
   app.use(express.json({ limit: "10mb" }));
   app.use(express.urlencoded({ limit: "10mb", extended: true }));
 
-  // NowBookIt inbound webhook — auth via per-venue secret in the URL path.
-  // Mounted after json middleware so req.body is parsed.
-  app.post("/api/webhook/nowbookit/:secret", (req, res) => {
-    handleNbiWebhook(req, res).catch(err => {
-      console.error("[NBI Webhook] Unhandled error:", err);
-      res.status(500).json({ ok: false, error: "internal_error" });
-    });
-  });
   // OAuth callback under /api/oauth/callback
   registerOAuthRoutes(app);
 

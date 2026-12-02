@@ -16,7 +16,7 @@ export function venueChangeQuestion(o: {
     ? `Change from venue ${o.from.venueId} to venue ${o.to.venueId}${o.to.env !== o.from.env ? ` on ${system(o.to.env)}` : ""}?`
     : `Switch venue ${o.to.venueId} from ${system(o.from.env)} to ${system(o.to.env)}?`;
   return `${question}\n\n`
-    + `VenueFlow will forget the booking statuses, tag and areas it found for ${from}, and turn the new connection off. `
+    + `VenueFlow will forget the booking statuses, tag and areas it found for ${from}, and turn the Now Book It connection off. `
     + "Your saved area choices are kept, but each one is marked for you to check before anything is sent."
     + (o.unsavedAreaChanges ? " Your unsaved area changes will be cleared." : "");
 }

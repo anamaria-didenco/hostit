@@ -4,7 +4,7 @@ import { appRouter } from "../routers";
 import type { TrpcContext } from "../_core/context";
 import { getDb } from "../db";
 import {
-  bookings, eventSpaces, leads, nbiAreaMappings, nbiConnections, nbiLinks, nbiQueue, nbiSyncLog, venueNotifications, venueSettings,
+  bookings, eventSpaces, leadActivity, leads, nbiAreaMappings, nbiConnections, nbiLinks, nbiQueue, nbiSyncLog, proposals, venueNotifications, venueSettings,
 } from "../../drizzle/schema";
 import { zonedWallTimeToDate } from "@shared/eventDate";
 import { NBI_IMPORT_EVENT_TYPE } from "@shared/conversion";
@@ -12,22 +12,22 @@ import { __setNbiLimiterForTests, __setNbiTransportForTests, saveConnection, sea
 import { catalogStatuses, catalogTags } from "./catalog";
 import { createFakeNbi, demoStatuses, demoTags, DEMO_KEY, DEMO_VENUE_ID, type FakeNbi } from "./testing/fakeNbi";
 import { LIVE_NEEDS_AREAS, LIVE_NEEDS_CONFIRM, NBI_OWNER_ONLY, NOT_LIVE, WRITES_PAUSED_LATER } from "./router";
-import { pushBookingToNbi } from "../nowbookit";
-import { handleNbiWebhook } from "../nbiWebhook";
 import { processNbiQueue } from "./jobs";
 import { dayLabel } from "./plan";
 
 /**
  * The Now Book It event panel and Settings procedures, and the places the
- * rest of VenueFlow meets the new connection: the older widget push, the
- * older inbound webhook, and bulk status changes. Real database, in-process
- * fake Now Book It, invented data; skipped without DATABASE_URL.
+ * rest of VenueFlow meets the connection: confirming events, the event
+ * drawer's "Push to NowBookIt" button, and bulk status changes. The older
+ * booking-widget connection is gone: nothing goes to its host
+ * (api.nowbookit.com), even with its old settings still stored. Real
+ * database, in-process fake Now Book It, invented data; skipped without
+ * DATABASE_URL.
  */
 const HAS_DB = !!process.env.DATABASE_URL;
 const d = HAS_DB ? describe : describe.skip;
 const OWNER = 991000 + Math.floor(Math.random() * 8999);
 const TZ = "Pacific/Auckland";
-const WEBHOOK_SECRET = `whtest${OWNER}abcdefabcdefabcdefabcdef`.slice(0, 48);
 
 const user = (id: number) => ({
   id, openId: `nbi-sync-${id}`, email: "owner@example.test", name: "Owner", loginMethod: "local", role: "admin",
@@ -55,14 +55,20 @@ const at = (day: string, hhmm: string) => {
   return zonedWallTimeToDate(y, m, dd, h, mi, TZ);
 };
 
-/** Call the older webhook handler as Express would. */
-async function oldWebhook(body: unknown): Promise<{ status: number; json: any }> {
-  let status = 200;
-  let json: any = null;
-  const res = { status(s: number) { status = s; return this; }, json(j: unknown) { json = j; return this; } } as any;
-  await handleNbiWebhook({ params: { secret: WEBHOOK_SECRET }, body } as any, res);
-  return { status, json };
+/** Every global fetch while `run` runs, answered with a 503 so nothing
+ *  leaves the machine. The new connection uses its own transport (the
+ *  fake), so anything here came from somewhere else. */
+async function fetchesDuring(run: () => Promise<void>): Promise<string[]> {
+  const seen: string[] = [];
+  vi.stubGlobal("fetch", async (u: unknown) => { seen.push(String(u instanceof Request ? u.url : u)); return new Response("{}", { status: 503 }); });
+  try {
+    await run();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  return seen;
 }
+const OLD_WIDGET_SETTINGS = { nbiSyncEnabled: 1, nbiAccountId: "acct_test_1", nbiVenueId: "9999", nbiServiceId: "Dinner" };
 
 d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", () => {
   const owner = appRouter.createCaller(ctx());
@@ -100,7 +106,7 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     __setNbiLimiterForTests(null);
     const x = await db();
     await x.insert(venueSettings).values({
-      ownerId: OWNER, name: "NBI Panel Test Venue", slug: `nbi-panel-${OWNER}`, timezone: TZ, nbiWebhookSecret: WEBHOOK_SECRET,
+      ownerId: OWNER, name: "NBI Panel Test Venue", slug: `nbi-panel-${OWNER}`, timezone: TZ,
     });
     for (const [name, cap] of [["Courtyard", 16], ["Restaurant", 26]] as const) {
       const [row] = await x.insert(eventSpaces).values({ ownerId: OWNER, name, maxCapacity: cap }).returning();
@@ -112,7 +118,9 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     fake = createFakeNbi();
     __setNbiTransportForTests(fake.fetch);
     const x = await db();
-    for (const t of [nbiLinks, nbiQueue, nbiSyncLog, venueNotifications, nbiAreaMappings, nbiConnections, bookings, leads] as const) {
+    const leadIds = (await x.select({ id: leads.id }).from(leads).where(eq(leads.ownerId, OWNER))).map(r => r.id);
+    for (const id of leadIds) await x.delete(leadActivity).where(eq(leadActivity.leadId, id));
+    for (const t of [nbiLinks, nbiQueue, nbiSyncLog, venueNotifications, nbiAreaMappings, nbiConnections, proposals, bookings, leads] as const) {
       await x.delete(t).where(eq((t as any).ownerId, OWNER));
     }
     await connect("live");
@@ -124,7 +132,9 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     __setNbiLimiterForTests(undefined);
     vi.unstubAllEnvs();
     const x = await db();
-    for (const t of [nbiLinks, nbiQueue, nbiSyncLog, venueNotifications, nbiAreaMappings, nbiConnections, bookings, leads, eventSpaces, venueSettings] as const) {
+    const leadIds = (await x.select({ id: leads.id }).from(leads).where(eq(leads.ownerId, OWNER))).map(r => r.id);
+    for (const id of leadIds) await x.delete(leadActivity).where(eq(leadActivity.leadId, id));
+    for (const t of [nbiLinks, nbiQueue, nbiSyncLog, venueNotifications, nbiAreaMappings, nbiConnections, proposals, bookings, leads, eventSpaces, venueSettings] as const) {
       await x.delete(t).where(eq((t as any).ownerId, OWNER));
     }
   });
@@ -483,163 +493,120 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     expect(JSON.stringify(log)).not.toMatch(/Testwhetu|example\.test/);
   });
 
-  it("the older widget push keeps working when the new connection is Off or Preview only, and stops when it sends for real", async () => {
-    const id = await event();
-    await connect("off");
-    expect((await pushBookingToNbi(id, OWNER, { source: "test" })).reason).toMatch(/^not_configured/);
-    await connect("preview");
-    expect((await pushBookingToNbi(id, OWNER, { source: "test" })).reason).toMatch(/^not_configured/);
-    await connect("live");
-    expect(await pushBookingToNbi(id, OWNER, { source: "test" })).toMatchObject({ pushed: false, reason: "platform_live" });
-    // The older "Push to NowBookIt" button now sends through the new connection.
-    const r = await owner.bookings.pushToNbi({ id });
-    expect(r).toMatchObject({ success: true, platform: true });
-    expect(live()).toHaveLength(1);
-  });
-
-  it("after sending for real, going back to Preview only or Off never pushes the same event through the widget", async () => {
-    const id = await event();
-    await owner.nbi.sendNow({ bookingId: id });
-    expect(live()).toHaveLength(1);
+  /** A tentative event, an enquiry ready to book and a sent proposal, on
+   *  three different days, each for the Courtyard. */
+  async function threeWaysToConfirm() {
     const x = await db();
-    await x.update(venueSettings).set({ nbiSyncEnabled: 1, nbiAccountId: "acct_test_1", nbiVenueId: "9999" }).where(eq(venueSettings.ownerId, OWNER));
-    const seen: string[] = [];
-    vi.stubGlobal("fetch", async (u: unknown) => { seen.push(String(u)); return new Response("{}", { status: 500 }); });
+    const day2 = nzDay(17), day3 = nzDay(24);
+    const tentative = await event({ status: "tentative" });
+    const [lead] = await x.insert(leads).values({
+      ownerId: OWNER, firstName: "Hine", lastName: "Testrangi", email: "hine@example.test", status: "contacted",
+      eventDate: at(day2, "18:00"), guestCount: 8, spaceName: "Courtyard", source: "manual",
+    }).returning();
+    const [proposed] = await x.insert(leads).values({
+      ownerId: OWNER, firstName: "Wiremu", lastName: "Testawa", email: "wiremu@example.test", status: "proposal_sent",
+      eventDate: at(day3, "18:00"), guestCount: 6, spaceName: "Courtyard", source: "manual",
+    }).returning();
+    const token = `nbi-sync-${OWNER}-${Date.now()}`;
+    await x.insert(proposals).values({
+      ownerId: OWNER, leadId: proposed.id, publicToken: token, title: "Birthday dinner", status: "sent",
+      eventDate: at(day3, "18:00"), spaceName: "Courtyard",
+    });
+    return {
+      tentative, lead: lead.id, proposedLead: proposed.id,
+      async confirmAll() {
+        await owner.bookings.update({ id: tentative, status: "confirmed" });
+        await owner.leads.updateStatus({ id: lead.id, status: "booked" });
+        await appRouter.createCaller(ctx({ user: null })).proposals.respond({ token, action: "accepted" });
+      },
+    };
+  }
+  const nowbookitHost = (u: string) => /nowbookit\.com/i.test(u);
+
+  it("confirming an event, booking an enquiry and accepting a proposal send nothing through the old booking widget, even with its settings still stored", async () => {
+    await connect("off");
+    const x = await db();
+    await x.update(venueSettings).set(OLD_WIDGET_SETTINGS).where(eq(venueSettings.ownerId, OWNER));
     try {
-      for (const mode of ["preview", "off"] as const) {
-        await connect(mode);
-        const r = await pushBookingToNbi(id, OWNER, { source: "test" });
-        expect(r).toMatchObject({ pushed: false, reason: "already_pushed", nbiBookingId: live()[0].id });
-      }
-      // The older "Push to NowBookIt" button says it's there already.
-      await expect(owner.bookings.pushToNbi({ id })).resolves.toMatchObject({ success: true, alreadyPushed: true });
-      // An event the new connection never sent still goes through the
-      // widget's own checks (here it stops at the missing start time, before
-      // any request).
-      const other = await event({ firstName: "Rawiri", eventDate: new Date(`${DAY}T00:00:00Z`), eventEndDate: null });
-      expect((await pushBookingToNbi(other, OWNER, { source: "test" })).reason).toBe("missing_event_time");
-      expect(seen).toEqual([]);
+      const ways = await threeWaysToConfirm();
+      const seen = await fetchesDuring(ways.confirmAll);
+      // All three are confirmed events now…
+      const rows = await x.select().from(bookings).where(eq(bookings.ownerId, OWNER));
+      expect(rows.filter(r => r.status === "confirmed")).toHaveLength(3);
+      // …and nothing went to Now Book It's booking widget (api.nowbookit.com),
+      // or to Now Book It at all while the connection is off.
+      expect(seen.filter(nowbookitHost)).toEqual([]);
+      expect(fake.requests).toEqual([]);
+      expect(rows.every(r => r.nbiBookingId == null)).toBe(true);
+      expect(await queued()).toEqual([]);
     } finally {
-      vi.unstubAllGlobals();
-      await x.update(venueSettings).set({ nbiSyncEnabled: 0, nbiAccountId: null, nbiVenueId: null }).where(eq(venueSettings.ownerId, OWNER));
+      await x.update(venueSettings).set({ nbiSyncEnabled: 0, nbiAccountId: null, nbiVenueId: null, nbiServiceId: null }).where(eq(venueSettings.ownerId, OWNER));
     }
   });
 
-  for (const mode of ["off", "preview"] as const) {
-    it(`an event only waiting to be sent goes through the widget after going back to ${mode === "off" ? "Off" : "Preview only"}, and isn't sent twice when back to Send for real`, async () => {
-      const x = await db();
-      // Waiting for its day after a move Now Book It couldn't take yet: an
-      // old cancelled row and a waiting one, nothing in Now Book It.
-      const id = await event();
-      await x.insert(nbiLinks).values([
-        { ownerId: OWNER, bookingId: id, linkKey: "section:section_courtyard", connectionKey: "uat:1001", sectionId: "section_courtyard", sectionName: "Courtyard", refToken: "VF#1-aaaa", state: "cancelled", previousReservationIds: ["booking_old_9"] },
-        { ownerId: OWNER, bookingId: id, linkKey: "section:section_courtyard", connectionKey: "uat:1001", sectionId: "section_courtyard", sectionName: "Courtyard", refToken: "VF#1-bbbb", state: "pending", sendFrom: nzDay(30) },
-      ]);
-      await connect(mode);
-      await x.update(venueSettings).set({ nbiSyncEnabled: 1, nbiAccountId: "acct_test_1", nbiVenueId: "9999" }).where(eq(venueSettings.ownerId, OWNER));
-      const seen: string[] = [];
-      vi.stubGlobal("fetch", async (u: unknown, init?: RequestInit) => {
-        seen.push(`${init?.method ?? "GET"} ${String(u).replace(/\?.*$/, "")}`);
-        if (String(u).includes("/get-schedule/")) {
-          return new Response(JSON.stringify({ isVenueOpen: true, services: [{ id: "svc_1", name: "Dinner", times: [{ time: `${DAY}T18:00:00`, sections: [] }] }] }), { status: 200 });
-        }
-        return new Response(JSON.stringify({ bookingId: "W-5001" }), { status: 200 });
+  it("while sending for real, the same three go to Now Book It through the connection only", async () => {
+    const x = await db();
+    await x.update(venueSettings).set(OLD_WIDGET_SETTINGS).where(eq(venueSettings.ownerId, OWNER));
+    try {
+      const ways = await threeWaysToConfirm();
+      const seen = await fetchesDuring(async () => {
+        await ways.confirmAll();
+        await drain();
       });
-      try {
-        const r = await pushBookingToNbi(id, OWNER, { source: "test" });
-        expect(r).toMatchObject({ pushed: true, nbiBookingId: "W-5001" });
-        expect(seen.filter(s => s.startsWith("POST"))).toHaveLength(1);
-      } finally {
-        vi.unstubAllGlobals();
-        await x.update(venueSettings).set({ nbiSyncEnabled: 0, nbiAccountId: null, nbiVenueId: null }).where(eq(venueSettings.ownerId, OWNER));
-      }
-      expect((await linksOf(id)).map(l => l.state)).toEqual(["cancelled"]);
-      // Back to Send for real: the widget's booking is left alone.
-      await connect("live");
-      await (await db()).update(bookings).set({ guestCount: 11 }).where(eq(bookings.id, id));
-      await drain();
-      const s = await owner.nbi.sendNow({ bookingId: id });
-      expect(s.message).toMatch(/older booking-widget connection already sent this event/);
-      expect(fake.writes()).toEqual([]);
-    });
-  }
-
-  it("the older inbound webhook, while the new connection is on, never changes VenueFlow's own events or re-imports its bookings", async () => {
-    await connect("preview");
-    // A VenueFlow event that the older widget once pushed.
-    const ours = await event({ nbiBookingId: "77001", leadId: 5 });
-    const upd = await oldWebhook({ event: "booking.updated", booking: { id: "77001", firstName: "Changed", email: "x@example.test", date: DAY, time: "12:00", covers: 2, sectionName: "Bar" } });
-    expect(upd.json).toMatchObject({ ok: true, action: "ignored", reason: "not_an_import" });
-    const cxl = await oldWebhook({ event: "booking.cancelled", booking: { id: "77001" } });
-    expect(cxl.json).toMatchObject({ action: "ignored" });
-    const [row] = await (await db()).select().from(bookings).where(eq(bookings.id, ours));
-    expect(row).toMatchObject({ status: "confirmed", guestCount: 10, spaceName: "Courtyard", firstName: "Ana" });
-    // A booking the new connection made comes back: not imported.
-    const echo = await oldWebhook({ event: "booking.created", booking: { id: "booking_x", firstName: "Ana", email: "ana@example.test", date: DAY, time: "18:00", notes: "VenueFlow function · 10 guests [VF#123-abcd]" } });
-    expect(echo.json).toMatchObject({ action: "ignored", reason: "platform_reservation" });
-    await (await db()).insert(nbiLinks).values({ ownerId: OWNER, bookingId: ours, linkKey: "section:s", connectionKey: "uat:1001", sectionId: "s", refToken: "VF#1-abcd", state: "cancelled", previousReservationIds: ["booking_old_1"] });
-    const moved = await oldWebhook({ event: "booking.created", booking: { id: "booking_old_1", firstName: "Ana", email: "ana@example.test", date: DAY, time: "18:00" } });
-    expect(moved.json).toMatchObject({ action: "ignored", reason: "platform_reservation" });
-    // An ordinary restaurant booking is still imported, as before.
-    const fresh = await oldWebhook({ event: "booking.created", booking: { id: "88002", firstName: "Guest", email: "guest@example.test", date: DAY, time: "12:30", covers: 2 } });
-    expect(fresh.json).toMatchObject({ action: "created" });
-    // ...and an import can still be updated.
-    const imp = await oldWebhook({ event: "booking.updated", booking: { id: "88002", firstName: "Guest", email: "guest@example.test", date: DAY, time: "13:00", covers: 3 } });
-    expect(imp.json).toMatchObject({ action: "updated" });
+      expect(seen.filter(nowbookitHost)).toEqual([]);
+      expect(live()).toHaveLength(3);
+      expect(live().map(r => r.partySize).sort((a, b) => a - b)).toEqual([6, 8, 10]);
+      const rows = await x.select().from(bookings).where(eq(bookings.ownerId, OWNER));
+      for (const r of rows) expect((await linksOf(r.id)).map(l => l.state)).toEqual(["live"]);
+    } finally {
+      await x.update(venueSettings).set({ nbiSyncEnabled: 0, nbiAccountId: null, nbiVenueId: null, nbiServiceId: null }).where(eq(venueSettings.ownerId, OWNER));
+    }
   });
 
-  it("the older inbound webhook never imports a booking the new connection is still sending, or has sent", async () => {
-    const ours = await event();
+  it("Push to NowBookIt sends only through the connection: refused while Off or Preview only, sent while sending for real", async () => {
+    const id = await event();
     const x = await db();
-    // A create is out and its answer isn't back yet: only the pending marks exist.
-    await x.insert(nbiLinks).values({
-      ownerId: OWNER, bookingId: ours, linkKey: "section:section_courtyard", connectionKey: "uat:1001", sectionId: "section_courtyard",
-      refToken: "VF#1-abcd", pendingRefToken: "VF#1-abcd", pendingRefDate: DAY, pendingSent: { date: DAY, slotTime: "18:00:00", partySize: 10 }, state: "pending",
-    });
-    const early = await oldWebhook({ event: "booking.created", booking: { id: "60001", firstName: "Ana", email: "ana@example.test", date: DAY, time: "18:00", covers: 10 } });
-    expect(early.json).toMatchObject({ action: "ignored", reason: "platform_reservation" });
-    // Sent: matched by day, time and guests, or by Now Book It's reference.
-    await x.update(nbiLinks).set({ state: "live", nbiReservationId: "booking_y", bookingRef: "90000077", pendingRefToken: null, pendingRefDate: null, pendingSent: null, sent: { date: DAY, slotTime: "18:00:00", partySize: 10 } }).where(eq(nbiLinks.bookingId, ours));
-    const late = await oldWebhook({ event: "booking.created", booking: { id: "60002", firstName: "Ana", email: "ana@example.test", date: DAY, time: "18:00", covers: 10 } });
-    expect(late.json).toMatchObject({ action: "ignored", reason: "platform_reservation" });
-    const byRef = await oldWebhook({ event: "booking.created", booking: { id: "60003", reference: "90000077", firstName: "Ana", email: "ana@example.test", date: DAY, time: "19:30", covers: 10 } });
-    expect(byRef.json).toMatchObject({ action: "ignored", reason: "platform_reservation" });
-    // A restaurant booking that day for other numbers is still imported.
-    const other = await oldWebhook({ event: "booking.created", booking: { id: "60004", firstName: "Guest", email: "guest@example.test", date: DAY, time: "18:00", covers: 2 } });
-    expect(other.json).toMatchObject({ action: "created" });
-    expect((await x.select().from(bookings).where(eq(bookings.ownerId, OWNER))).filter(r => r.eventType === NBI_IMPORT_EVENT_TYPE)).toHaveLength(1);
+    await x.update(venueSettings).set(OLD_WIDGET_SETTINGS).where(eq(venueSettings.ownerId, OWNER));
+    try {
+      const seen = await fetchesDuring(async () => {
+        for (const mode of ["off", "preview"] as const) {
+          await connect(mode);
+          await expect(owner.bookings.pushToNbi({ id })).rejects.toMatchObject({ code: "PRECONDITION_FAILED", message: NOT_LIVE });
+        }
+        expect(fake.writes()).toEqual([]);
+        await connect("live");
+        const r = await owner.bookings.pushToNbi({ id });
+        expect(r).toMatchObject({ success: true, platform: true, message: expect.stringMatching(/added 10 guests/) });
+      });
+      expect(seen.filter(nowbookitHost)).toEqual([]);
+      expect(live()).toHaveLength(1);
+      expect((await x.select().from(bookings).where(eq(bookings.id, id)))[0].nbiBookingId).toBeNull();
+      // Pressed again: nothing more to send, nothing added twice.
+      await expect(owner.bookings.pushToNbi({ id })).resolves.toMatchObject({ success: true });
+      expect(live()).toHaveLength(1);
+      // Not an event of this venue.
+      await expect(owner.bookings.pushToNbi({ id: 999999999 })).rejects.toMatchObject({ code: "PRECONDITION_FAILED", message: "Event not found" });
+    } finally {
+      await x.update(venueSettings).set({ nbiSyncEnabled: 0, nbiAccountId: null, nbiVenueId: null, nbiServiceId: null }).where(eq(venueSettings.ownerId, OWNER));
+    }
   });
 
-  it("the older inbound webhook still imports a different guest's booking with the same day, time and guests as one VenueFlow sent", async () => {
-    const ours = await event();
-    const x = await db();
-    const guest = { firstName: "Ana", lastName: "Testwhetu", email: "ana@example.test" };
-    // A create is out and its answer isn't back yet.
-    await x.insert(nbiLinks).values({
-      ownerId: OWNER, bookingId: ours, linkKey: "section:section_courtyard", connectionKey: "uat:1001", sectionId: "section_courtyard",
-      refToken: "VF#1-abcd", pendingRefToken: "VF#1-abcd", pendingRefDate: DAY, pendingSent: { date: DAY, slotTime: "18:00:00", partySize: 10, ...guest }, state: "pending",
-    });
-    const lunch = await oldWebhook({ event: "booking.created", booking: { id: "61001", firstName: "Rawiri", email: "rawiri@example.test", date: DAY, time: "12:30", covers: 10 } });
-    expect(lunch.json).toMatchObject({ action: "created" });
-    const echoEarly = await oldWebhook({ event: "booking.created", booking: { id: "61002", firstName: "ana", email: " ANA@example.test", date: DAY, time: "18:00", covers: 10 } });
-    expect(echoEarly.json).toMatchObject({ action: "ignored", reason: "platform_reservation" });
-    // Sent.
-    await x.update(nbiLinks).set({ state: "live", nbiReservationId: "booking_z", pendingRefToken: null, pendingRefDate: null, pendingSent: null, sent: { date: DAY, slotTime: "18:00:00", partySize: 10, ...guest } }).where(eq(nbiLinks.bookingId, ours));
-    const other = await oldWebhook({ event: "booking.created", booking: { id: "61003", firstName: "Aroha", lastName: "Testmaunga", email: "aroha@example.test", date: DAY, time: "18:00", covers: 10 } });
-    expect(other.json).toMatchObject({ action: "created" });
-    // Ours, with only a name in the payload: still ignored.
-    const echo = await oldWebhook({ event: "booking.created", booking: { id: "61004", firstName: "Ana", lastName: "Testwhetu", date: DAY, time: "18:00", covers: 10 } });
-    expect(echo.json).toMatchObject({ action: "ignored", reason: "platform_reservation" });
-    expect((await x.select().from(bookings).where(eq(bookings.ownerId, OWNER))).filter(r => r.eventType === NBI_IMPORT_EVENT_TYPE)).toHaveLength(2);
-  });
-
-  it("the older inbound webhook is unchanged when the new connection is Off", async () => {
-    await connect("off");
-    const ours = await event({ nbiBookingId: "77003", leadId: 6 });
-    const upd = await oldWebhook({ event: "booking.updated", booking: { id: "77003", firstName: "Ana", email: "ana@example.test", date: DAY, time: "19:00", covers: 12 } });
-    expect(upd.json).toMatchObject({ action: "updated" });
-    const [row] = await (await db()).select().from(bookings).where(eq(bookings.id, ours));
-    expect(row.guestCount).toBe(12);
+  it("an event the old booking widget sent before, or a booking it imported, is still left alone", async () => {
+    const sent = await event({ nbiBookingId: "77001", leadId: 5 });
+    const imported = await event({ leadId: null, eventType: NBI_IMPORT_EVENT_TYPE, email: "nbi-77002@unknown.local", nbiBookingId: "77002" });
+    await drain();
+    // A later change doesn't send either.
+    await (await db()).update(bookings).set({ guestCount: 11 }).where(eq(bookings.id, sent));
+    await drain();
+    expect(fake.writes()).toEqual([]);
+    const a = await owner.bookings.pushToNbi({ id: sent });
+    expect(a.message).toMatch(/older booking-widget connection already sent this event/);
+    const b = await owner.bookings.pushToNbi({ id: imported });
+    expect(b.message).toMatch(/came from Now Book It's diary/);
+    expect(fake.writes()).toEqual([]);
+    // Both are kept as they were.
+    const rows = await (await db()).select().from(bookings).where(eq(bookings.ownerId, OWNER));
+    expect(rows.map(r => r.nbiBookingId).sort()).toEqual(["77001", "77002"]);
   });
 
   it("bulk lost or cancelled cancels the enquiries' events, like a single change does", async () => {
@@ -688,7 +655,7 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     }
   });
 
-  it("the older Push to NowBookIt button sends through the new connection for the owner only", async () => {
+  it("Push to NowBookIt is for the owner only", async () => {
     const id = await event();
     await expect(team.bookings.pushToNbi({ id })).rejects.toMatchObject({ code: "FORBIDDEN", message: NBI_OWNER_ONLY });
     expect(fake.requests).toEqual([]);

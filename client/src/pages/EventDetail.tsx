@@ -578,7 +578,7 @@ export default function EventDetail() {
 
             {!isStaff && <LinkedTasks bookingId={booking.id} leadId={booking.leadId} className="" ruleHeading />}
 
-            {/* Now Book It (owner only; nothing while the new connection is off). */}
+            {/* Now Book It (owner only; nothing while the connection is off). */}
             {!isStaff && !isTeamMember && <NbiEventPanel bookingId={booking.id} />}
 
             {/* Documents */}

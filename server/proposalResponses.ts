@@ -419,13 +419,8 @@ export async function respondToProposal(input: {
     console.error("[proposals] clash check after accept failed (non-fatal):", err);
   }
 
-  // Push to NBI so accepted proposals appear in the NBI diary too.
-  try {
-    const { pushBookingToNbi } = await import("./nowbookit");
-    await pushBookingToNbi(bookingId, proposal.ownerId, { source: "proposals.respond→accepted" });
-  } catch (err) {
-    console.error("[proposals] NBI push failed (non-fatal):", err);
-  }
+  // Now Book It: the new connection picks the confirmed event up by itself
+  // (a database trigger queues it, server/nbi). Nothing is sent from here.
   // Turned off at the owner's request; a no-op unless re-enabled by env.
   const { sendDepositPromptEmail } = await import("./depositPrompt");
   await sendDepositPromptEmail(bookingId, proposal.ownerId, { source: "proposals.respond→accepted" });
