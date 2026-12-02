@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AlertTriangle, RefreshCw } from "lucide-react";
 import { trpc } from "@/lib/trpc";
-import { areasLoadAction, canRestoreDraft } from "@/lib/nbiAreaDraft";
+import { areasLoadAction, canRestoreDraft, describeVenue, saveAnswer } from "@/lib/nbiAreaDraft";
 
 /**
  * Settings → Integrations → Now Book It (new connection) → Areas.
@@ -45,8 +45,6 @@ const fmtWhen = (d: Date | string | null | undefined) =>
   d ? new Date(d).toLocaleString("en-NZ", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : null;
 const fmtDay = (d: string | null | undefined) =>
   d ? new Date(d).toLocaleDateString("en-NZ", { day: "numeric", month: "short" }) : null;
-const describeVenue = (c: { env: "production" | "uat"; venueId: string } | null | undefined) =>
-  c ? `venue ${c.venueId} on ${c.env === "uat" ? "Now Book It's test system" : "the live Now Book It"}` : "a different Now Book It venue or system";
 
 export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
   const utils = trpc.useUtils();
@@ -148,10 +146,18 @@ export default function NbiAreaMappings({ keySaved }: { keySaved: boolean }) {
   // stay unsaved).
   const rowsSent = useRef<Row[] | null>(null);
   const save = trpc.nbi.saveMappings.useMutation({
-    onSuccess: (r) => {
-      toast.success(r.saved === 1 ? "Saved: 1 space goes to Now Book It" : `Saved: ${r.saved} spaces go to Now Book It`);
-      setBaseline(serial(rowsSent.current ?? rows));
-      setRestored(false);
+    onSuccess: (r, input) => {
+      const answer = saveAnswer({ sentKey: input.expectedConnectionKey, loadedKey: loadedKey.current, saved: r.saved });
+      if (answer.current) {
+        toast.success(answer.message);
+        setBaseline(serial(rowsSent.current ?? rows));
+        setRestored(false);
+      } else {
+        // A change of venue or system reloaded the rows while this save was
+        // on its way, and set the baseline for them. What was saved shows
+        // below as chosen for the venue before.
+        toast.warning(answer.message);
+      }
       setCleared(false);
       utils.nbi.listAreas.invalidate();
     },
