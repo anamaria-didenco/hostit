@@ -17,6 +17,12 @@ runs DB migrations automatically on boot. **Push to `main` → Render auto-deplo
     from `JWT_SECRET`. Move the database together with the same `JWT_SECRET`
     (and `APP_SECRETS_KEY`, if set), or the owner will be asked to paste the
     NowBookIt key again.
+  - The older NowBookIt connection (the booking widget and its inbound webhook)
+    is removed. Migration 0110 turned it off and cleared its key and webhook
+    secret; its other `venue_settings."nbi*"` columns stay but nothing reads
+    them. Its webhook address, `/api/webhook/nowbookit/<secret>`, now answers
+    `410 Gone` and imports nothing. If it is still set in NowBookIt
+    (Integrations → Bookings tab → Bookings Webhook Url), remove it there.
 - **Login** is self-contained password auth (no Replit needed): set `ADMIN_PASSWORD`.
 - **Only the AI "paste-to-parse" + maps helpers** used Replit's built-in proxy
   (`BUILT_IN_FORGE_*`). Core app works without them; to keep the AI helpers,
