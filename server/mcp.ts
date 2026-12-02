@@ -38,8 +38,8 @@ type McpCtx = { ownerId: number; req: Request; res: Response };
 /**
  * The app's own tRPC procedures, called as the token's owner. Leads, bookings
  * and runsheets keep copies of each other's fields (date, status, guests…) and
- * the procedures keep them in step — date moves, cancel cascades, holds,
- * NowBookIt. Writes from here go through them, so a change made from Claude
+ * the procedures keep them in step — date moves, cancel cascades, holds.
+ * Writes from here go through them, so a change made from Claude
  * lands exactly as the same change made in the app.
  */
 async function ownerCaller(ctx: McpCtx) {
@@ -220,7 +220,8 @@ export function buildServer(ctx: McpCtx): McpServer {
     { id: z.number(), status: z.enum(["confirmed", "tentative", "cancelled", "finished"]) },
     async ({ id, status }) => {
       // bookings.update: moves the lead's status with it, and a cancel drops
-      // the event's draft Xero invoices; confirming pushes to NowBookIt.
+      // the event's draft Xero invoices. Now Book It (the new connection)
+      // picks a confirmed event up by itself.
       const caller = await ownerCaller(ctx);
       await caller.bookings.update({ id, status });
       return ok({ success: true });

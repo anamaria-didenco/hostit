@@ -184,6 +184,11 @@ export const venueSettings = pgTable("venue_settings", {
   walkthroughEnd: varchar("walkthroughEnd", { length: 5 }).default("16:00"),
   walkthroughSlotMinutes: integer("walkthroughSlotMinutes").default(30),
   walkthroughDaysAhead: integer("walkthroughDaysAhead").default(14),
+  // The older Now Book It connection (booking widget + inbound webhook),
+  // removed. Nothing reads these any more and they are never sent to the
+  // browser; migration 0110 cleared the key, webhook secret and switch.
+  // Kept (not dropped) so no data is lost. The new connection is
+  // nbi_connections below.
   nbiApiKey: text("nbiApiKey"),
   nbiVenueId: varchar("nbiVenueId", { length: 100 }),
   nbiAccountId: varchar("nbiAccountId", { length: 100 }),
@@ -196,9 +201,8 @@ export const venueSettings = pgTable("venue_settings", {
   // to the correct NBI service/section.
   // Shape: [{ spaceName: string, serviceId: string, sectionId: string }]
   nbiServiceMappings: text("nbiServiceMappings"),
-  // Per-venue secret token used in the inbound webhook URL so NowBookIt can
-  // POST new/updated bookings into VenueFlowHQ. The secret IS the auth — it
-  // appears in the URL path: /api/webhook/nowbookit/<secret>
+  // Was the secret in the old inbound webhook's address
+  // (/api/webhook/nowbookit/<secret>), which now answers 410 Gone.
   nbiWebhookSecret: varchar("nbiWebhookSecret", { length: 64 }),
   emailSignature: text("emailSignature"),
   emailSignatureLogo: text("emailSignatureLogo"),
@@ -537,6 +541,9 @@ export const bookings = pgTable("bookings", {
   // (migration 0082) so every way of confirming a booking records it.
   confirmedAt: timestamp("confirmedAt"),
   notes: text("notes"),
+  // Set by the older Now Book It connection (removed) on events its widget
+  // sent or its webhook imported. Kept: the new connection leaves those
+  // events alone (server/nbi/plan.ts, "legacy").
   nbiBookingId: varchar("nbiBookingId", { length: 100 }),
   actualSpend: decimal("actualSpend", { precision: 10, scale: 2 }),
   actualSpendNotes: text("actualSpendNotes"),
@@ -1615,7 +1622,7 @@ export type LeadMessage = typeof leadMessages.$inferSelect;
 // One row per owner. The API key is stored only encrypted (apiKeyEnc, see
 // server/nbi/secretBox.ts) and is never returned to the browser; apiKeyLast4
 // lets the owner tell which key is saved. The older booking-widget settings
-// (venue_settings."nbi*") are separate and unchanged.
+// (venue_settings."nbi*") belonged to the removed connection.
 export const nbiConnections = pgTable("nbi_connections", {
   id: serial("id").primaryKey(),
   ownerId: integer("ownerId").notNull(),

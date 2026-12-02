@@ -45,6 +45,21 @@ const VENUE_SECRET_FIELDS = [
 ] as const;
 // Anything a visitor without this venue's login gets is the allow-list in
 // server/publicVenue.ts, never "the row minus these".
+
+/** The older Now Book It connection (the booking widget and its inbound
+ *  webhook), now removed. Migration 0110 cleared its key, webhook secret and
+ *  switch; the columns stay so nothing is dropped, but no one is sent them,
+ *  the owner included, and venue.update no longer takes them. */
+const OLD_NBI_FIELDS = [
+  "nbiApiKey", "nbiVenueId", "nbiAccountId", "nbiServiceId", "nbiSectionId", "nbiSyncEnabled", "nbiWebhookSecret", "nbiServiceMappings",
+] as const;
+type OldNbiField = (typeof OLD_NBI_FIELDS)[number];
+/** The venue row without the older Now Book It connection's columns. */
+function withoutOldNbi<T extends object>(row: T): Omit<T, OldNbiField> {
+  const out = { ...row } as Record<string, unknown>;
+  for (const k of OLD_NBI_FIELDS) delete out[k];
+  return out as Omit<T, OldNbiField>;
+}
 import {
   getVenueSettings, upsertVenueSettings,
   getEventSpaces, createEventSpace,
@@ -59,19 +74,6 @@ import {
 } from "./db";
 import { DEFAULT_VENUE_TZ, formatEventDate } from "@shared/eventDate";
 import { cleanLandingPage, parseAdClickAt } from "@shared/adAttribution";
-
-/**
- * Format a stored event timestamp into the venue's local date + time strings
- * suitable for sending to NowBookIt. NowBookIt expects naive local time, but
- * Postgres stores UTC, so we convert via Intl with the venue's timezone.
- */
-function formatVenueDateTime(eventDate: Date | string, timeZone: string = "Pacific/Auckland"): { dateStr: string; timeStr: string } {
-  const d = eventDate instanceof Date ? eventDate : new Date(eventDate);
-  // en-CA gives YYYY-MM-DD; en-GB hour12:false gives HH:MM
-  const dateStr = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
-  const timeStr = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hour12: false }).format(d);
-  return { dateStr, timeStr };
-}
 
 /** A proposal's expiry date ("YYYY-MM-DD") runs to the end of that NZ day; a
  *  full timestamp is used as given. */
@@ -188,12 +190,13 @@ export const appRouter = router({
         // the same as the public enquiry form and proposal page; the venue's
         // own team and staff logins get the row minus VENUE_SECRET_FIELDS.
         const isRealOwner = ctx.user?.id === id && !ctx.isTeamMember && !ctx.isStaff;
-        if (isRealOwner) return vs;
+        if (isRealOwner) return withoutOldNbi(vs);
         // Someone else's venue (no login, or another venue's login): only what
         // the public enquiry form shows (server/publicVenue.ts). Every other key
-        // is there but null, so the response keeps its shape.
+        // is there but null, so the response keeps its shape (the older Now
+        // Book It connection's keys aren't, like for everyone else).
         if (ctx.user?.id !== id) {
-          const blank: any = Object.fromEntries(Object.keys(vs).map(k => [k, null]));
+          const blank: any = Object.fromEntries(Object.keys(withoutOldNbi(vs)).map(k => [k, null]));
           return { ...blank, ...publicVenue(vs) };
         }
         // This venue's own team and staff logins: everything but the stored
@@ -201,7 +204,7 @@ export const appRouter = router({
         const safe: any = { ...vs };
         for (const k of VENUE_SECRET_FIELDS) safe[k] = null;
         safe.staffEmails = null; // PII — not needed by non-owner callers
-        return safe;
+        return withoutOldNbi(safe);
       }),
 
     update: protectedProcedure
@@ -296,13 +299,6 @@ export const appRouter = router({
         walkthroughEnd: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
         walkthroughSlotMinutes: z.coerce.number().int().min(10).max(240).optional(),
         walkthroughDaysAhead: z.coerce.number().int().min(1).max(90).optional(),
-        nbiApiKey: z.string().optional(),
-        nbiVenueId: z.string().optional(),
-        nbiAccountId: z.string().optional(),
-        nbiServiceId: z.string().optional(),
-        nbiSectionId: z.string().optional(),
-        nbiSyncEnabled: z.number().optional(),
-        nbiServiceMappings: z.string().optional(),
         emailSignature: z.string().optional(),
         emailSignatureLogo: z.string().optional(),
         emailSignatures: z.array(z.object({
@@ -366,19 +362,21 @@ export const appRouter = router({
           const { sweepDaysBeforeEvent } = await import('./automatedTasks');
           await sweepDaysBeforeEvent(ctx.user.id);
         }
-        return saved;
+        return saved ? withoutOldNbi(saved) : saved;
       }),
     getOwn: protectedProcedure.query(async ({ ctx }) => {
       const vs = await getVenueSettings(ctx.user.id);
       // A staff login runs under the owner's id but must never be handed the
-      // mail, inbox or booking-system credentials. Removed (not nulled) so
-      // nothing the staff screens read changes shape.
-      if (vs && ctx.isStaff) {
-        const safe: any = { ...vs };
-        for (const k of ["smtpPass", "imapPass", "nbiApiKey", "nbiWebhookSecret"]) delete safe[k];
-        return safe as typeof vs;
+      // mail or inbox passwords. Removed (not nulled) so nothing the staff
+      // screens read changes shape. The older Now Book It connection's
+      // columns go for everyone (withoutOldNbi).
+      if (!vs) return vs;
+      if (ctx.isStaff) {
+        const safe: any = withoutOldNbi(vs);
+        for (const k of ["smtpPass", "imapPass"]) delete safe[k];
+        return safe as Omit<typeof vs, OldNbiField>;
       }
-      return vs;
+      return withoutOldNbi(vs);
     }),
 
     // Mark the one-screen welcome intro as seen for this account, so it only
@@ -413,7 +411,8 @@ export const appRouter = router({
       .mutation(async ({ input, ctx }) => {
         const data: Record<string, any> = { ...input };
         if (input.depositPercent !== undefined) data.depositPercent = input.depositPercent.toString();
-        return upsertVenueSettings(ctx.user.id, data);
+        const saved = await upsertVenueSettings(ctx.user.id, data);
+        return saved ? withoutOldNbi(saved) : saved;
       }),
 
     getBySlug: publicProcedure
@@ -471,58 +470,6 @@ export const appRouter = router({
         });
         return { success: true };
       }),
-
-    verifyNbi: protectedProcedure
-      .input(z.object({ accountId: z.string(), venueId: z.string() }))
-      .mutation(async ({ input }) => {
-        const { verifyNbiCredentials } = await import('./nowbookit');
-        return verifyNbiCredentials({ accountId: input.accountId, venueId: input.venueId });
-      }),
-
-    listNbiServices: protectedProcedure
-      .input(z.object({ accountId: z.string(), venueId: z.string(), date: z.string().optional() }))
-      .query(async ({ input }) => {
-        const { listNbiServices } = await import('./nowbookit');
-        return listNbiServices({ accountId: input.accountId, venueId: input.venueId }, input.date);
-      }),
-
-    /**
-     * Returns the inbound webhook URL the user should paste into NowBookIt's
-     * Bookings Webhook Url field. Generates the per-venue secret on first call.
-     */
-    getNbiWebhookUrl: protectedProcedure.query(async ({ ctx }) => {
-      // The NBI webhook secret is an integration credential — only the owner
-      // (or a full-access login) manages integrations, never a team manager.
-      { const { assertAccountManager } = await import('./_core/trpc'); assertAccountManager(ctx); }
-      const { getDb } = await import('./db');
-      const { venueSettings } = await import('../drizzle/schema');
-      const { eq } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) throw new Error('DB not available');
-      let [vs] = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, ctx.user.id)).limit(1);
-      if (!vs) return { url: null, secret: null };
-      let secret = vs.nbiWebhookSecret;
-      if (!secret) {
-        const { randomBytes } = await import('crypto');
-        secret = randomBytes(24).toString('hex');
-        await db.update(venueSettings).set({ nbiWebhookSecret: secret }).where(eq(venueSettings.id, vs.id));
-      }
-      return { url: `${publicBaseUrl()}/api/webhook/nowbookit/${secret}`, secret };
-    }),
-
-    /** Rotate the webhook secret — invalidates any URL pasted into NBI before. */
-    regenerateNbiWebhookSecret: protectedProcedure.mutation(async ({ ctx }) => {
-      { const { assertAccountManager } = await import('./_core/trpc'); assertAccountManager(ctx); }
-      const { getDb } = await import('./db');
-      const { venueSettings } = await import('../drizzle/schema');
-      const { eq } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) throw new Error('DB not available');
-      const { randomBytes } = await import('crypto');
-      const secret = randomBytes(24).toString('hex');
-      await db.update(venueSettings).set({ nbiWebhookSecret: secret }).where(eq(venueSettings.ownerId, ctx.user.id));
-      return { url: `${publicBaseUrl()}/api/webhook/nowbookit/${secret}`, secret };
-    }),
   }),
 
   // ─── Event Spaces ──────────────────────────────────────────────────────────
@@ -1353,16 +1300,12 @@ export const appRouter = router({
                 spaceName: lead.spaceName,
                 status: "confirmed",
               });
-              // Push to NBI immediately so confirmed bookings created via
-              // lead status changes also appear in the NBI diary.
               const newId = (created as any)?.id ?? (created as any)?.[0]?.id;
               if (newId) {
                 // A run sheet already started from the enquiry belongs to
                 // this event now — otherwise the event can't find it.
                 const { linkLeadRunsheets } = await import('./runsheetLinks');
                 await linkLeadRunsheets(null, ctx.user.id, input.id, newId);
-                const { pushBookingToNbi } = await import('./nowbookit');
-                await pushBookingToNbi(newId, ctx.user.id, { source: 'leads.updateStatus→booked' });
                 // Event confirmed → remind the events manager to send the deposit.
                 const { sendDepositPromptEmail } = await import('./depositPrompt');
                 await sendDepositPromptEmail(newId, ctx.user.id, { source: 'leads.updateStatus→booked' });
@@ -3267,10 +3210,9 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           if (allowClash) await flagOverriddenClash(ctx.user.id, id);
           await reconcileClashFlags(ctx.user.id);
         }
-        // ── NowBookIt sync — fires when the booking transitions into 'confirmed' ──
+        // Now Book It: the new connection picks a confirmed event up by
+        // itself (a database trigger queues it, server/nbi).
         if (rest.status === 'confirmed') {
-          const { pushBookingToNbi } = await import('./nowbookit');
-          await pushBookingToNbi(id, ctx.user.id, { source: 'bookings.update' });
           // Only on a real transition into confirmed → remind the events
           // manager to send the deposit (don't re-send on every later save).
           if (priorBookingStatus !== 'confirmed') {
@@ -3331,87 +3273,23 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
       }),
 
     /**
-     * Manually push a single booking into NowBookIt. Routes through
-     * pushBookingToNbi so it benefits from the same contact/lead enrichment
-     * (phone + lastName lookup) and placeholder fallbacks. Without that,
-     * bookings created without a contact/lead would 400 with NBI's
-     * "PostBookings requires Customer's: FirstName, LastName, Phone".
+     * The event drawer's "Send to Now Book It" button: sends this event
+     * through the new Now Book It connection now (server/nbi), the same as
+     * the event panel's "Send now". Only while that connection sends for
+     * real, and for the owner only, like every Now Book It procedure. The
+     * older booking-widget connection is gone: nothing is ever sent that way.
      */
     pushToNbi: protectedProcedure
-      .input(z.object({ id: z.number(), force: z.boolean().optional() }))
-      .mutation(async ({ input, ctx }) => {
-        const { pushBookingToNbi } = await import('./nowbookit');
-        const result = await pushBookingToNbi(input.id, ctx.user.id, {
-          source: 'bookings.pushToNbi(manual)',
-          force: input.force,
-        });
-        // The new connection is sending for real: "push" means send this
-        // event through it now (server/nbi), never through the widget too.
-        // Like every Now Book It procedure, that is for the owner only.
-        if (result.reason === 'platform_live') {
-          const { isAccountManager } = await import('./_core/trpc');
-          const { sendEventNow, NBI_OWNER_ONLY } = await import('./nbi/router');
-          if (!isAccountManager(ctx)) throw new TRPCError({ code: 'FORBIDDEN', message: NBI_OWNER_ONLY });
-          const sent = await sendEventNow(ctx.user.id, input.id);
-          if (!sent.ok) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: sent.message });
-          return { success: true, nbiBookingId: undefined, platform: true as const, message: sent.message };
-        }
-        if (result.pushed) {
-          return { success: true, nbiBookingId: result.nbiBookingId };
-        }
-        if (result.reason === 'already_pushed') {
-          return { success: true, nbiBookingId: result.nbiBookingId, alreadyPushed: true };
-        }
-        if (result.reason?.startsWith('not_configured')) {
-          throw new Error('NowBookIt is not connected. Add your Account ID and Venue ID in Settings → Integrations.');
-        }
-        if (result.reason === 'missing_event_date') {
-          throw new Error('This booking has no event date set. Add an event date and time before pushing to NowBookIt.');
-        }
-        if (result.reason === 'booking_not_found') {
-          throw new Error('Booking not found');
-        }
-        throw new Error(result.error || result.reason || 'NowBookIt rejected the booking');
-      }),
-
-    /**
-     * Mark a booking as already synced in NowBookIt without actually pushing
-     * it. Use when NBI returned a 409 conflict but the booking does (or will)
-     * exist in NBI manually — stops VenueFlow from trying to re-push.
-     * Pass an optional NBI booking id; otherwise we set a "manual-sync" tag.
-     */
-    markNbiSynced: protectedProcedure
-      .input(z.object({ id: z.number(), nbiBookingId: z.string().optional() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { bookings } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const value = (input.nbiBookingId?.trim() || `manual-sync-${Date.now()}`).slice(0, 100);
-        const [updated] = await db.update(bookings)
-          .set({ nbiBookingId: value })
-          .where(and(eq(bookings.id, input.id), eq(bookings.ownerId, ctx.user.id)))
-          .returning();
-        if (!updated) throw new Error('Booking not found');
-        return { success: true, nbiBookingId: updated.nbiBookingId };
-      }),
-
-    /**
-     * Clear the NowBookIt sync marker so the booking can be re-pushed cleanly.
-     */
-    clearNbiSync: protectedProcedure
       .input(z.object({ id: z.number() }))
       .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { bookings } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.update(bookings)
-          .set({ nbiBookingId: null })
-          .where(and(eq(bookings.id, input.id), eq(bookings.ownerId, ctx.user.id)));
-        return { success: true };
+        const { isAccountManager } = await import('./_core/trpc');
+        const { sendEventNow, NBI_OWNER_ONLY } = await import('./nbi/router');
+        if (!isAccountManager(ctx)) throw new TRPCError({ code: 'FORBIDDEN', message: NBI_OWNER_ONLY });
+        const sent = await sendEventNow(ctx.user.id, input.id);
+        if (!sent.ok) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: sent.message });
+        // `sent`: something was added, changed or cancelled in Now Book It
+        // (not, say, "The event has finished."), as the event panel reads it.
+        return { success: true, platform: true as const, sent: sent.lines.some(l => l.outcome === 'ok'), message: sent.message };
       }),
   }),
 

@@ -58,8 +58,9 @@ d("manager role enforcement (DB)", () => {
     await expect(manager.accountLogins.list()).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(manager.team.create({ name: "New Hire", role: "staff" })).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(manager.apiTokens.list()).rejects.toMatchObject({ code: "FORBIDDEN" });
-    // NBI webhook secret is an integration credential — owner only.
-    await expect(manager.venue.regenerateNbiWebhookSecret()).rejects.toMatchObject({ code: "FORBIDDEN" });
+    // Now Book It is an integration — owner only.
+    await expect(manager.nbi.getConnection()).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(manager.bookings.pushToNbi({ id: 1 })).rejects.toMatchObject({ code: "FORBIDDEN" });
     // Xero integration settings (guarded with its own isTeamMember check).
     await expect(manager.xero.saveMapping({ salesAccountCode: "200" })).rejects.toThrow();
   });

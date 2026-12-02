@@ -24,10 +24,8 @@ Calling convention:
 - **getBySlug** `query` _(public)_ — input: `z.object({ slug: z.string() })`
 - **getDefault** `?` _(public)_
 - **testEmail** `mutation` _(auth)_ — input: `z.object({ toEmail: z.string().email() })`
-- **verifyNbi** `mutation` _(auth)_ — input: `z.object({ accountId: z.string(), venueId: z.string() })`
-- **listNbiServices** `query` _(auth)_ — input: `z.object({ accountId: z.string(), venueId: z.string(), date: z.string().optional() })`
-- **getNbiWebhookUrl** `mutation` _(auth)_
-- **regenerateNbiWebhookSecret** `?` _(auth)_
+
+The older NowBookIt connection (booking widget + inbound webhook) is removed: `verifyNbi`, `listNbiServices`, `getNbiWebhookUrl` and `regenerateNbiWebhookSecret` are gone, `update`/`upsert` ignore its old `nbi*` settings, and no venue output includes them. `POST /api/webhook/nowbookit/<secret>` (not tRPC) answers `410 Gone` and imports nothing. Now Book It is the `nbi` router below.
 
 ## nbi
 
@@ -53,7 +51,7 @@ stored encrypted and never returned: only `apiKeyLast4`. Source: `server/nbi/rou
 - **sendNow** `mutation` _(owner)_ — input: `{ bookingId }`. Send for real only: sends any change now, tries again what Now Book It refused before, and puts VenueFlow's time and guests back after a change in Now Book It's diary. Sends an event confirmed before Send for real too. While `NBI_WRITES_DISABLED` is on: `ok: false`, and the event is kept queued
 - **sendAgain** `mutation` _(owner, Send for real only)_ — input: `{ bookingId, linkId }`. Re-adds a booking that was cancelled in Now Book It's diary (VenueFlow never does that by itself)
 
-What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every change to an event (a database trigger on `bookings`), and to a space in Settings → Spaces, queues it while the connection isn't Off; the queue is worked within seconds, and an event that keeps failing is tried once a day until it goes through. Preview only reads from Now Book It and logs "would …" lines. Send for real adds, changes, moves and cancels bookings (cancels only when the event is cancelled or deleted), never lets Now Book It message the client, and raises alerts `nbi_conflict`, `nbi_area_open`, `nbi_auth`, `nbi_move_failed`, `nbi_needs_mapping`, `nbi_changed` and `nbi_cancel_by_hand` (marked read once their problem has gone). An event confirmed before Send for real was turned on is never sent by itself: the owner sends it with `sendExisting` or `sendNow`. `bookings.pushToNbi` sends through this connection once it sends for real (owner only); the older widget push runs only while it is Off or Preview only, and never for an event this connection has sent.
+What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every change to an event (a database trigger on `bookings`), and to a space in Settings → Spaces, queues it while the connection isn't Off; the queue is worked within seconds, and an event that keeps failing is tried once a day until it goes through. Preview only reads from Now Book It and logs "would …" lines. Send for real adds, changes, moves and cancels bookings (cancels only when the event is cancelled or deleted), never lets Now Book It message the client, and raises alerts `nbi_conflict`, `nbi_area_open`, `nbi_auth`, `nbi_move_failed`, `nbi_needs_mapping`, `nbi_changed` and `nbi_cancel_by_hand` (marked read once their problem has gone). An event confirmed before Send for real was turned on is never sent by itself: the owner sends it with `sendExisting` or `sendNow`. `bookings.pushToNbi` is the event drawer's "Send to Now Book It": it sends the event through this connection, the same as `sendNow` (owner only, Send for real only; `PRECONDITION_FAILED` otherwise). Nothing is ever sent through the older booking widget. Events that widget sent, or its webhook imported, before it was removed (`bookings.nbiBookingId` set) are left alone.
 
 ## spaces
 
@@ -118,9 +116,7 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 - **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), firstName: z.string().optional(), lastName: z.string().optional(), email: z.string().optional(), eventType: z.string().optional(), eventDate: z.string().optional(), eventEndDate: z.string().nullable().optional(), guestCount: z.number().nullable().optional(), spaceName: z.string().nullable().o`
 - **byMonth** `query` _(auth)_ — input: `z.object({ year: z.number(), month: z.number() })`
 - **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-- **pushToNbi** `mutation` _(auth)_ — input: `z.object({ id: z.number(), force: z.boolean().optional() })`
-- **markNbiSynced** `mutation` _(auth)_ — input: `z.object({ id: z.number(), nbiBookingId: z.string().optional() })`
-- **clearNbiSync** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
+- **pushToNbi** `mutation` _(owner)_ — input: `z.object({ id: z.number() })`. Sends the event through the Now Book It connection (see `nbi.sendNow`); refused unless it sends for real. Returns `{ success, platform, sent, message }`: `sent` is false when nothing was added, changed or cancelled there (the event has finished, say, or Now Book It already has it as it is)
 
 ## menu
 

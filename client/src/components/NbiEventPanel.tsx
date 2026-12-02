@@ -7,7 +7,7 @@ import { Card, SectionHead, Signal, BTN_SM, SIG, type SigTone } from "@/componen
  * One event's Now Book It panel (owner only): what is in Now Book It for it,
  * or in Preview only what would be, in plain words; whether a keep-clear
  * area can still be booked online, and what to do; and "Check with Now Book
- * It", "Send now" and "Send again". Shows nothing while the new connection
+ * It", "Send now" and "Send again". Shows nothing while the connection
  * is off. Never shows the client's details: they're on the event already.
  */
 
@@ -34,7 +34,7 @@ export function sendResultView(r: SendResult, sentText: string): { ok: boolean; 
  * One line for the side panel's first view (the BEO), when this event's Now
  * Book It booking needs the owner: an area still bookable online, a booking
  * Now Book It refused, cancelled or changed, or something to fix. Nothing
- * otherwise, and nothing while the new connection is off. `onOpen` shows
+ * otherwise, and nothing while the connection is off. `onOpen` shows
  * the full panel.
  */
 export function NbiEventNotice({ bookingId, onOpen }: { bookingId: number; onOpen: () => void }) {

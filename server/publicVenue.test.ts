@@ -117,6 +117,8 @@ d("public venue settings (DB)", () => {
       for (const [k, val] of Object.entries(v)) {
         if (!(PUBLIC_VENUE_FIELDS as readonly string[]).includes(k)) expect(val, k).toBeNull();
       }
+      // The removed Now Book It connection's columns aren't listed at all.
+      expect(Object.keys(v).filter(k => /^nbi/.test(k))).toEqual([]);
     }
   });
 
@@ -124,15 +126,17 @@ d("public venue settings (DB)", () => {
     const v: any = await appRouter.createCaller(ctxFor({ id: OWNER }, { isTeamMember: true })).venue.get({ ownerId: OWNER });
     expect(v.staffEmails).toBeNull();
     expect(v.smtpPass).toBeNull();
-    expect(v.nbiApiKey).toBeNull();
+    // The removed Now Book It connection's columns aren't sent at all.
+    expect("nbiApiKey" in v).toBe(false);
     expect(v.notificationEmail).toBeNull();
     expect(v.staffBriefingBody).toBe(PRIVATE.staffBriefingBody);
   });
 
-  it("venue.get for the owner: the full row", async () => {
+  it("venue.get for the owner: the full row, less the removed Now Book It connection's columns", async () => {
     const v: any = await appRouter.createCaller(ctxFor({ id: OWNER })).venue.get({ ownerId: OWNER });
     expect(v.staffEmails).toEqual(PRIVATE.staffEmails);
     expect(v.smtpPass).toBe(PRIVATE.smtpPass);
+    expect("nbiApiKey" in v || "nbiWebhookSecret" in v).toBe(false);
   });
 
   it("the unused public expressBook.getVenueInfo (any venue's private prices and kitchen notes) is gone", () => {

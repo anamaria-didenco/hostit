@@ -76,7 +76,8 @@ export type Range = { start: Date; end: Date };
 export const WON_LEAD_STATUSES = ["booked", "confirmed", "finished"] as const;
 export const LOST_LEAD_STATUSES = ["lost", "cancelled"] as const;
 
-/** eventType nbiWebhook.ts writes on bookings made directly in NowBookIt. */
+/** eventType the older Now Book It webhook (now switched off) wrote on
+ *  bookings made directly in NowBookIt. Bookings imported that way keep it. */
 export const NBI_IMPORT_EVENT_TYPE = "Booking (from NowBookIt)";
 
 const ms = (d: When): number | null => {

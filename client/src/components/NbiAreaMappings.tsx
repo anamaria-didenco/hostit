@@ -5,7 +5,7 @@ import { trpc } from "@/lib/trpc";
 import { areasLoadAction, canRestoreDraft, describeVenue, saveAnswer } from "@/lib/nbiAreaDraft";
 
 /**
- * Settings → Integrations → Now Book It (new connection) → Areas.
+ * Settings → Integrations → Now Book It → Areas.
  * One row per active VenueFlow space: which Now Book It area its events go
  * into, which service, whether the area must be kept clear, and how much
  * extra time before and after the event the keep-clear check covers. Spaces

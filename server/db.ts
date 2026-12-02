@@ -109,7 +109,11 @@ export async function upsertVenueSettings(ownerId: number, data: Partial<Omit<Ve
   if (!db) return null;
   const existing = await getVenueSettings(ownerId);
   if (existing) {
-    await db.update(venueSettings).set(data).where(eq(venueSettings.ownerId, ownerId));
+    // Nothing to save (e.g. a save of only settings no longer taken, such as
+    // the removed Now Book It widget's): leave the row as it is.
+    if (Object.values(data).some(v => v !== undefined)) {
+      await db.update(venueSettings).set(data).where(eq(venueSettings.ownerId, ownerId));
+    }
   } else {
     await db.insert(venueSettings).values({ ownerId, name: "My Venue", slug: "my-venue", ...data });
   }

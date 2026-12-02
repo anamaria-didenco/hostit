@@ -8,9 +8,9 @@ import NbiSyncLog from "@/components/NbiSyncLog";
 import { venueChangeQuestion } from "@/lib/nbiVenueChange";
 
 /**
- * Settings → Integrations → "Now Book It — new connection" (owner only).
- * Uses the venue's own Now Book It API key (the platform API). The older
- * booking-widget connection is a separate card below and keeps working.
+ * Settings → Integrations → "Now Book It" (owner only).
+ * Uses the venue's own Now Book It API key (the platform API). It replaced
+ * the older booking-widget connection, which is gone.
  */
 
 const LABEL = "font-dm text-[13px] font-semibold text-ink block mb-1";
@@ -27,7 +27,7 @@ const fmtWhen = (d: Date | string | null | undefined) =>
 
 type Mode = "off" | "preview" | "live";
 
-export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?: string | null }) {
+export default function NowBookItConnection() {
   const utils = trpc.useUtils();
   const uid = useId();
   const { data: conn, isLoading, isError } = trpc.nbi.getConnection.useQuery();
@@ -97,7 +97,7 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
       focusNext.current = "key";
       utils.nbi.getConnection.setData(undefined, v);
       refreshAll();
-      toast.success("Key removed. The new connection is off.");
+      toast.success("Key removed. The Now Book It connection is off.");
     },
     onError: (e) => toast.error(e.message || "Couldn't remove the key. Try again."),
   });
@@ -114,7 +114,7 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
       utils.nbi.getConnection.setData(undefined, v);
       utils.nbi.existingEvents.invalidate();
       toast.success(v.mode === "preview" ? "Preview only is on. Nothing is sent to Now Book It."
-        : v.mode === "live" ? "Sending for real is on. Confirmed events now go to Now Book It." : "The new connection is off.");
+        : v.mode === "live" ? "Sending for real is on. Confirmed events now go to Now Book It." : "The Now Book It connection is off.");
     },
     onError: (e) => { utils.nbi.getConnection.invalidate(); toast.error(e.message || "Couldn't change that. Try again."); },
   });
@@ -147,7 +147,7 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
         "Send for real?\n\n"
         + "VenueFlow will add, move and cancel bookings in your Now Book It diary: each confirmed event goes into its area under the client's name, email and phone number, "
         + "it moves when the event's date, time, guests or space change, and it's cancelled when the event is cancelled or deleted.\n\n"
-        + "Now Book It never messages your clients about these bookings. Your older booking-widget connection stops sending, so nothing is added twice. "
+        + "Now Book It never messages your clients about these bookings. "
         + "Events confirmed before now aren't sent until you choose them under \"Send existing events\".",
       );
       if (!ok) return;
@@ -219,7 +219,7 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
             <span className="font-bebas text-[#2f5488] text-sm tracking-wider">NBI</span>
           </div>
           <div className="min-w-0">
-            <h2 id={`${uid}-title`} className="font-cormorant font-semibold text-base text-ink">Now Book It — new connection</h2>
+            <h2 id={`${uid}-title`} className="font-cormorant font-semibold text-base text-ink">Now Book It</h2>
             <p className="font-dm text-xs text-ink/70">Puts each confirmed event into the right area of your Now Book It diary as a booking, using your own Now Book It key.</p>
           </div>
         </div>
@@ -264,7 +264,6 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
               {errors.venueId && <p id={`${uid}-venue-err`} className="font-dm text-[12px] text-red-700 mt-1">{errors.venueId}</p>}
               <p id={`${uid}-venue-help`} className={HELP}>
                 The ID Now Book It uses for your venue (usually a number).
-                {widgetVenueId && !conn.venueId ? <> Your older booking-widget connection uses <span className="font-mono">{widgetVenueId}</span>; check it's the same in Now Book It.</> : null}
               </p>
             </div>
             <div className="min-w-0">
@@ -294,7 +293,7 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
                     <button type="button" ref={replaceRef} onClick={() => setReplacing(true)}
                       className={`${BTN} border border-gold/50 text-ink hover:bg-gold/10`}>Replace</button>
                     <button type="button" disabled={removeKey.isPending}
-                      onClick={() => { if (confirm("Remove the saved Now Book It key? The new connection turns off until you paste a key again. If you no longer need the key, delete it in Now Book It too.")) removeKey.mutate(); }}
+                      onClick={() => { if (confirm("Remove the saved Now Book It key? The Now Book It connection turns off until you paste a key again. If you no longer need the key, delete it in Now Book It too.")) removeKey.mutate(); }}
                       className={`${BTN} border border-red-300 text-red-800 hover:bg-red-50`}>Remove</button>
                   </div>
                 </>
@@ -423,9 +422,9 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
         <fieldset className="space-y-2 min-w-0">
           <legend className="font-cormorant text-lg font-semibold text-ink mb-1">What VenueFlow does with Now Book It</legend>
           {([
-            ["off", "Off", "Nothing is sent. Your older booking-widget connection, if it's on, keeps working as before."],
-            ["preview", "Preview only", "A trial run: VenueFlow works out what it would put in Now Book It and lists it under \"What VenueFlow sent\" below, but sends nothing. It only reads from Now Book It, for example to see if there's a table. Your older booking-widget connection, if it's on, keeps working while this is on."],
-            ["live", "Send for real", "VenueFlow adds each confirmed event to your Now Book It diary in its area, moves it when the event changes and cancels it when the event is cancelled. Your older booking-widget connection stops sending, so nothing is added twice."],
+            ["off", "Off", "Nothing is sent to Now Book It."],
+            ["preview", "Preview only", "A trial run: VenueFlow works out what it would put in Now Book It and lists it under \"What VenueFlow sent\" below, but sends nothing. It only reads from Now Book It, for example to see if there's a table."],
+            ["live", "Send for real", "VenueFlow adds each confirmed event to your Now Book It diary in its area, moves it when the event changes and cancels it when the event is cancelled."],
           ] as [Mode, string, string][]).map(([value, label, help]) => {
             const disabled = (value === "preview" || value === "live") && conn.status !== "ok" && mode !== value;
             return (

@@ -2923,108 +2923,27 @@ export default function Dashboard() {
     onSuccess: (r) => setProposalTemplatePreview(r.html),
     onError: (err) => toast.error(err.message || "Couldn't build the preview"),
   });
-  const [nbiServiceList, setNbiServiceList] = useState<{ id: string; name: string; serviceType: string; duration: number; sections?: { id: string; name: string }[] }[]>([]);
-  // Stores the selected service NAME (not ID — NBI IDs have a random prefix that changes each API call)
-  const [nbiSelectedServiceId, setNbiSelectedServiceId] = useState<string>('');
-  // Space → service mappings UI state
-  const [nbiMappings, setNbiMappings] = useState<{ spaceName: string; serviceId: string; sectionId: string }[]>(() => {
-    try { return JSON.parse((venueSettings as any)?.nbiServiceMappings ?? '[]'); } catch { return []; }
+  // The event drawer's "Send to Now Book It" button sends through the new
+  // connection, so it shows only while that sends for real (owner only).
+  const { data: nbiConnection } = trpc.nbi.getConnection.useQuery(undefined, {
+    enabled: canManageAccount && isAuthenticated && !loading, retry: false, staleTime: 60_000,
   });
-  // Re-sync when venueSettings loads
-  React.useEffect(() => {
-    if ((venueSettings as any)?.nbiServiceMappings) {
-      try { setNbiMappings(JSON.parse((venueSettings as any).nbiServiceMappings)); } catch {}
-    }
-  }, [(venueSettings as any)?.nbiServiceMappings]);
-  // Auto-load NBI services when integrations tab opens with saved credentials
-  const nbiAccountIdSaved = (venueSettings as any)?.nbiAccountId as string | undefined;
-  const nbiVenueIdSaved = (venueSettings as any)?.nbiVenueId as string | undefined;
-  const { data: nbiServicesAuto } = trpc.venue.listNbiServices.useQuery(
-    { accountId: nbiAccountIdSaved ?? '', venueId: nbiVenueIdSaved ?? '' },
-    { enabled: !!nbiAccountIdSaved && !!nbiVenueIdSaved, staleTime: 60_000 * 5 },
-  );
-  useEffect(() => {
-    if (nbiServicesAuto && nbiServicesAuto.length && nbiServiceList.length === 0) {
-      setNbiServiceList(nbiServicesAuto as any);
-    }
-  }, [nbiServicesAuto]);
-
-  const verifyNbiMutation = trpc.venue.verifyNbi.useMutation({
-    onSuccess: async (data) => {
-      if (!data.valid) {
-        toast.error(`NowBookIt connection failed: ${data.error ?? 'Unknown error'}`);
-        return;
-      }
-      const svc = (data as any).services ?? [];
-      setNbiServiceList(svc);
-      // ── Auto-save credentials + enable auto-sync as soon as the test passes.
-      // This removes a footgun where users clicked TEST CONNECTION, saw the
-      // success toast, and assumed the integration was live — without ever
-      // hitting SAVE or the toggle. Critically, we await the save and only
-      // claim "auto-sync ON" once the DB write succeeded.
-      const accountId = (document.getElementById('nbi-account-id') as HTMLInputElement)?.value || '';
-      const venueId = (document.getElementById('nbi-venue-id') as HTMLInputElement)?.value || '';
-      const serviceId = (document.getElementById('nbi-service-id') as HTMLSelectElement)?.value || '';
-      const sectionId = (document.getElementById('nbi-section-id') as HTMLSelectElement)?.value || '';
-      if (!accountId || !venueId) {
-        toast.success(`Verified${svc.length ? ` · ${svc.length} service${svc.length === 1 ? '' : 's'}` : ''} — but no Account/Venue ID to save.`);
-        return;
-      }
-      try {
-        await updateSettings.mutateAsync({
-          nbiAccountId: accountId,
-          nbiVenueId: venueId,
-          nbiServiceId: serviceId || undefined,
-          nbiSectionId: sectionId || undefined,
-          nbiSyncEnabled: 1,
-        });
-        toast.success(`Connected — auto-sync ON${svc.length ? ` · ${svc.length} service${svc.length === 1 ? '' : 's'}` : ''}.`);
-      } catch (e: any) {
-        toast.error(`Verified, but couldn't save settings: ${e?.message ?? 'Unknown error'}. Please click SAVE manually.`);
-      }
-    },
-    onError: (err) => toast.error(err.message || "Failed to verify NowBookIt credentials"),
-  });
-  // Inbound webhook URL (NBI → VFHQ). Generated lazily server-side.
-  const { data: nbiWebhook, refetch: refetchNbiWebhook } = trpc.venue.getNbiWebhookUrl.useQuery(
-    undefined,
-    { enabled: !!nbiAccountIdSaved && !!nbiVenueIdSaved, staleTime: Infinity },
-  );
-  const regenWebhookMutation = trpc.venue.regenerateNbiWebhookSecret.useMutation({
-    onSuccess: () => { refetchNbiWebhook(); toast.success('Webhook URL regenerated — paste the new one into NowBookIt.'); },
-    onError: (err) => toast.error(err.message || 'Failed to regenerate webhook'),
-  });
+  const nbiSendsForReal = canManageAccount && nbiConnection?.mode === "live";
   const pushToNbiMutation = trpc.bookings.pushToNbi.useMutation({
     onSuccess: (data) => {
-      if ("platform" in data && data.platform) {
-        // The new connection sends for real: it sent (or checked) this event.
-        toast.success(data.message || "Sent to Now Book It.");
-      } else if (data.alreadyPushed) {
-        toast.success(data.nbiBookingId ? `Already in NowBookIt (#${data.nbiBookingId})` : "Already in Now Book It (sent by the new connection)");
-      } else {
-        toast.success(`Pushed to NowBookIt${data.nbiBookingId ? ` (#${data.nbiBookingId})` : ''}!`);
-      }
+      // Nothing went out (the event has finished, say): no tick.
+      if (data.sent) toast.success(data.message || "Sent to Now Book It.");
+      else toast.info(data.message || "Nothing was sent to Now Book It.");
       utils.bookings.list.invalidate();
       utils.bookings.byMonth.invalidate();
+    },
+    onError: (err) => toast.error(err.message || "Couldn't send to Now Book It. Try again."),
+    // A refused send is stored on the event too, so the drawer's Now Book It
+    // panel is refreshed either way, as after its own "Send now".
+    onSettled: () => {
       utils.nbi.eventStatus.invalidate();
+      utils.nbi.syncLog.invalidate();
     },
-    onError: (err) => toast.error(err.message || "Failed to push to NowBookIt"),
-  });
-  const markNbiSyncedMutation = trpc.bookings.markNbiSynced.useMutation({
-    onSuccess: () => {
-      toast.success("Marked as synced in NowBookIt — VenueFlow will stop trying to re-push.");
-      utils.bookings.list.invalidate();
-      utils.bookings.byMonth.invalidate();
-    },
-    onError: (err) => toast.error(err.message || "Failed to update sync status"),
-  });
-  const clearNbiSyncMutation = trpc.bookings.clearNbiSync.useMutation({
-    onSuccess: () => {
-      toast.success("Cleared NowBookIt sync — you can push again.");
-      utils.bookings.list.invalidate();
-      utils.bookings.byMonth.invalidate();
-    },
-    onError: (err) => toast.error(err.message || "Failed to clear sync"),
   });
   const createSpace = trpc.spaces.create.useMutation({
     onSuccess: () => { refetchSpaces(); utils.quickstart.setupStatus.invalidate(); setShowAddSpace(false); setSpaceForm({ name: "", description: "", minCapacity: "", maxCapacity: "", minSpend: "", minSpendWeekend: "", packagesFromPp: "", showPricingOnForm: false, color: "" }); toast.success("Space added!"); },
@@ -8204,10 +8123,7 @@ export default function Dashboard() {
               )}
 
               {/* ── MENU SUB-TAB (Menus & Floor Plans) ──────────── */}
-              {settingsSubTab === "integrations" && canManageAccount && (() => {
-                const nbiConnected = !!(venueSettings as any)?.nbiAccountId && !!(venueSettings as any)?.nbiVenueId;
-                const nbiEnabled = (venueSettings as any)?.nbiSyncEnabled === 1;
-                return (
+              {settingsSubTab === "integrations" && canManageAccount && (
                 <div className="max-w-3xl mx-auto">
                 <h1 className="font-cormorant text-3xl font-semibold text-ink mb-2">Integrations</h1>
                 <p className="font-dm text-sm text-ink/70 mb-6">Connect VenueFlowHQ with your other tools. When a booking is confirmed, synced integrations update automatically.</p>
@@ -8216,276 +8132,8 @@ export default function Dashboard() {
                   {/* ── Claude / MCP ── (API tokens act as the owner) */}
                   {!isTeamMember && <ApiTokensSection />}
 
-                  {/* ── Now Book It: new connection (platform API, owner only) ── */}
-                  <NowBookItConnection widgetVenueId={(venueSettings as any)?.nbiVenueId ?? null} />
-
-                  {/* ── NowBookIt: older connection (public booking widget), kept as it was ── */}
-                  <details className="group" id="nbi-older-connection">
-                    <summary className="dante-card list-none [&::-webkit-details-marker]:hidden cursor-pointer min-h-[44px] px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-cormorant font-semibold text-base text-ink">Older connection (booking widget)</span>
-                      <span className="flex items-center gap-2 font-dm text-[12px] text-ink/70">
-                        {nbiConnected ? (nbiEnabled ? "On: confirmed bookings go through the booking widget" : "Paused") : "Not set up"}
-                        <ChevronDown className="w-4 h-4 transition-transform group-open:rotate-180" aria-hidden="true" />
-                      </span>
-                    </summary>
-                  <div className="dante-card overflow-hidden mt-2">
-                    <div className="p-4 flex items-center justify-between">
-                      <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded bg-[#e8f0fb] flex items-center justify-center flex-shrink-0">
-                          <span className="font-bebas text-[#2f5488] text-sm tracking-wider">NBI</span>
-                        </div>
-                        <div>
-                          <div className="font-cormorant font-semibold text-base text-ink flex items-center gap-2">
-                            NowBookIt
-                            {nbiConnected && nbiEnabled && (
-                              <span className="inline-flex items-center gap-1 font-dm text-[12px] font-semibold bg-green-100 text-green-700 px-2 py-0.5 rounded-full">
-                                <span className="w-1.5 h-1.5 rounded-full bg-green-500 inline-block" />CONNECTED
-                              </span>
-                            )}
-                            {nbiConnected && !nbiEnabled && (
-                              <span className="inline-flex items-center gap-1 font-dm text-[12px] font-semibold bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full">PAUSED</span>
-                            )}
-                          </div>
-                          <div className="font-dm text-xs text-ink/60">When a booking is confirmed, it's automatically created in your NowBookIt diary so tables can't be double-booked.</div>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="border-t border-gold/20 bg-cream/40 p-5 space-y-4">
-                      <div className="grid grid-cols-2 gap-4">
-                        <div>
-                          <label htmlFor="nbi-account-id" className="font-bebas text-xs tracking-widest text-sage block mb-1">ACCOUNT ID</label>
-                          <input
-                            type="text"
-                            id="nbi-account-id"
-                            defaultValue={(venueSettings as any)?.nbiAccountId ?? ''}
-                            placeholder="e.g. e9d59bc3-73d5-4e64-a6e7-32a753b7dd3a"
-                            className="w-full font-dm text-sm border border-gold/30 rounded px-3 py-2 bg-white focus:outline-none focus:border-forest font-mono"
-                          />
-                        </div>
-                        <div>
-                          <label htmlFor="nbi-venue-id" className="font-bebas text-xs tracking-widest text-sage block mb-1">VENUE ID</label>
-                          <input
-                            type="text"
-                            id="nbi-venue-id"
-                            defaultValue={(venueSettings as any)?.nbiVenueId ?? ''}
-                            placeholder="e.g. 12388"
-                            className="w-full font-dm text-sm border border-gold/30 rounded px-3 py-2 bg-white focus:outline-none focus:border-forest font-mono"
-                          />
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <label htmlFor="nbi-service-id" className="font-bebas text-xs tracking-widest text-sage block mb-1">DEFAULT SERVICE</label>
-                          <select
-                            id="nbi-service-id"
-                            defaultValue={(venueSettings as any)?.nbiServiceId ?? ''}
-                            onChange={(e) => {
-                              // Reset section when service changes — sections are per-service.
-                              const sectionEl = document.getElementById('nbi-section-id') as HTMLSelectElement | null;
-                              if (sectionEl) sectionEl.value = '';
-                              // Force a re-render of the section list by updating local state.
-                              setNbiSelectedServiceId(e.target.value);
-                            }}
-                            className="w-full font-dm text-sm border border-gold/30 rounded px-3 py-2 bg-white focus:outline-none focus:border-forest"
-                          >
-                            <option value="">Auto-pick first available</option>
-                            {(nbiServiceList ?? []).map((s: any) => (
-                              <option key={s.id} value={s.name}>{s.name}</option>
-                            ))}
-                          </select>
-                        </div>
-                        <div>
-                          <label htmlFor="nbi-section-id" className="font-bebas text-xs tracking-widest text-sage block mb-1">SECTION / AREA</label>
-                          <select
-                            id="nbi-section-id"
-                            defaultValue={(venueSettings as any)?.nbiSectionId ?? 'all'}
-                            className="w-full font-dm text-sm border border-gold/30 rounded px-3 py-2 bg-white focus:outline-none focus:border-forest"
-                          >
-                            <option value="all">Whole Area (all sections) — recommended for large groups</option>
-                            {(() => {
-                              const selectedSvcName = nbiSelectedServiceId || (venueSettings as any)?.nbiServiceId || '';
-                              const svc = (nbiServiceList ?? []).find((s: any) => s.name === selectedSvcName) || (nbiServiceList ?? [])[0];
-                              return ((svc?.sections ?? []) as any[]).map((sec: any) => (
-                                <option key={sec.id} value={sec.id}>{sec.name}</option>
-                              ));
-                            })()}
-                          </select>
-                        </div>
-                      </div>
-                      <p className="font-dm text-[12px] text-ink/70 -mt-2">Pick the service (e.g. <em>Drinks &amp; Snacks</em>) and the section/area where bookings land. Use <strong>Whole Area</strong> for large groups — individual sections have pax caps that reject 50+ person bookings.</p>
-
-                      {/* ── Space → NBI Service mappings ──────────────────── */}
-                      <div className="border border-gold/20 bg-linen/30 p-4 space-y-3">
-                        <div className="flex items-center justify-between">
-                          <div>
-                            <div className="font-bebas tracking-widest text-xs text-forest">SPACE → SERVICE ROUTING</div>
-                            <p className="font-dm text-[12px] text-ink/70 mt-0.5">Override the default service per space — e.g. Restaurant bookings → Restaurant service, Bar → Drinks &amp; Snacks. Space name matching is partial (case-insensitive).</p>
-                          </div>
-                          <button
-                            onClick={() => setNbiMappings(prev => [...prev, { spaceName: '', serviceId: '', sectionId: 'all' }])}
-                            className="font-bebas tracking-widest text-xs text-forest border border-forest/30 px-3 py-1.5 hover:bg-forest/5 flex items-center gap-1 whitespace-nowrap"
-                          >
-                            <Plus className="w-3 h-3" /> ADD SPACE
-                          </button>
-                        </div>
-                        {nbiMappings.length === 0 && (
-                          <p className="font-dm text-xs text-ink/60 text-center py-2">No space mappings — all bookings use the default service above.</p>
-                        )}
-                        {nbiMappings.map((m, i) => (
-                          <div key={i} className="grid grid-cols-12 gap-2 items-center">
-                            <input
-                              value={m.spaceName}
-                              aria-label={`Space name, mapping ${i + 1}`}
-                              onChange={e => setNbiMappings(prev => prev.map((x, j) => j === i ? { ...x, spaceName: e.target.value } : x))}
-                              placeholder="Space name (e.g. Restaurant)"
-                              className="col-span-4 border border-gold/30 bg-white text-xs px-2 py-1.5 focus:outline-none focus:border-forest font-dm"
-                            />
-                            <select
-                              value={m.serviceId}
-                              onChange={e => setNbiMappings(prev => prev.map((x, j) => j === i ? { ...x, serviceId: e.target.value } : x))}
-                              aria-label={`NBI service for ${m.spaceName || "this space"}`}
-                              className="col-span-4 border border-gold/30 bg-white text-xs px-2 py-1.5 focus:outline-none focus:border-forest font-dm"
-                            >
-                              <option value="">— pick NBI service —</option>
-                              {(nbiServiceList ?? []).map((s: any) => (
-                                <option key={s.id} value={s.name}>{s.name}</option>
-                              ))}
-                            </select>
-                            <select
-                              value={m.sectionId}
-                              onChange={e => setNbiMappings(prev => prev.map((x, j) => j === i ? { ...x, sectionId: e.target.value } : x))}
-                              aria-label={`NBI section for ${m.spaceName || "this space"}`}
-                              className="col-span-3 border border-gold/30 bg-white text-xs px-2 py-1.5 focus:outline-none focus:border-forest font-dm"
-                            >
-                              <option value="all">Whole Area</option>
-                              {(() => {
-                                const svc = (nbiServiceList ?? []).find((s: any) => s.name === m.serviceId);
-                                return ((svc?.sections ?? []) as any[]).map((sec: any) => (
-                                  <option key={sec.id} value={sec.id}>{sec.name}</option>
-                                ));
-                              })()}
-                            </select>
-                            <button aria-label="Remove mapping" onClick={() => setNbiMappings(prev => prev.filter((_, j) => j !== i))} className="col-span-1 flex justify-center text-red-400 hover:text-red-600">
-                              <X className="w-4 h-4" />
-                            </button>
-                          </div>
-                        ))}
-                        {nbiMappings.length > 0 && (
-                          <button
-                            onClick={() => {
-                              const accountId = (document.getElementById('nbi-account-id') as HTMLInputElement)?.value || (venueSettings as any)?.nbiAccountId || '';
-                              const venueId = (document.getElementById('nbi-venue-id') as HTMLInputElement)?.value || (venueSettings as any)?.nbiVenueId || '';
-                              const serviceId = (document.getElementById('nbi-service-id') as HTMLSelectElement)?.value || '';
-                              const sectionId = (document.getElementById('nbi-section-id') as HTMLSelectElement)?.value || 'all';
-                              updateSettings.mutate({
-                                nbiAccountId: accountId || undefined,
-                                nbiVenueId: venueId || undefined,
-                                nbiServiceId: serviceId || undefined,
-                                nbiSectionId: sectionId || undefined,
-                                nbiServiceMappings: JSON.stringify(nbiMappings),
-                              }, { onSuccess: () => toast.success('Space mappings saved') });
-                            }}
-                            className="w-full bg-forest hover:bg-forest/90 text-cream font-bebas tracking-widest text-xs py-2 transition-colors"
-                          >
-                            SAVE SPACE MAPPINGS
-                          </button>
-                        )}
-                      </div>
-
-                      {/* Direction header — makes it obvious which way bookings flow */}
-                      <div className="border-t border-gold/20 pt-3 mt-1">
-                        <div className="font-bebas text-xs tracking-widest text-forest mb-2">VENUEFLOW → NOWBOOKIT (push bookings out)</div>
-                      </div>
-
-                      <div className="flex items-center justify-between">
-                        <label className="flex items-center gap-3 cursor-pointer select-none">
-                          <div
-                            className={`relative w-10 h-5 rounded-full transition-colors ${nbiEnabled ? 'bg-forest' : 'bg-stone-300'}`}
-                            onClick={() => {
-                              const accountId = (document.getElementById('nbi-account-id') as HTMLInputElement)?.value || (venueSettings as any)?.nbiAccountId || '';
-                              const venueId = (document.getElementById('nbi-venue-id') as HTMLInputElement)?.value || (venueSettings as any)?.nbiVenueId || '';
-                              if (!accountId || !venueId) { toast.error('Enter your Account ID and Venue ID first'); return; }
-                              const serviceId = (document.getElementById('nbi-service-id') as HTMLSelectElement)?.value || '';
-                              const sectionId = (document.getElementById('nbi-section-id') as HTMLSelectElement)?.value || '';
-                              updateSettings.mutate({ nbiAccountId: accountId, nbiVenueId: venueId, nbiServiceId: serviceId, nbiSectionId: sectionId || undefined, nbiSyncEnabled: nbiEnabled ? 0 : 1, nbiServiceMappings: JSON.stringify(nbiMappings) });
-                            }}
-                          >
-                            <span className={`absolute top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform ${nbiEnabled ? 'translate-x-5' : 'translate-x-0.5'}`} />
-                          </div>
-                          <span className="font-dm text-sm text-ink">{nbiEnabled ? 'Auto-sync on — confirmed bookings push to NowBookIt' : 'Auto-sync off (you can still push manually from each booking)'}</span>
-                        </label>
-                        <div className="flex gap-2">
-                          <button
-                            onClick={() => {
-                              const accountId = (document.getElementById('nbi-account-id') as HTMLInputElement)?.value;
-                              const venueId = (document.getElementById('nbi-venue-id') as HTMLInputElement)?.value;
-                              if (!accountId || !venueId) { toast.error('Enter your Account ID and Venue ID first'); return; }
-                              verifyNbiMutation.mutate({ accountId, venueId });
-                            }}
-                            disabled={verifyNbiMutation.isPending}
-                            className="font-bebas tracking-widest text-xs px-4 py-2 border border-[#2f5488] text-[#2f5488] hover:bg-[#2f5488]/10 rounded disabled:opacity-50"
-                          >
-                            {verifyNbiMutation.isPending ? 'TESTING…' : 'TEST CONNECTION'}
-                          </button>
-                          <button
-                            onClick={() => {
-                              const accountId = (document.getElementById('nbi-account-id') as HTMLInputElement)?.value;
-                              const venueId = (document.getElementById('nbi-venue-id') as HTMLInputElement)?.value;
-                              const serviceId = (document.getElementById('nbi-service-id') as HTMLSelectElement)?.value;
-                              const sectionId = (document.getElementById('nbi-section-id') as HTMLSelectElement)?.value;
-                              updateSettings.mutate({ nbiAccountId: accountId || undefined, nbiVenueId: venueId || undefined, nbiServiceId: serviceId || undefined, nbiSectionId: sectionId || undefined, nbiServiceMappings: JSON.stringify(nbiMappings) });
-                            }}
-                            disabled={updateSettings.isPending}
-                            className="font-bebas tracking-widest text-xs px-4 py-2 bg-forest text-cream hover:bg-forest/90 rounded disabled:opacity-50"
-                          >
-                            {updateSettings.isPending ? 'SAVING…' : 'SAVE'}
-                          </button>
-                        </div>
-                      </div>
-                      <div className="bg-blue-50 border border-blue-200/50 rounded p-3 text-xs font-dm text-ink/60 leading-relaxed">
-                        <strong className="text-ink/80">No API key needed.</strong> VenueFlow uses NowBookIt's public booking endpoint — the same one a customer hits when they book through your widget. Find your <strong>Account ID</strong> and <strong>Venue ID</strong> in your NowBookIt booking widget URL: <code className="bg-white/70 px-1 rounded text-[12px]">bookings.nowbookit.com/?accountid=<strong>&lt;ACCOUNT_ID&gt;</strong>&amp;venueid=<strong>&lt;VENUE_ID&gt;</strong></code>. Once connected, confirmed VenueFlow bookings appear in your NowBookIt diary automatically. You can also push individual bookings manually from each booking's side panel.
-                      </div>
-
-                      {/* ── Inbound webhook (NBI → VFHQ) ── */}
-                      {nbiConnected && (
-                        <div className="border-t border-gold/20 pt-4 mt-2">
-                          <div className="font-bebas text-xs tracking-widest text-sage mb-2">NOWBOOKIT → VENUEFLOW (pull bookings in)</div>
-                          <label htmlFor="nbi-webhook-url" className="font-bebas text-[11px] tracking-widest text-ink/60 block mb-1">INBOUND WEBHOOK URL</label>
-                          <p className="font-dm text-[12px] text-ink/60 mb-2 leading-relaxed">
-                            <strong className="text-ink/80">Only needed for the reverse direction.</strong> Paste this URL into NowBookIt → <strong>Integrations → Add API Key Integration → Bookings tab</strong>, then enable <em>Bookings Webhooks</em>. Bookings made <em>directly in NowBookIt</em> will then appear in VenueFlow automatically.
-                            <br />
-                            <span className="text-ink/70">Bookings made in VenueFlow already push to NowBookIt via the auto-sync toggle above — you don't need this URL for that.</span>
-                          </p>
-                          <div className="flex gap-2">
-                            <input id="nbi-webhook-url"
-                              type="text"
-                              readOnly
-                              value={nbiWebhook?.url ?? 'Loading…'}
-                              onFocus={(e) => e.currentTarget.select()}
-                              className="flex-1 font-mono text-[12px] border border-gold/30 rounded px-3 py-2 bg-white text-ink/80 focus:outline-none focus:border-forest"
-                            />
-                            <button
-                              onClick={() => {
-                                if (!nbiWebhook?.url) return;
-                                navigator.clipboard.writeText(nbiWebhook.url);
-                                toast.success('Webhook URL copied');
-                              }}
-                              className="font-bebas tracking-widest text-xs px-3 py-2 border border-[#2f5488] text-[#2f5488] hover:bg-[#2f5488]/10 rounded"
-                            >COPY</button>
-                            <button
-                              onClick={() => {
-                                if (!confirm('Regenerate the webhook URL? The current one will stop working until you paste the new one into NowBookIt.')) return;
-                                regenWebhookMutation.mutate();
-                              }}
-                              disabled={regenWebhookMutation.isPending}
-                              className="font-bebas tracking-widest text-xs px-3 py-2 border border-gold/30 text-ink/70 hover:bg-gold/10 rounded disabled:opacity-50"
-                            >{regenWebhookMutation.isPending ? '…' : 'ROTATE'}</button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  </details>
+                  {/* ── Now Book It (platform API, owner only) ── */}
+                  <NowBookItConnection />
 
                   {/* ── Xero (live) ── */}
                   <XeroSettingsCard />
@@ -8508,8 +8156,7 @@ export default function Dashboard() {
                   ))}
                 </div>
                 </div>
-                );
-              })()}
+              )}
 
               {/* ── TAXES & FEES SUB-TAB ───────────────────────── */}
               {settingsSubTab === "taxes" && (
@@ -11169,47 +10816,18 @@ export default function Dashboard() {
                         <DollarSign className="w-3 h-3" /> PAYMENTS {drawerPaymentsOpen ? '▲' : '▼'}
                       </button>
 
-                      {/* Sync — staff are read-only server-side, so hide it. */}
-                      {!isStaff && (venueSettings as any)?.nbiAccountId && (venueSettings as any)?.nbiVenueId && (
+                      {/* Sync: sends through the new Now Book It connection
+                          (owner only), so only while it sends for real. */}
+                      {nbiSendsForReal && !selectedBooking._isLead && (
                         <>
                           <div className="col-span-2 font-bebas text-[11px] tracking-widest text-ink/70 mt-1">SYNC</div>
                           <button
-                            onClick={() => pushToNbiMutation.mutate({ id: selectedBooking.id, force: !!selectedBooking.nbiBookingId })}
+                            onClick={() => pushToNbiMutation.mutate({ id: selectedBooking.id })}
                             disabled={pushToNbiMutation.isPending}
                             className="col-span-2 flex items-center gap-2 px-3 py-2 rounded-sm border border-forest/30 text-forest hover:bg-forest/10 transition-colors font-bebas tracking-widest text-xs disabled:opacity-50">
                             <span className="font-bebas text-[11px] tracking-wider">NBI</span>
-                            {pushToNbiMutation.isPending
-                              ? 'PUSHING…'
-                              : selectedBooking.nbiBookingId
-                              ? `IN NOWBOOKIT (#${selectedBooking.nbiBookingId}) — RE-PUSH`
-                              : 'PUSH TO NOWBOOKIT'}
+                            {pushToNbiMutation.isPending ? 'SENDING…' : 'SEND TO NOW BOOK IT'}
                           </button>
-                          {!selectedBooking.nbiBookingId ? (
-                            <button
-                              onClick={() => {
-                                const ref = prompt(
-                                  "If this booking already exists in NowBookIt, paste its NBI booking id (or leave blank to just mark it synced).\n\nThis stops VenueFlow from trying to push it again.",
-                                  ""
-                                );
-                                if (ref === null) return;
-                                markNbiSyncedMutation.mutate({ id: selectedBooking.id, nbiBookingId: ref || undefined });
-                              }}
-                              disabled={markNbiSyncedMutation.isPending}
-                              className="col-span-2 flex items-center gap-2 px-3 py-2 rounded-sm border border-ink/20 text-ink/55 hover:bg-ink/5 transition-colors font-bebas tracking-widest text-xs disabled:opacity-50">
-                              {markNbiSyncedMutation.isPending ? 'MARKING…' : 'MARK AS ALREADY SYNCED IN NBI'}
-                            </button>
-                          ) : (
-                            <button
-                              onClick={() => {
-                                if (confirm("Clear the NowBookIt sync marker for this booking? You'll be able to push it again, but if NBI already has it you may get a 409 conflict.")) {
-                                  clearNbiSyncMutation.mutate({ id: selectedBooking.id });
-                                }
-                              }}
-                              disabled={clearNbiSyncMutation.isPending}
-                              className="col-span-2 flex items-center gap-2 px-3 py-2 rounded-sm border border-ink/20 text-ink/55 hover:bg-ink/5 transition-colors font-bebas tracking-widest text-xs disabled:opacity-50">
-                              {clearNbiSyncMutation.isPending ? 'CLEARING…' : 'CLEAR NBI SYNC'}
-                            </button>
-                          )}
                         </>
                       )}
 
@@ -11218,7 +10836,7 @@ export default function Dashboard() {
                 </div>
                 {selectedBooking._isLead && !isStaff && <LeadProposals leadId={selectedBooking.id} compact onNavigate={() => setSelectedBooking(null)} />}
               </SectionOrPlain>
-              {/* Now Book It (owner only; nothing while the new connection is off). */}
+              {/* Now Book It (owner only; nothing while the connection is off). */}
               {!selectedBooking._isLead && canManageAccount && (
                 <div className="mt-3"><NbiEventPanel bookingId={selectedBooking.id} /></div>
               )}
