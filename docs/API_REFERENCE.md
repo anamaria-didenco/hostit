@@ -35,14 +35,14 @@ Now Book It platform API connection (Settings → Integrations). **Owner only** 
 reads and changes (team-link and staff sessions get `FORBIDDEN`). The API key is
 stored encrypted and never returned: only `apiKeyLast4`. Source: `server/nbi/router.ts`.
 
-- **getConnection** `query` _(owner)_ — mode, system (`production`/`uat`), venue id, key saved + last 4, last test result in plain words, updates (webhooks) state, chosen status and tag, the venue's statuses and tags
-- **saveKey** `mutation` _(owner)_ — input: `{ venueId: string, apiKey?: string, env: "production" | "uat" }` (the key may be left out to change only the venue or system once one is saved)
+- **getConnection** `query` _(owner)_ — mode, system (`production`/`uat`), venue id, key saved + last 4, last test result in plain words, updates (webhooks) state, chosen status and tag (`confirmedStatusProblem`: `missing` / `not_confirmed` / null), the venue's statuses and tags, `localTestServer`, `canReachNbi` (false on a copy that may not contact Now Book It: only the hosted server, `RENDER=true`, or `NBI_ALLOW_REAL_HOSTS=true` may)
+- **saveKey** `mutation` _(owner)_ — input: `{ venueId: string, apiKey?: string, env: "production" | "uat" }` (the key may be left out to change only the venue or system once one is saved). A venue or system change forgets the statuses, tag and areas found and turns the connection off; area choices are kept but marked `stale`
 - **removeKey** `mutation` _(owner)_ — forgets the key and turns the connection off
 - **testConnection** `mutation` _(owner)_ — reads statuses, tags, one availability check and the webhooks event list; writes nothing to Now Book It
 - **refreshAreas** `mutation` _(owner)_ — scans availability for the next 4 weeks (party of 2, then 1) to find the venue's areas and services
-- **listAreas** `query` _(owner)_ — active VenueFlow spaces, the area chosen for each, and the areas/services found
-- **saveMappings** `mutation` _(owner)_ — input: `{ rows: [{ spaceId, sectionId | null, serviceId?, keepClear, setupMinutes, packdownMinutes, includeDiaryOnlyTables }] }`; replaces only the listed spaces
-- **setOptions** `mutation` _(owner)_ — input: `{ confirmedStatusId?: string | null, functionTagId?: string | null }` (from the venue's own lists)
+- **listAreas** `query` _(owner)_ — active VenueFlow spaces, the area chosen for each (with `stale: true` and `chosenFor: { env, venueId }` when it was chosen for another venue or system: never sent), and the areas/services found
+- **saveMappings** `mutation` _(owner)_ — input: `{ rows: [{ spaceId, sectionId | null, serviceId?, keepClear, setupMinutes, packdownMinutes, includeDiaryOnlyTables }] }`; replaces only the listed spaces and stamps them with the current venue and system; needs a saved venue. `setupMinutes`/`packdownMinutes` are extra time the keep-clear check covers (stored as 0 without `keepClear`); Now Book It has no block-out
+- **setOptions** `mutation` _(owner)_ — input: `{ confirmedStatusId?: string | null, functionTagId?: string | null }` (from the venue's own lists; the status must mean confirmed, code `C`)
 - **setMode** `mutation` _(owner)_ — input: `{ mode: "off" | "preview" }` (`"live"` is refused for now)
 
 ## spaces
