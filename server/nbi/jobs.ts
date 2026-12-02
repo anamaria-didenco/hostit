@@ -118,7 +118,10 @@ export async function processNbiQueue(opts: { limit?: number; now?: Date; ownerI
   const rows = await claimDue(opts.limit ?? 20, now, opts.ownerId);
   for (const row of rows) {
     try {
-      const r = await reconcileLocked(row.ownerId, row.bookingId);
+      // Keep-clear areas are looked at again after every change: a new end
+      // time, or new keep-clear minutes, changes the window to check even
+      // when the booking itself stays as it is.
+      const r = await reconcileLocked(row.ownerId, row.bookingId, { checkAreas: true });
       if (r.outcome === "retry" && r.busy) {
         // Another server is on this event: not a failed try.
         await retryClaim(row, r.retryAt ?? new Date(now.getTime() + 60_000), { countTry: false });
