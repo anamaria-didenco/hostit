@@ -1712,7 +1712,7 @@ async function logHeld(run: Run, active: NbiLink[]) {
   run.held = summary;
   let last: string | null = null;
   if (!run.opts.explicitSend) {
-    try { last = await lastSyncSummary(run.ctx.ownerId, run.plan.bookingId); } catch { last = null; }
+    try { last = await lastSyncSummary(run.ctx.ownerId, run.plan.bookingId, { notChecks: true }); } catch { last = null; }
   }
   if (run.opts.explicitSend || last !== summary.slice(0, 500)) run.lines.push({ action: "skip", outcome: "info", summary });
 }

@@ -5,7 +5,7 @@
  * times and Now Book It's own references.
  */
 import { createHash } from "node:crypto";
-import { and, desc, eq, lt } from "drizzle-orm";
+import { and, desc, eq, lt, ne } from "drizzle-orm";
 import { getDb } from "../db";
 import { nbiSyncLog, type NbiSyncLogRow } from "../../drizzle/schema";
 
@@ -67,12 +67,14 @@ export async function bookingSyncLog(ownerId: number, bookingId: number, limit =
     .orderBy(desc(nbiSyncLog.at), desc(nbiSyncLog.id)).limit(limit);
 }
 
-/** The latest line sent for real for one event, or null. */
-export async function lastSyncSummary(ownerId: number, bookingId: number): Promise<string | null> {
+/** The latest line sent for real for one event, or null. `notChecks`:
+ *  leaving out what checks found (a keep-clear area, a change made in Now
+ *  Book It), which are logged after the rest of a run. */
+export async function lastSyncSummary(ownerId: number, bookingId: number, opts: { notChecks?: boolean } = {}): Promise<string | null> {
   const db = await getDb();
   if (!db) return null;
   const [row] = await db.select({ summary: nbiSyncLog.summary }).from(nbiSyncLog)
-    .where(and(eq(nbiSyncLog.ownerId, ownerId), eq(nbiSyncLog.bookingId, bookingId), eq(nbiSyncLog.preview, false)))
+    .where(and(eq(nbiSyncLog.ownerId, ownerId), eq(nbiSyncLog.bookingId, bookingId), eq(nbiSyncLog.preview, false), opts.notChecks ? ne(nbiSyncLog.action, "check") : undefined))
     .orderBy(desc(nbiSyncLog.at), desc(nbiSyncLog.id)).limit(1);
   return row?.summary ?? null;
 }

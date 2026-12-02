@@ -1386,6 +1386,28 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     });
   }
 
+  it("a held event with a keep-clear area says it is held once in the sync log, not on every daily sweep", async () => {
+    await (await db()).update(nbiAreaMappings).set({ keepClear: true }).where(eq(nbiAreaMappings.spaceId, space["Courtyard"]));
+    const id = await event({ spaceName: "Courtyard, Restaurant", guestCount: 20 });
+    await reconcileBooking(OWNER, id);
+    expect(live()).toHaveLength(2);
+    const log = async () => (await (await db()).select().from(nbiSyncLog).where(eq(nbiSyncLog.bookingId, id))).map(l => `${l.action}: ${l.summary}`);
+    const checks = (await log()).filter(l => l.startsWith("check: ")).length;
+    await (await db()).update(eventSpaces).set({ name: "Restaurant Room" }).where(eq(eventSpaces.id, space["Restaurant"]));
+    try {
+      for (let i = 0; i < 3; i++) await nbiDailySweep({ ownerId: OWNER });
+      // The keep-clear check is logged after it each time.
+      expect((await log()).filter(l => l.startsWith("check: "))).toHaveLength(checks + 3);
+      expect((await log()).filter(l => /leaves its Now Book It bookings as they are/.test(l))).toHaveLength(1);
+      // A change is said again.
+      await setEvent(id, { guestCount: 22 });
+      await reconcileBooking(OWNER, id);
+      expect((await log()).filter(l => /leaves its Now Book It bookings as they are/.test(l))).toHaveLength(2);
+    } finally {
+      await (await db()).update(eventSpaces).set({ name: "Restaurant" }).where(eq(eventSpaces.id, space["Restaurant"]));
+    }
+  });
+
   it("a space that was never linked to an area doesn't hold back changes to the area that was sent", async () => {
     const id = await event({ spaceName: "Courtyard, Garden", guestCount: 10 });
     await reconcileBooking(OWNER, id);
