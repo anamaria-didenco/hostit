@@ -441,6 +441,16 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     expect((await x.select().from(nbiQueue).where(and(eq(nbiQueue.ownerId, OWNER), eq(nbiQueue.bookingId, ev)))).length).toBe(1);
   });
 
+  it("bulk back to tentative cancels a confirmed enquiry's event, like a single change does", async () => {
+    const x = await db();
+    const [lead] = await x.insert(leads).values({ ownerId: OWNER, firstName: "Tama", email: "tama@example.test", status: "booked", eventDate: at(DAY, "18:00"), spaceName: "Courtyard" }).returning();
+    const ev = await event({ leadId: lead.id });
+    const res = await owner.leads.bulkUpdateStatus({ ids: [lead.id], status: "tentative" });
+    expect(res.updated).toBe(1);
+    const [row] = await x.select().from(bookings).where(eq(bookings.id, ev));
+    expect(row.status).toBe("cancelled");
+  });
+
   it("renaming a space in Settings works out its events again at once: held with a to-do, then let through when named back", async () => {
     const id = await event();
     await owner.nbi.sendNow({ bookingId: id });

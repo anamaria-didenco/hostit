@@ -1941,6 +1941,7 @@ export const appRouter = router({
           const { findClashes } = await import('./availability');
           const { clashSpace, startHoldFromStatusChange } = await import('./holds');
           ids = [];
+          let unbooked = 0;
           for (const lead of owned) {
             const already = input.status === 'tentative' ? lead.status === 'tentative' : ['booked', 'confirmed', 'finished'].includes(lead.status);
             if (!already && lead.eventDate) {
@@ -1968,8 +1969,19 @@ export const appRouter = router({
               await linkLeadRunsheets(db, ctx.user.id, lead.id, restorable.id);
             }
             if (input.status === 'tentative' && lead.status !== 'tentative') await startHoldFromStatusChange(ctx.user.id, lead);
+            // A confirmed enquiry back to tentative cancels its event, as
+            // one change does (leads.updateStatus), so calendars, BEOs and
+            // Now Book It stop showing it as booked.
+            if (input.status === 'tentative' && ['booked', 'confirmed', 'finished'].includes(lead.status ?? '')) {
+              const { bookings: bookingsT } = await import('../drizzle/schema');
+              const { ne } = await import('drizzle-orm');
+              unbooked += (await db.update(bookingsT).set({ status: 'cancelled' })
+                .where(and(eq(bookingsT.leadId, lead.id), eq(bookingsT.ownerId, ctx.user.id), ne(bookingsT.status, 'cancelled')))
+                .returning({ id: bookingsT.id })).length;
+            }
             ids.push(lead.id);
           }
+          if (unbooked) await (await import('./doubleBookings')).reconcileClashFlags(ctx.user.id);
         } else {
           ids = owned.map(row => row.id);
           // Only update leads owned by this user
