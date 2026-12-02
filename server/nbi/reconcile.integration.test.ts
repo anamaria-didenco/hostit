@@ -205,6 +205,71 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect(await alerts(NBI_ALERT_KINDS.moveFailed)).toEqual([]);
   });
 
+  it("a paid booking isn't replaced when the event moves: the owner is told to move it", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    const [link] = await linksOf(id);
+    fake.markPaid(link.nbiReservationId!);
+    await setEvent(id, { eventDate: at(DAY2, "18:00"), eventEndDate: at(DAY2, "21:00") });
+    const r = await reconcileBooking(OWNER, id);
+    expect(r.lines.map(l => l.summary).join("\n")).toMatch(/not changed \(day .*\): Now Book It won't change a booking with a payment on it/);
+    expect(posts()).toHaveLength(1);
+    expect(live().map(x => x.bookingDateTime)).toEqual([`${DAY}T18:00:00`]);
+    expect(await alerts(NBI_ALERT_KINDS.conflict)).toHaveLength(1);
+  });
+
+  it("a paid booking Now Book It refused to move for want of a table isn't replaced either", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    const [link] = await linksOf(id);
+    fake.markPaid(link.nbiReservationId!);
+    // Now Book It may look for a table before it looks at the payment.
+    fake.failNext({ method: "PATCH", status: 409, body: { detail: "No table can seat 12 at the requested time" } });
+    await setEvent(id, { eventDate: at(DAY2, "18:00"), eventEndDate: at(DAY2, "21:00") });
+    await reconcileBooking(OWNER, id);
+    expect(posts()).toHaveLength(1);
+    expect(live().map(x => x.bookingDateTime)).toEqual([`${DAY}T18:00:00`]);
+    expect((await linksOf(id))[0]).toMatchObject({ state: "live", nbiReservationId: link.nbiReservationId });
+  });
+
+  it("a replaced booking Now Book It won't cancel (paid since) is named to the owner, not logged as cancelled", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    const [link] = await linksOf(id);
+    fake.failNext({ method: "PATCH", status: 409, body: { detail: "No table can seat 12 at the requested time" } });
+    fake.failNext({ method: "POST", pathIncludes: "/cancel", status: 501, body: { detail: "The reservation involves a payment" } });
+    await setEvent(id, { eventDate: at(DAY2, "18:00"), eventEndDate: at(DAY2, "21:00") });
+    const r = await reconcileBooking(OWNER, id);
+    const said = r.lines.map(l => `${l.outcome}: ${l.summary}`).join("\n");
+    expect(said).not.toMatch(/cancelled the old one|ok: .*cancelled the booking it replaced/);
+    expect(said).toMatch(/failed: .*couldn't cancel the booking it replaced/);
+    const [after] = await linksOf(id);
+    expect(after.toCancelIds).toEqual([]);
+    expect(after.previousReservationIds).toEqual([link.nbiReservationId]);
+    const [a] = await alerts(NBI_ALERT_KINDS.cancelByHand);
+    expect(a.title).toBe(`Cancel Mere's function's old booking in Now Book It yourself (${dayLabel(DAY)})`);
+    // Not sent again on the next run.
+    const cancels = () => fake.writes().filter(w => w.path.endsWith("/cancel")).length;
+    const before = cancels();
+    await reconcileBooking(OWNER, id);
+    expect(cancels()).toBe(before);
+  });
+
+  it("a replaced booking Now Book It was changing at the same moment is cancelled on the next run", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    const [link] = await linksOf(id);
+    fake.failNext({ method: "PATCH", status: 409, body: { detail: "No table can seat 12 at the requested time" } });
+    fake.failNext({ method: "POST", pathIncludes: "/cancel", status: 409, body: { detail: "The reservation was changed by a concurrent request" } });
+    await setEvent(id, { eventDate: at(DAY2, "18:00"), eventEndDate: at(DAY2, "21:00") });
+    expect((await reconcileBooking(OWNER, id)).outcome).toBe("retry");
+    expect((await linksOf(id))[0].toCancelIds).toEqual([link.nbiReservationId]);
+    expect(live()).toHaveLength(2);
+    await reconcileBooking(OWNER, id);
+    expect(live().map(x => x.bookingDateTime)).toEqual([`${DAY2}T18:00:00`]);
+    expect((await linksOf(id))[0].toCancelIds).toEqual([]);
+  });
+
   it("a move to a day Now Book It can't take: the old day is cancelled and the owner told", async () => {
     const id = await event();
     await reconcileBooking(OWNER, id);

@@ -326,11 +326,18 @@ function refusal(e: NbiError, d: Pick<DesiredReservation, "partySize" | "section
   if (/selectedOptions|perpax|menu/i.test(said)) return { code: "options", text: `That Now Book It service needs a set menu chosen, which VenueFlow can't do. Choose a different service for this area in Settings → Integrations → Now Book It.${ref}` };
   if (e.kind === "validation" && /partySize|party size|maximum/i.test(said)) return { code: "too_big", text: `Now Book It won't take ${d.partySize} guests in one booking at this venue (more than its largest party). Add it in Now Book It yourself, or split the event across more areas.${ref}` };
   if (e.kind === "conflict") return { code: "no_table", text: `Now Book It has no table free for ${d.partySize} in ${d.sectionName} near ${timeLabel(d.startTime)} on ${dayLabel(d.date)}.${ref}` };
+  if (e.kind === "not_implemented" && /payment/i.test(said)) return { code: "other", text: `${PAID_CHANGE}${ref}` };
   if (e.kind === "not_implemented") return { code: "other", text: `Now Book It doesn't support this yet${e.detail ? `: ${e.detail}` : ""}.${ref}` };
   return { code: "other", text: `Now Book It refused it${e.detail ? `: ${e.detail}` : ""}.${ref}` };
 }
 
 const say = (d: Pick<DesiredReservation, "date" | "sectionName">) => `${dayLabel(d.date)} · ${d.sectionName}`;
+
+const PAID_CHANGE = "Now Book It won't change a booking with a payment on it. Make this change in Now Book It yourself.";
+const PAID_CANCEL = "Now Book It won't cancel a booking with a payment on it. Cancel it in Now Book It yourself.";
+
+/** A deposit, full payment or pre-auth is on the booking. */
+const hasPayment = (r: Pick<Reservation, "paymentDetails">) => !!r.paymentDetails?.state && r.paymentDetails.state !== "None";
 
 /** Alerts come from runs that send for real, and from "Check with Now Book
  *  It" while sending for real (reads only); never from Preview only. */
@@ -542,19 +549,47 @@ async function adoptMoved(run: Run, link: NbiLink, found: Reservation, sent: Sto
 /** Cancel replaced bookings a move left behind. */
 async function cancelLeftovers(run: Run, link: NbiLink): Promise<NbiLink> {
   let left = [...(link.toCancelIds ?? [])];
+  const area = link.sectionName ?? link.sectionId;
   for (const id of [...left]) {
+    let line: SyncLine;
     try {
       await run.ctx.client.cancelReservation(id);
+      line = { action: "cancel", outcome: "ok", linkId: link.id, summary: `${area} · cancelled the booking it replaced` };
     } catch (e) {
-      const k = failureKind(e);
-      if (k === "auth" || k === "maybe_sent" || k === "not_sent") rethrow(e, run);
-      // Already cancelled, gone, started or can't be cancelled: nothing more VenueFlow can do.
+      if (failureKind(e) !== "refused") rethrow(e, run);
+      const ne = e as NbiError;
+      // Kept, and tried again on the next run (before anything else).
+      if (/concurrent/i.test(ne.detail ?? "")) throw new RetryLater(new Date(run.ctx.now.getTime() + 60_000), "Now Book It was changing it at the same moment.");
+      if (ne.kind === "not_implemented") {
+        // Never cancellable by VenueFlow: the owner is told once, and it isn't
+        // sent again (previousReservationIds keeps it).
+        await alertOldBooking(run, link, id, ne);
+        link = await updateLinkRow(run, link.id, { lastError: PAID_CANCEL });
+        line = { action: "cancel", outcome: "failed", linkId: link.id, summary: `${area} · couldn't cancel the booking it replaced: ${PAID_CANCEL}`, httpStatus: ne.status, requestId: ne.requestId };
+      } else {
+        line = { action: "cancel", outcome: "info", linkId: link.id, summary: `${area} · the booking it replaced was already cancelled, started or gone in Now Book It` };
+      }
     }
     left = left.filter(x => x !== id);
     link = await updateLinkRow(run, link.id, { toCancelIds: left });
-    run.lines.push({ action: "cancel", outcome: "ok", linkId: link.id, summary: `${link.sectionName ?? link.sectionId} · cancelled the booking it replaced` });
+    run.lines.push(line);
   }
   return link;
+}
+
+/** A replaced booking Now Book It won't cancel (a payment on it): the owner
+ *  cancels it, so its tables aren't held twice. */
+async function alertOldBooking(run: Run, link: NbiLink, id: string, e: NbiError) {
+  let old: Reservation | null = null;
+  try { old = await run.ctx.client.getReservation(id); } catch (err) { if (failureKind(err) !== "refused") rethrow(err, run); }
+  const day = old?.bookingDateTime ? dayLabel(old.bookingDateTime.slice(0, 10)) : null;
+  await raiseNbiAlert(run.ctx.ownerId, {
+    kind: NBI_ALERT_KINDS.cancelByHand,
+    title: `Cancel ${midSentence(run.who)}'s old booking in Now Book It yourself${day ? ` (${day})` : ""}`,
+    body: `The event changed and VenueFlow added its new booking in Now Book It, but couldn't cancel the old one${day ? ` on ${day}` : ""}${old?.bookingRef ? ` (its reference there: ${old.bookingRef})` : ""}. ${PAID_CANCEL}${e.requestId ? ` (Now Book It reference ${e.requestId})` : ""}`,
+    bookingId: run.data.booking ? run.data.booking.id : null,
+    dedupe: [link.id, id, "cancel"],
+  });
 }
 
 function createBody(run: Run, d: DesiredReservation, slot: ChosenSlot, ref: string) {
@@ -990,6 +1025,9 @@ async function afterRefusedUpdate(run: Run, link: NbiLink, d: DesiredReservation
   }
   if (r.code === "started") return;
   if (/concurrent/i.test(e.detail ?? "")) throw new RetryLater(new Date(run.ctx.now.getTime() + 60_000), "Now Book It was changing it at the same moment.");
+  // Not something a new booking gets round (a payment on it, most likely):
+  // the booking stays as it is, and the owner is told.
+  if (e.kind === "not_implemented") { await refuseUpdate(run, link, d, r, e, c); return; }
   if ((c.date || c.section) && (r.code === "no_table" || r.code === "other" || r.code === "options" || r.code === "too_big")) {
     await makeBeforeBreak(run, link, d, r, e, c);
     return;
@@ -1009,6 +1047,14 @@ async function refuseUpdate(run: Run, link: NbiLink, d: DesiredReservation, r: R
  *  the old one. */
 async function makeBeforeBreak(run: Run, link: NbiLink, d: DesiredReservation, r: Refusal, e: NbiError, c: ReturnType<typeof changesFor>) {
   const sent = sentOf(link)!;
+  // Now Book It may refuse for want of a table before it looks at a payment:
+  // a paid booking is never replaced, as it couldn't be cancelled after.
+  let current: Reservation | null = null;
+  try { current = await run.ctx.client.getReservation(link.nbiReservationId!); } catch (err) { if (failureKind(err) !== "refused") rethrow(err, run); }
+  if (current && hasPayment(current)) {
+    await refuseUpdate(run, link, d, { code: "other", text: PAID_CHANGE }, e, c);
+    return;
+  }
   let found: { slot: ChosenSlot | null } = { slot: null };
   try { found = await findSlot(run, d); } catch (err) { if (failureKind(err) !== "refused") rethrow(err, run); }
   const slot = found.slot;
@@ -1041,7 +1087,7 @@ async function makeBeforeBreak(run: Run, link: NbiLink, d: DesiredReservation, r
     sent: attempt, sentHash: hashFields(fieldsOf(attempt)), observed: observedOf(res), refusedHash: null, driftNote: null, lastError: null, lastErrorKind: null,
   });
   run.touched.add(d.linkKey);
-  run.lines.push({ action: "move", outcome: "ok", linkId: link.id, summary: `${say(d)} · Now Book It wouldn't move the booking (${describeChanges(c, sent, d)}), so VenueFlow added a new one (ref ${res.bookingRef ?? res.id}) and cancelled the old one` });
+  run.lines.push({ action: "move", outcome: "ok", linkId: link.id, summary: `${say(d)} · Now Book It wouldn't move the booking (${describeChanges(c, sent, d)}), so VenueFlow added a new one (ref ${res.bookingRef ?? res.id})` });
   link = await cancelLeftovers(run, link);
   await patchStatus(run, link, d);
 }
