@@ -38,7 +38,8 @@ type Row = {
 
 /** Unsaved changes kept when the owner moves to another part of Settings and
  *  back (this card unmounts). Restored only if nothing changed meanwhile,
- *  including the Now Book It venue and system (key) they were made for. */
+ *  including the Now Book It venue and system (key) they were made for.
+ *  Changes made before any venue was saved come back for the first one. */
 let keptDraft: { baseline: string; rows: Row[]; key: string | null } | null = null;
 
 const fmtWhen = (d: Date | string | null | undefined) =>
