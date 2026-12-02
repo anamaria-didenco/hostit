@@ -550,6 +550,32 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect((await alerts(NBI_ALERT_KINDS.changed)).map(a => !!a.readAt)).toEqual([true]);
   });
 
+  it("a booking cancelled in Now Book It isn't added again in another area either, until the owner presses Send now", async () => {
+    const id = await event();
+    await reconcileBooking(OWNER, id);
+    const [link] = await linksOf(id);
+    await fake.fetch(`http://127.0.0.1:5491/api/reservations/venue/1001/reservation/${link.nbiReservationId}/cancel`, { method: "POST", headers: { authorization: `Bearer ${DEMO_KEY}` } });
+    await nbiDailySweep({ ownerId: OWNER });
+    expect((await linksOf(id))[0].state).toBe("nbi_cancelled");
+    // Someone changes the event's space before it is cancelled in VenueFlow.
+    await setEvent(id, { spaceName: "Restaurant" });
+    const preview = await reconcileBooking(OWNER, id, { forcePreview: true });
+    expect(preview.lines.filter(l => l.outcome === "would")).toEqual([]);
+    const r = await reconcileBooking(OWNER, id);
+    expect(r.lines.map(l => l.summary).join("\n")).toMatch(/Main Dining · not added: the booking in Courtyard was cancelled in Now Book It\. Press "Send now"/);
+    expect(posts()).toHaveLength(1);
+    expect(live()).toEqual([]);
+    // "Send now": the owner says it should go.
+    await reconcileBooking(OWNER, id, { retryRefused: true, checkAreas: true, explicitSend: true });
+    expect(live().map(x => x.requestedSectionId)).toEqual(["section_main"]);
+    expect((await linksOf(id)).map(l => l.state)).toEqual(["cancelled", "live"]);
+    expect((await alerts(NBI_ALERT_KINDS.changed)).map(a => !!a.readAt)).toEqual([true]);
+    // A later change of area is a move as usual.
+    await setEvent(id, { spaceName: "Courtyard" });
+    await reconcileBooking(OWNER, id);
+    expect(live().map(x => x.requestedSectionId)).toEqual(["section_courtyard"]);
+  });
+
   it("a create whose answer was lost is found and adopted, never sent twice", async () => {
     const id = await event();
     fake.failNext({ status: 0, method: "POST", pathIncludes: "/reservation", dropAfterHandling: true });

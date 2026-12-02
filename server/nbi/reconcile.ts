@@ -1292,11 +1292,14 @@ async function liveRun(run: Run) {
     await settleAfterRun(run);
     return;
   }
-  // "Send now": what Now Book It refused before is tried again.
+  // "Send now": what Now Book It refused before is tried again, and a
+  // booking cancelled in Now Book It in an area the event no longer uses
+  // stops holding the new area back.
   if (run.opts.retryRefused) {
     for (const l of [...run.links.values()].filter(x => x.connectionKey === ctx.connectionKey && x.state === "failed")) {
       await updateLinkRow(run, l.id, { state: "cancelled" });
     }
+    for (const l of replacedCancels(run)) await updateLinkRow(run, l.id, { state: "cancelled" });
   }
   const wanted = new Map(plan.reservations.map(d => [d.linkKey, d]));
   const byKey = new Map(active().map(l => [l.linkKey, l]));
@@ -1327,6 +1330,11 @@ async function liveRun(run: Run) {
     const blocked = blockedKey(run, d.linkKey);
     if (blocked === "nbi_cancelled") {
       run.lines.push({ action: "skip", outcome: "info", summary: `${say(d)} · cancelled in Now Book It, so not added again. Press "Send again" on the event if it should be.` });
+      continue;
+    }
+    const gone = replacedCancels(run)[0];
+    if (gone) {
+      run.lines.push({ action: "skip", outcome: "info", summary: notAddedFor(d, gone) });
       continue;
     }
     if (blocked === "refused" && !run.opts.retryRefused) {
@@ -1362,6 +1370,17 @@ function heldBack(run: Run, active: NbiLink[]): boolean {
 function latestFailed(run: Run, key: string): NbiLink | undefined {
   return [...run.links.values()].filter(l => l.connectionKey === run.ctx.connectionKey && l.linkKey === key && l.state === "failed").sort((a, b) => b.id - a.id)[0];
 }
+
+/** This connection's bookings cancelled in Now Book It's diary, in areas the
+ *  event no longer uses: a new area isn't added by itself in their place
+ *  (the owner was told VenueFlow won't add it again) until "Send now". */
+function replacedCancels(run: Run): NbiLink[] {
+  const keys = new Set(run.plan.reservations.map(d => d.linkKey));
+  return [...run.links.values()].filter(l => l.connectionKey === run.ctx.connectionKey && l.state === "nbi_cancelled" && !keys.has(l.linkKey));
+}
+
+const notAddedFor = (d: DesiredReservation, gone: NbiLink) =>
+  `${say(d)} · not added: the booking in ${gone.sectionName ?? gone.sectionId} was cancelled in Now Book It. Press "Send now" on the event if it should be.`;
 
 /** Why a missing area isn't simply added: cancelled in Now Book It (until
  *  "Send again"), or refused before. */
@@ -1402,6 +1421,8 @@ async function previewRun(run: Run) {
       continue;
     }
     if (blockedKey(run, d.linkKey) === "nbi_cancelled") { run.lines.push({ action: "skip", outcome: "info", summary: `${say(d)} · cancelled in Now Book It, so not added again` }); continue; }
+    const gone = run.opts.retryRefused ? undefined : replacedCancels(run)[0];
+    if (gone) { run.lines.push({ action: "skip", outcome: "info", summary: notAddedFor(d, gone) }); continue; }
     if (d.sendFrom && d.sendFrom > run.today) { would(`${say(d)} · would send it from ${dayLabel(d.sendFrom)} (Now Book It doesn't take bookings that far ahead yet)`, "wait"); continue; }
     let found: { slot: ChosenSlot | null; dayHasServices: boolean };
     try {
