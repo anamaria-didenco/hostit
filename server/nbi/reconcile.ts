@@ -1226,6 +1226,11 @@ async function liveRun(run: Run) {
   const byKey = new Map(active().map(l => [l.linkKey, l]));
   const missing = plan.reservations.filter(d => !byKey.has(d.linkKey));
   const extra = active().filter(l => !wanted.has(l.linkKey));
+  // A space of the event can't be worked out (renamed, deleted or unlinked in
+  // Settings) and its area was sent: the guests can't be split right, so
+  // nothing is changed, added or cancelled until it is put right (the to-do
+  // says so). A space that was never sent doesn't hold the others back.
+  const held = heldBack(run, active());
   // A different area for the event: move the booking rather than cancel and
   // re-add (only when every space was worked out).
   const pairs: [NbiLink, DesiredReservation][] = [];
@@ -1237,7 +1242,7 @@ async function liveRun(run: Run) {
   }
   for (const [l, d] of pairs) await update(run, l, d);
 
-  for (const d of plan.reservations) {
+  for (const d of held ? [] : plan.reservations) {
     if (pairs.some(p => p[1] === d)) continue;
     const link = byKey.get(d.linkKey);
     if (link && link.state === "live" && link.nbiReservationId) { await update(run, link, d); await patchStatus(run, run.links.get(link.id)!, d); continue; }
@@ -1272,6 +1277,12 @@ async function liveRun(run: Run) {
   await settleAfterRun(run);
 }
 
+/** A space can't be worked out while an area the event had is still in Now
+ *  Book It (or waiting to be sent): its changes are held back. */
+function heldBack(run: Run, active: NbiLink[]): boolean {
+  return run.plan.freeze && active.some(l => !run.plan.reservations.some(d => d.linkKey === l.linkKey));
+}
+
 function latestFailed(run: Run, key: string): NbiLink | undefined {
   return [...run.links.values()].filter(l => l.connectionKey === run.ctx.connectionKey && l.linkKey === key && l.state === "failed").sort((a, b) => b.id - a.id)[0];
 }
@@ -1304,7 +1315,9 @@ async function previewRun(run: Run) {
     return;
   }
   const byKey = new Map(active.map(l => [l.linkKey, l]));
-  for (const d of plan.reservations) {
+  const held = heldBack(run, active);
+  if (held) run.lines.push({ action: "skip", outcome: "info", summary: `${plan.problems[0]?.message ?? "A space of this event can't be worked out."} Until then, VenueFlow leaves its Now Book It bookings as they are.` });
+  for (const d of held ? [] : plan.reservations) {
     const link = byKey.get(d.linkKey);
     const sent = link ? sentOf(link) : null;
     if (sent && link?.nbiReservationId) {

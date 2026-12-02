@@ -589,6 +589,41 @@ d("Now Book It: reconcile against the fake (DB)", () => {
     expect((await alerts(NBI_ALERT_KINDS.needsMapping)).map(a => !!a.readAt)).toEqual([true]);
   });
 
+  for (const how of ["renamed", "deleted", "unlinked"] as const) {
+    it(`one space of a two-area event ${how} in Settings: neither booking is changed until it is put right`, async () => {
+      const x = await db();
+      const [snug] = await x.insert(eventSpaces).values({ ownerId: OWNER, name: "Snug", maxCapacity: 16 }).returning();
+      await x.insert(nbiAreaMappings).values({ ownerId: OWNER, spaceId: snug.id, spaceName: "Snug", connectionKey: KEY, sectionId: "section_courtyard", sectionName: "Courtyard", includeDiaryOnlyTables: true });
+      const id = await event({ spaceName: "Snug, Restaurant", guestCount: 20 });
+      await reconcileBooking(OWNER, id);
+      const parties = () => live().map(r => [r.requestedSectionId, r.partySize]).sort();
+      expect(parties()).toEqual([["section_courtyard", 8], ["section_main", 12]]);
+      if (how === "renamed") await x.update(eventSpaces).set({ name: "Snug Bar" }).where(eq(eventSpaces.id, snug.id));
+      if (how === "deleted") await x.delete(eventSpaces).where(eq(eventSpaces.id, snug.id));
+      if (how === "unlinked") await x.delete(nbiAreaMappings).where(eq(nbiAreaMappings.spaceId, snug.id));
+      const before = fake.writes().length;
+      const preview = await reconcileBooking(OWNER, id, { forcePreview: true });
+      expect(preview.lines.filter(l => l.outcome === "would")).toEqual([]);
+      expect(preview.lines.map(l => l.summary).join("\n")).toMatch(/leaves its Now Book It bookings as they are/);
+      await setEvent(id, { guestCount: 22 });
+      await reconcileBooking(OWNER, id);
+      expect(fake.writes().length).toBe(before);
+      expect(parties()).toEqual([["section_courtyard", 8], ["section_main", 12]]);
+      const [todo] = await alerts(NBI_ALERT_KINDS.needsMapping);
+      expect(todo.body).toMatch(/hasn't cancelled or changed anything/);
+      await x.delete(eventSpaces).where(eq(eventSpaces.id, snug.id));
+    });
+  }
+
+  it("a space that was never linked to an area doesn't hold back changes to the area that was sent", async () => {
+    const id = await event({ spaceName: "Courtyard, Garden", guestCount: 10 });
+    await reconcileBooking(OWNER, id);
+    expect(live().map(r => r.partySize)).toEqual([10]);
+    await setEvent(id, { eventDate: at(DAY, "18:30"), eventEndDate: at(DAY, "21:30") });
+    await reconcileBooking(OWNER, id);
+    expect(live().map(r => r.bookingDateTime)).toEqual([`${DAY}T18:30:00`]);
+  });
+
   it("an area no longer used is cancelled only when every space was worked out", async () => {
     const id = await event({ spaceName: "Courtyard, Restaurant", guestCount: 20 });
     await reconcileBooking(OWNER, id);
