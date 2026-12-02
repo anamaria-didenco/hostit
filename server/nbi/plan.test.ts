@@ -192,6 +192,20 @@ describe("planNbi: lifecycle", () => {
     // Once this connection has its own booking for it, it's managed as usual.
     expect(planNbi(input({ booking: booking({ nbiBookingId: "88112" }), hasLinks: true })).kind).toBe("send");
   });
+
+  it("an event confirmed before Send for real waits for the owner to choose it", () => {
+    const liveSince = new Date("2027-01-20T00:00:00Z");
+    const early = booking({ confirmedAt: new Date("2027-01-10T00:00:00Z") });
+    expect(planNbi(input({ booking: early, liveSince }))).toMatchObject({ kind: "leave", reason: "before_live", reservations: [] });
+    // Chosen ("Send existing events", "Send now"), or already sent: as usual.
+    expect(planNbi(input({ booking: early, liveSince, explicitSend: true })).kind).toBe("send");
+    expect(planNbi(input({ booking: early, liveSince, hasLinks: true })).kind).toBe("send");
+    // Confirmed since, or no Send for real: as usual.
+    expect(planNbi(input({ booking: booking({ confirmedAt: new Date("2027-01-25T00:00:00Z") }), liveSince })).kind).toBe("send");
+    expect(planNbi(input({ booking: early, liveSince: null })).kind).toBe("send");
+    // A tentative event still says why it isn't sent.
+    expect(planNbi(input({ booking: { ...early, status: "tentative" }, liveSince })).reason).toBe("not_confirmed");
+  });
 });
 
 describe("planNbi: guests", () => {

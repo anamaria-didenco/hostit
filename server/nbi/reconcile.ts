@@ -173,7 +173,7 @@ export async function loadBookingData(ownerId: number, bookingId: number): Promi
     booking: {
       id: b.id, ownerId: b.ownerId, status: b.status, leadId: b.leadId, contactId: b.contactId, firstName: b.firstName, lastName: b.lastName, email: b.email,
       eventType: b.eventType, eventDate: b.eventDate, eventEndDate: b.eventEndDate, guestCount: b.guestCount, finalGuestCount: b.finalGuestCount,
-      spaceName: b.spaceName, nbiBookingId: b.nbiBookingId,
+      spaceName: b.spaceName, nbiBookingId: b.nbiBookingId, confirmedAt: b.confirmedAt,
     },
     phone,
     runsheetEndTime: rs?.end?.trim() || null,
@@ -181,7 +181,7 @@ export async function loadBookingData(ownerId: number, bookingId: number): Promi
   };
 }
 
-export function planFor(ctx: NbiContext, data: BookingData, bookingId: number): NbiPlan {
+export function planFor(ctx: NbiContext, data: BookingData, bookingId: number, opts: { explicitSend?: boolean } = {}): NbiPlan {
   const mine = data.links.filter(l => l.connectionKey === ctx.connectionKey);
   return planNbi({
     bookingId,
@@ -197,6 +197,9 @@ export function planFor(ctx: NbiContext, data: BookingData, bookingId: number): 
     horizonDays: ctx.row.horizonDays ?? null,
     eventServiceIds: ctx.services.filter(s => s.isEvent).map(s => s.serviceId),
     hasLinks: mine.length > 0,
+    // Only while sending for real: Preview only shows every confirmed event.
+    liveSince: ctx.row.mode === "live" ? ctx.row.liveSince ?? null : null,
+    explicitSend: !!opts.explicitSend,
   });
 }
 
@@ -215,6 +218,9 @@ export type ReconcileOptions = ContextOptions & {
    *  can still be booked online, raises its alert. Nothing is ever written to
    *  Now Book It. */
   recordChecks?: boolean;
+  /** The owner chose this event ("Send existing events", "Send now", "Send
+   *  again"): sent even if it was confirmed before "Send for real". */
+  explicitSend?: boolean;
 };
 
 export type ReconcileResult = {
@@ -1171,7 +1177,7 @@ export async function reconcileBooking(ownerId: number, bookingId: number, opts:
   const ctx = await loadContext(ownerId, opts);
   if (!("client" in ctx)) return { outcome: ctx.outcome, message: ctx.message, lines: [], plan: null, preview: true };
   const data = await loadBookingData(ownerId, bookingId);
-  const plan = planFor(ctx, data, bookingId);
+  const plan = planFor(ctx, data, bookingId, { explicitSend: opts.explicitSend });
   const run: Run = {
     ctx, data, plan, opts, lines: [], links: new Map(data.links.map(l => [l.id, l])), touched: new Set(),
     today: localStamp(ctx.now, ctx.tz).slice(0, 10), who: eventName(data.booking?.firstName),

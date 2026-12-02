@@ -48,6 +48,7 @@ export const NOTES_MAX = 1000;
 /** Now Book It's own limit on one booking. */
 export const MAX_PARTY = 1000;
 const DAY_MS = 86_400_000;
+export const BEFORE_LIVE_MESSAGE = "Confirmed before sending to Now Book It was turned on, so VenueFlow doesn't send it by itself. If it isn't in Now Book It yet, press \"Send now\", or send it from \"Send existing events\" in Settings → Integrations → Now Book It.";
 
 // ─── Input ───────────────────────────────────────────────────────────────────
 
@@ -65,6 +66,8 @@ export type PlanBooking = {
   finalGuestCount: number | null;
   spaceName: string | null;
   nbiBookingId: string | null;
+  /** When the event was first confirmed (bookings.confirmedAt). */
+  confirmedAt?: Date | string | null;
 };
 
 export type PlanSpace = { id: number; name: string; maxCapacity: number | null };
@@ -106,6 +109,12 @@ export type PlanInput = {
   eventServiceIds: string[];
   /** This connection has sent (or tried to send) something for this event. */
   hasLinks: boolean;
+  /** When "Send for real" was turned on (only while it is on). An event
+   *  confirmed before then, with nothing sent yet, waits for the owner to
+   *  choose it: she may have added it to Now Book It by hand already. */
+  liveSince?: Date | string | null;
+  /** The owner chose this event ("Send existing events", "Send now"). */
+  explicitSend?: boolean;
 };
 
 // ─── Output ──────────────────────────────────────────────────────────────────
@@ -166,7 +175,7 @@ export type PlanProblemCode =
 export type PlanProblem = { code: PlanProblemCode; message: string };
 
 export type PlanReason =
-  | "deleted" | "cancelled" | "imported" | "legacy" | "finished" | "past" | "not_confirmed"
+  | "deleted" | "cancelled" | "imported" | "legacy" | "finished" | "past" | "not_confirmed" | "before_live"
   | "date_only" | "no_space" | "not_mapped" | "no_guests" | "no_contact" | "no_name" | "ok";
 
 export type NbiPlan = {
@@ -427,6 +436,16 @@ export function planNbi(input: PlanInput): NbiPlan {
   if (b.status !== "confirmed") {
     const p: PlanProblem = { code: "not_confirmed", message: "The event isn't confirmed any more. Its Now Book It booking was left as it is: cancel it in Now Book It if it isn't going ahead." };
     return leave(bookingId, "not_confirmed", hasLinks ? p.message : "Only confirmed events are sent to Now Book It.", hasLinks ? [p] : []);
+  }
+  // Confirmed before "Send for real" was turned on and never sent: no
+  // automatic backfill. The owner sends it from "Send existing events" or
+  // with "Send now", so one she typed into Now Book It herself isn't doubled.
+  if (!hasLinks && !input.explicitSend && input.liveSince && b.confirmedAt) {
+    const confirmed = new Date(b.confirmedAt).getTime();
+    const since = new Date(input.liveSince).getTime();
+    if (Number.isFinite(confirmed) && Number.isFinite(since) && confirmed < since) {
+      return leave(bookingId, "before_live", BEFORE_LIVE_MESSAGE);
+    }
   }
 
   // ── Spaces → areas ──

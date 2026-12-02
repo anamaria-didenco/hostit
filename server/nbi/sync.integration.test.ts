@@ -197,6 +197,51 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     expect(await alertsOf("nbi_changed")).toHaveLength(1);
   });
 
+  it("an event confirmed before Send for real is sent only when the owner chooses it", async () => {
+    await connect("off");
+    const before = await event({ confirmedAt: new Date(Date.now() - 3600_000) });
+    await connect("live", { liveSince: new Date(Date.now() - 60_000) });
+    // An ordinary edit queues it, but nothing goes to Now Book It.
+    await (await db()).update(bookings).set({ guestCount: 11 }).where(eq(bookings.id, before));
+    expect(await queued()).toEqual([before]);
+    await drain();
+    expect(fake.writes()).toEqual([]);
+    expect(await linksOf(before)).toEqual([]);
+    // The panel says why, and Send existing events offers it.
+    const s = await owner.nbi.eventStatus({ bookingId: before });
+    expect(s.plan).toMatchObject({ kind: "leave", reason: "before_live" });
+    expect(s.plan!.message).toMatch(/Send now/);
+    const list = await owner.nbi.existingEvents();
+    expect(list.events.find(e => e.bookingId === before)).toMatchObject({ kind: "send", canSend: true });
+    // Checking it (reads only) says what sending would do.
+    const c = await owner.nbi.checkEvent({ bookingId: before });
+    expect(c.lines.map(l => l.summary).join(" ")).toMatch(/would add 11 guests/);
+    expect(fake.writes()).toEqual([]);
+    // Chosen: sent once; later edits follow it as usual.
+    const sent = await owner.nbi.sendExisting({ bookingIds: [before] });
+    expect(sent.results.map(r => r.outcome)).toEqual(["done"]);
+    expect(live()).toHaveLength(1);
+    await (await db()).update(bookings).set({ guestCount: 12 }).where(eq(bookings.id, before));
+    await drain();
+    expect(live()).toHaveLength(1);
+    expect(live()[0].partySize).toBe(12);
+    // An event confirmed after Send for real goes by itself.
+    const after = await event({ firstName: "Hine" });
+    await drain();
+    expect(live()).toHaveLength(2);
+    expect((await linksOf(after))[0].state).toBe("live");
+  });
+
+  it("Send now also sends an event confirmed before Send for real", async () => {
+    await connect("live", { liveSince: new Date(Date.now() - 60_000) });
+    const id = await event({ confirmedAt: new Date(Date.now() - 3600_000) });
+    await drain();
+    expect(live()).toEqual([]);
+    const r = await owner.nbi.sendNow({ bookingId: id });
+    expect(r.ok).toBe(true);
+    expect(live()).toHaveLength(1);
+  });
+
   it("Send now adds the event; the panel then shows it with Now Book It's reference", async () => {
     const id = await event();
     const r = await owner.nbi.sendNow({ bookingId: id });

@@ -168,7 +168,7 @@ export async function sendEventNow(ownerId: number, bookingId: number): Promise<
   const row = await getConnectionRow(ownerId);
   if (row?.mode !== "live") return { ok: false, message: NOT_LIVE, lines: [] };
   if (!(await ownsBooking(ownerId, bookingId))) return { ok: false, message: "Event not found", lines: [] };
-  const r = await reconcileLocked(ownerId, bookingId, { retryRefused: true, checkAreas: true });
+  const r = await reconcileLocked(ownerId, bookingId, { retryRefused: true, checkAreas: true, explicitSend: true });
   if (r.outcome === "retry") await enqueueBookings(ownerId, [bookingId], "retry");
   const lines = r.lines.map(l => ({ outcome: l.outcome, summary: l.summary }));
   if (r.outcome === "paused" || r.outcome === "off") return { ok: false, message: r.message ?? "Sending to Now Book It is paused.", lines };
@@ -488,7 +488,8 @@ export const nbiRouter = router({
     const events = [];
     for (const r of rows.filter(x => !isImportedBooking(x))) {
       const data = await loadBookingData(ownerId, r.id);
-      const plan = planFor(ready, data, r.id);
+      // Listed to be chosen, so planned as if chosen.
+      const plan = planFor(ready, data, r.id, { explicitSend: true });
       const mine = data.links.filter(l => l.connectionKey === ready.connectionKey);
       const sent = mine.filter(l => l.state === "live").length;
       events.push({
@@ -517,7 +518,7 @@ export const nbiRouter = router({
       const results = [];
       for (const id of [...new Set(input.bookingIds)]) {
         if (!(await ownsBooking(ctx.user.id, id))) continue;
-        const r = await reconcileLocked(ctx.user.id, id, { forcePreview: true });
+        const r = await reconcileLocked(ctx.user.id, id, { forcePreview: true, explicitSend: true });
         results.push({ bookingId: id, outcome: r.outcome, message: r.message ?? null, lines: r.lines.map(l => ({ outcome: l.outcome, summary: l.summary })) });
         if (r.outcome === "paused" || r.outcome === "off") break;
       }
@@ -532,7 +533,7 @@ export const nbiRouter = router({
       const results = [];
       for (const id of [...new Set(input.bookingIds)]) {
         if (!(await ownsBooking(ctx.user.id, id))) continue;
-        const r = await reconcileLocked(ctx.user.id, id);
+        const r = await reconcileLocked(ctx.user.id, id, { explicitSend: true });
         if (r.outcome === "retry") await enqueueBookings(ctx.user.id, [id], "retry");
         results.push({ bookingId: id, outcome: r.outcome, message: r.message ?? null, lines: r.lines.map(l => ({ outcome: l.outcome, summary: l.summary })) });
         if (r.outcome === "paused" || r.outcome === "off") break;
@@ -604,7 +605,8 @@ export const nbiRouter = router({
       if (!(await ownsBooking(ctx.user.id, input.bookingId))) throw new TRPCError({ code: "NOT_FOUND", message: "Event not found" });
       const row = await getConnectionRow(ctx.user.id);
       const r = await reconcileLocked(ctx.user.id, input.bookingId, {
-        forcePreview: true, checkAreas: true, checkDrift: true, recordChecks: row?.mode === "live",
+        // What "Send now" would do, for an event confirmed before sending began too.
+        forcePreview: true, checkAreas: true, checkDrift: true, recordChecks: row?.mode === "live", explicitSend: true,
       });
       return { outcome: r.outcome, message: r.message ?? null, lines: r.lines.map(l => ({ outcome: l.outcome, summary: l.summary })) };
     }),
