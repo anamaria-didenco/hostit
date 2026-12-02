@@ -139,6 +139,14 @@ describe("A. views", () => {
     expect(r.signal.kind).toBe("partial");
     expect(viewsOf(r)).toEqual(["open", "all"]);
   });
+  it("11b. client wrote back, then marked as replied: out of Needs reply; a newer email puts it back", () => {
+    const l = lead({ status: "contacted", lastReplyAt: ago(HOUR) } as any);
+    const marked = rowsOf([l], { inbound: { [l.id]: ago(3 * HOUR) } })[0];
+    expect(inView("reply", marked)).toBe(false);
+    const again = rowsOf([l], { inbound: { [l.id]: ago(30 * 60_000) } })[0];
+    expect(inView("reply", again)).toBe(true);
+    expect(again.signal.text).toBe("Client wrote 30m ago");
+  });
   it("12. unanswered with the event 5 days ago: still a reply, marked date passed", () => {
     const r = one({ status: "new", respondedAt: null, createdAt: ago(9 * DAY), eventDate: ago(5 * DAY) });
     expect(inView("reply", r)).toBe(true);

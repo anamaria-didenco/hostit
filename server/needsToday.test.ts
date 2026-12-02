@@ -120,7 +120,7 @@ describe("needsTodayEnquiries", () => {
       expect({ lane: n.lane, text: n.text, sub: n.sub }).toEqual({ lane: lane.lane, text: lane.text, sub: lane.sub });
     }
     expect(byName.get("Jamal Testor")).toMatchObject({ lane: "red", text: "Follow-up overdue · 2d" });
-    expect(byName.get("Kiri Testwell")).toMatchObject({ lane: "amber", text: "Replied 2d ago" });
+    expect(byName.get("Kiri Testwell")).toMatchObject({ lane: "amber", text: "Client wrote 2d ago" });
   });
 });
 
@@ -162,8 +162,8 @@ describe("needsTodayEnquiries: red rows before the cap", () => {
 
   it("says how long the first reply has waited, not when the client last wrote", () => {
     const nikau = needs.reply.find(n => n.leadId === 7)!;
-    // The list's own words stay as they are ("Replied 40m ago")…
-    expect({ lane: nikau.lane, text: nikau.text }).toEqual({ lane: "amber", text: "Replied 40m ago" });
+    // The list's own words stay as they are ("Client wrote 40m ago")…
+    expect({ lane: nikau.lane, text: nikau.text }).toEqual({ lane: "amber", text: "Client wrote 40m ago" });
     // …the card says "Reply overdue · Waiting 3d 1h".
     expect(nikau).toMatchObject({ replyOverdue: true, due: { lane: "red", text: "Reply overdue", sub: "Waiting 3d 1h" } });
   });

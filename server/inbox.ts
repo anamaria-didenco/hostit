@@ -324,12 +324,12 @@ export async function handleInboundEmail(vs: Pick<Venue, "ownerId" | "smtpFromEm
     leadId: match.leadId,
     ownerId,
     type: "email",
-    content: `${who} replied: ${subject}${preview ? `\n\n${preview}` : ""}`,
+    content: `${who} wrote back: ${subject}${preview ? `\n\n${preview}` : ""}`,
   });
   if (opts.notify) {
     await notifyVenue(ownerId, {
       kind: "client_replied",
-      title: `${who} replied: ${subject}`,
+      title: `${who} wrote back: ${subject}`,
       body: preview || undefined,
       leadId: match.leadId,
       dedupeKey: `client_replied:msg:${rowId}`,

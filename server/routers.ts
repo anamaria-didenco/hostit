@@ -6,15 +6,16 @@ import { COOKIE_NAME } from "@shared/const";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
 import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
-import { enforceRateLimit, getRequestIp } from "./_core/rateLimit";
+import { enforceRateLimit, getRequestIp, rateLimit } from "./_core/rateLimit";
 import { eventFormatLabel, budgetRangeLabel } from "@shared/formFields";
-import { PARTIAL_LEAD_NOTE } from "@shared/leadConstants";
+import { PARTIAL_LEAD_NOTE, POSSIBLE_SPAM_NOTE } from "@shared/leadConstants";
 import { fitFnbItems } from "@shared/fnbFit";
 import { smtpTls } from "./smtpTls";
+import { SMTP_TIMEOUTS } from "@shared/emailDelivery";
 import { leadAccessToken, isValidLeadAccessToken } from "./leadToken";
 import { publicBaseUrl } from "./publicUrl";
 import { followUpsRouter } from "./followUpsRouter";
-import { markStaffResponse, markBulkStatusResponse } from "./speedToLead";
+import { advanceAfterReply, recordVenueReply, replyFields } from "./venueReply";
 import { inboxRouter } from "./inboxRouter";
 import { zonedDayBoundUtc } from "@shared/tz";
 import { isProposalLocked, proposalLockedMessage, proposalMoney } from "@shared/proposalTotals";
@@ -24,6 +25,9 @@ import { venueUpdateErrors } from "@shared/settingsValidation";
 import { normaliseTaskPriority } from "@shared/taskFields";
 import { CHECKLIST_ITEM_MAX_CHARS, EVENT_CHECKLIST_CATEGORIES } from "@shared/eventChecklistEdit";
 import { publicVenue } from "./publicVenue";
+import { enquiryEventInstant, isValidEnquiryDateInput, isWallTime } from "@shared/enquiryWallTime";
+import { ENQUIRY_LIMITS, sameEnquiryName } from "@shared/enquiryRules";
+import { IDEMPOTENT_SUBMIT_MS } from "@shared/enquiryTiming";
 
 // Fields on venueSettings that MUST NOT leak through any publicProcedure.
 // SMTP creds, NBI keys + webhook secret, notification email, internal name,
@@ -44,7 +48,7 @@ import {
   getVenueSettings, upsertVenueSettings,
   getEventSpaces, createEventSpace,
   getContacts, getContactById, createContact,
-  getLeads, getLeadById, createLead, completePartialLead, updateLeadStatus, updateLead, markLeadLost,
+  getDb, getLeads, getLeadById, createLead, completePartialLead, updatePartialLeadContact, touchPartialLead, updateLeadStatus, updateLead, markLeadLost,
   getLeadActivity, addLeadActivity,
   getProposals, getProposalById, getProposalByToken, getProposalsByLead, createProposal, updateProposal,
   getBookings, getBookingsByMonth, createBooking,
@@ -131,7 +135,8 @@ async function enforceLeadRateLimit(ctx: any, ownerId: number) {
   } else {
     entry.count += 1;
     if (entry.count > MAX) {
-      throw new Error("Too many submissions from your connection just now — please try again in a few minutes, or email the venue directly and we'll pick it up from there.");
+      // An expected answer, not a failure: no stack in the log for it.
+      throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Too many submissions from your connection just now — please try again in a few minutes, or email the venue directly and we'll pick it up from there." });
     }
   }
 }
@@ -453,6 +458,7 @@ export const appRouter = router({
           host: vs.smtpHost, port, secure,
           auth: { user: vs.smtpUser, pass: vs.smtpPass },
           tls: smtpTls(),
+          ...SMTP_TIMEOUTS,
         } as any);
         await transporter.verify();
         await transporter.sendMail({
@@ -718,16 +724,39 @@ export const appRouter = router({
         // "form opened at" token from leads.formConfig.
         hp: z.string().max(500).optional(),
         formToken: z.string().max(80).optional(),
+        // The lead this page already saved at step 1, and its token, sent
+        // when the visitor went BACK and changed their email (the form sends
+        // them only for a lead saved by this page load, never one restored
+        // after a reload or after START FRESH).
+        leadId: z.number().int().positive().optional(),
+        leadToken: z.string().max(64).optional(),
       }))
       .mutation(async ({ input, ctx }) => {
+        // Counted like any step-1 save, also when it only corrects one.
         await enforceLeadRateLimit(ctx, input.ownerId);
         const { isBotSubmission } = await import('./enquiryForm');
-        // A bot gets a convincing "saved" and nothing is stored.
+        // A bot gets a convincing "saved" and nothing is stored (nor changed).
         if (isBotSubmission(input.ownerId, input.hp, input.formToken)) return { leadId: 0, leadToken: "" };
         const { findContactIdFor } = await import('./leadRetention');
+        const contactId = await findContactIdFor(input.ownerId, input.email, input.phone);
+        // The same visitor correcting step 1 (the token proves this browser
+        // saved that lead): their new details go on that lead, so a mistyped
+        // email doesn't leave an Unfinished enquiry behind. Only while it is
+        // still the untouched partial; otherwise a new lead, as before.
+        if (input.leadId && isValidLeadAccessToken(input.ownerId, input.leadId, input.leadToken)) {
+          const updated = await updatePartialLeadContact(input.leadId, input.ownerId, {
+            firstName: input.firstName,
+            lastName: input.lastName,
+            email: input.email,
+            phone: input.phone,
+            company: input.company,
+            contactId,
+          });
+          if (updated) return { leadId: updated.id, leadToken: leadAccessToken(input.ownerId, updated.id) };
+        }
         const lead = await createLead({
           ownerId: input.ownerId,
-          contactId: await findContactIdFor(input.ownerId, input.email, input.phone),
+          contactId,
           firstName: input.firstName,
           lastName: input.lastName,
           email: input.email,
@@ -772,7 +801,13 @@ export const appRouter = router({
         phone: z.string().max(40).optional(),
         company: z.string().max(200).optional(),
         eventType: z.string().max(100).optional(),
-        eventDate: validDateString.optional(),
+        // A bare "YYYY-MM-DD" (with eventTime when a time was picked), or,
+        // from a form loaded before that, a full timestamp. A day that
+        // doesn't exist ("2026-02-30") is refused, not moved to 2 March.
+        eventDate: z.string().max(40).refine(isValidEnquiryDateInput, { message: "Please enter a valid date" }).optional(),
+        // The picked time as the venue's wall clock ("19:00"), placed in the
+        // venue's time zone with a bare eventDate (not the visitor's zone).
+        eventTime: z.string().max(5).refine(v => v === "" || isWallTime(v), { message: "Please pick a time from the list" }).optional(),
         // The enquirer explicitly chose "no date yet" — kept as its own flag
         // so the board can say "Date TBC" instead of a blank.
         dateFlexible: z.boolean().optional(),
@@ -786,7 +821,9 @@ export const appRouter = router({
         // separate from `message` so they stay queryable per type.
         eventDetail: z.string().max(255).optional(),
         invoicingNote: z.string().max(255).optional(),
-        message: z.string().max(5000).optional(),
+        // The visitor's box takes 5000 characters; the rest is room for the
+        // venue's own questions and the lines the form adds.
+        message: z.string().max(ENQUIRY_LIMITS.messageTotal).optional(),
         source: z.string().max(100).optional(),
         // Ad-click attribution, read by the embed loader from the parent
         // page's URL at load time (the iframe can't see it — cross-origin)
@@ -820,6 +857,32 @@ export const appRouter = router({
           ? await getLeadById(input.leadId, input.ownerId)
           : undefined;
         const partial = claimed && claimed.internalNotes === PARTIAL_LEAD_NOTE && claimed.status === "new" ? claimed : undefined;
+        const sameEmail = (a: string | null | undefined, b: string | null | undefined) => (a ?? "").trim().toLowerCase() === (b ?? "").trim().toLowerCase();
+        // The same enquiry sent again by the one who sent it: the reply was
+        // lost (the phone dropped signal) or a second tab. Received in the
+        // last 30 minutes with this email, and nobody at the venue has
+        // touched it (still "new", no notes). They get back the enquiry
+        // already saved. Nothing is written or emailed, so it isn't counted
+        // against the 5-write limit or bot-checked, and gives no free pass;
+        // its own limit stops a held token being hammered. Later answers
+        // from a second tab are not merged in.
+        const isRepeat = (row: { internalNotes: string | null; status: string | null; email: string | null; updatedAt: Date } | null | undefined): boolean =>
+          !!row && row.internalNotes == null && row.status === "new" && sameEmail(row.email, input.email)
+          && new Date(row.updatedAt).getTime() >= Date.now() - IDEMPOTENT_SUBMIT_MS;
+        // Only what the form needs back: the enquiry's id and token (for the
+        // walkthrough offer) and what to say about their copy. Never the
+        // rest of the row, which staff may have worked on since.
+        type Answer = { id: number; leadToken: string; autoReply: "sent" | "sending" | "none"; autoReplySent: boolean; repeat: boolean };
+        const answer = (id: number, autoReply: Answer["autoReply"], repeat: boolean, autoReplySent = autoReply === "sent"): Answer =>
+          ({ id, leadToken: leadAccessToken(input.ownerId, id), autoReply, autoReplySent, repeat });
+        const repeatAnswer = async (row: NonNullable<typeof claimed>): Promise<Answer> => {
+          if (!rateLimit('enquiry-submit-repeat', `${getRequestIp(ctx?.req)}::${input.ownerId}`, 30, 10 * 60_000)) {
+            throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Too many submissions from your connection just now — please try again in a few minutes, or email the venue directly and we'll pick it up from there." });
+          }
+          const { autoReplyNoteFor } = await import('./enquiryEmails');
+          return answer(row.id, await autoReplyNoteFor(row.id), true);
+        };
+        if (claimed && !partial && isRepeat(claimed)) return repeatAnswer(claimed);
         // Finishing it with the email it was saved with is the second half of
         // one enquiry whose first half, startCapture, already counted against
         // the rate limit. So it isn't counted again, and the timing token is
@@ -828,17 +891,27 @@ export const appRouter = router({
         // request that actually completes the row keeps it. The row is
         // claimed atomically below (completePartialLead), so a burst of
         // submits with one token gets one free completion and the rest are
-        // counted and checked like any other. This is no proof of a person:
-        // startCapture lets a missing timing token through (cached pages), so
-        // a script can get a partial without loading the form. It gains
-        // nothing a plain submit doesn't: one completion per counted write.
-        const sameEmail = (a: string | null | undefined, b: string | null | undefined) => (a ?? "").trim().toLowerCase() === (b ?? "").trim().toLowerCase();
+        // counted and checked like any other (or, once it is received, get
+        // it back as a repeat). This is no proof of a person: startCapture
+        // lets a missing timing token through (cached pages), so a script
+        // can get a partial without loading the form. It gains nothing a
+        // plain submit doesn't: one completion per counted write.
         const finishingOwn = !!partial && sameEmail(partial.email, input.email);
+        // A different email completes the held partial only under the same
+        // name (a corrected email). A new name and a new email is someone
+        // else on a shared device: they get their own lead, and the first
+        // person's partial stays as it was, still alerted.
+        const completing = partial && (finishingOwn || sameEnquiryName(partial, input)) ? partial : undefined;
         if (!finishingOwn) await enforceLeadRateLimit(ctx, input.ownerId);
-        const { isBotSubmission, verifyTurnstile } = await import('./enquiryForm');
+        const { isBotSubmission, verifyTurnstile, venueTimeZone } = await import('./enquiryForm');
         // A bot gets a convincing success and nothing is stored or sent. The
-        // honeypot always counts.
-        if (isBotSubmission(input.ownerId, input.hp, input.formToken, { timingPassed: finishingOwn })) return { id: 0, leadToken: "" } as any;
+        // honeypot counts everywhere but here: finishing your own step-1
+        // lead (which passed it at step 1) with its email. Something filled
+        // the hidden field on the way (an autofill tool, say); the enquiry
+        // is kept, marked as possible spam, rather than dropped behind a
+        // fake success. Only for the request that wins the claim below.
+        const honeypotForgiven = finishingOwn && !!(input.hp ?? "").trim();
+        if (isBotSubmission(input.ownerId, honeypotForgiven ? undefined : input.hp, input.formToken, { timingPassed: finishingOwn })) return { id: 0, leadToken: "" } as any;
         if (!(await verifyTurnstile(input.turnstileToken, getRequestIp(ctx?.req)))) {
           throw new Error("Please complete the quick security check above the button, then send again.");
         }
@@ -849,6 +922,8 @@ export const appRouter = router({
           space = all.find(s => s.id === input.spaceId);
         }
 
+        const vs = (await getVenueSettings(input.ownerId)) ?? null;
+        const tz = venueTimeZone(vs);
         // Link an existing client contact (matched by email or phone) so a
         // returning client's history follows them.
         const { findContactIdFor } = await import('./leadRetention');
@@ -861,7 +936,9 @@ export const appRouter = router({
           phone: input.phone,
           company: input.company,
           eventType: input.eventType,
-          eventDate: input.eventDate ? new Date(input.eventDate) : undefined,
+          // A picked date and time are the venue's wall clock, placed in the
+          // venue's zone; an older form's full timestamp is kept as sent.
+          eventDate: enquiryEventInstant(input.eventDate, input.eventTime, tz) ?? undefined,
           dateFlexible: input.dateFlexible ?? false,
           eventFormat: input.eventFormat,
           budgetRange: input.budgetRange,
@@ -886,329 +963,129 @@ export const appRouter = router({
           ...(space ? { spaceId: space.id, spaceName: space.name } : {}),
         };
 
-        let lead = null;
-        if (partial) {
-          // Completing a lead startCapture already created at step 1 —
-          // update that row rather than insert a second one, and clear the
-          // "Partial" marker. Only while it is still the untouched partial
-          // (a staff note written meanwhile is theirs, not ours to erase),
-          // and only for one request: of several racing to finish it, one
-          // gets the row and the others get null.
-          lead = await completePartialLead(partial.id, input.ownerId, leadData);
-        }
-        if (!lead && finishingOwn) {
-          // Another request finished this partial between the read above and
-          // here. This one gets no free pass: counted, and timing-checked.
-          await enforceLeadRateLimit(ctx, input.ownerId);
-          if (isBotSubmission(input.ownerId, input.hp, input.formToken)) return { id: 0, leadToken: "" } as any;
-        }
-        if (!lead) {
+        // Saving the enquiry and queueing its two emails (the New Event
+        // Enquiry to the venue and the visitor's auto-reply, sent once this
+        // has answered: server/enquiryEmails.ts) happen together or not at
+        // all. A failure part way used to leave a saved enquiry with no
+        // emails, and the visitor's retry then found it "already received",
+        // so the venue was never told.
+        const { queueEnquiryEmails, promisedAutoReply, markPartialAlertRead, sendEnquiryEmailsSoon } = await import('./enquiryEmails');
+        const db = await getDb();
+        if (!db) throw new Error("Could not save — please try again.");
+        type Saved = { lead: NonNullable<Awaited<ReturnType<typeof createLead>>>; finishedPartial: boolean; queued: Awaited<ReturnType<typeof queueEnquiryEmails>> };
+        type Outcome = { saved: Saved } | { lost: true };
+        const outcome: Outcome = await db.transaction(async (tx): Promise<Outcome> => {
+          let lead = null;
+          let finishedPartial = false;
+          if (completing) {
+            // Completing a lead startCapture already created at step 1 —
+            // update that row rather than insert a second one, and clear the
+            // "Partial" marker. Only while it is still the untouched partial
+            // (a staff note written meanwhile is theirs, not ours to erase),
+            // and only for one request: of several racing to finish it, one
+            // gets the row and the others get null.
+            lead = await completePartialLead(completing.id, input.ownerId, leadData, { internalNotes: honeypotForgiven ? POSSIBLE_SPAM_NOTE : null }, tx);
+            finishedPartial = !!lead;
+          }
+          // Another request finished this partial first (the same SUBMIT
+          // sent twice, with the same or the corrected email): decided below,
+          // outside this.
+          if (!lead && completing) return { lost: true };
           // No leadId (or its row vanished) — startCapture never ran, or
           // failed. Either way a submission is never silently lost: insert
           // fresh, exactly as before this feature existed.
-          lead = await createLead(leadData);
-        }
-
-        // Send notification email to venue owner if they have configured one
-        try {
-          const { getDb } = await import('./db');
-          const { venueSettings } = await import('../drizzle/schema');
-          const { eq } = await import('drizzle-orm');
-          const db = await getDb();
-          if (db) {
-            const [vs] = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, input.ownerId)).limit(1);
-            if (vs?.notificationEmail && vs?.smtpHost && vs?.smtpUser && vs?.smtpPass) {
-              console.log(`[LeadSubmit] Sending notification to ${vs.notificationEmail} via ${vs.smtpHost}:${vs.smtpPort ?? 587}`);
-              const nodemailer = await import('nodemailer');
-              const port = vs.smtpPort ?? 587;
-              const secure = (vs.smtpSecure ?? 0) === 1 || port === 465;
-              const transporter = nodemailer.default.createTransport({
-                host: vs.smtpHost,
-                port,
-                secure,
-                auth: { user: vs.smtpUser, pass: vs.smtpPass },
-                tls: smtpTls(),
-              } as any);
-              // Internal "new enquiry" alert — brand the sender name as
-              // VenueFlowHQ so it reads as a system notification rather than a
-              // bare mailbox address (which is what shows when smtpFromName is
-              // blank). The From address stays the authenticated SMTP mailbox.
-              const fromName = 'VenueFlowHQ';
-              const fromEmail = vs.smtpFromEmail ?? vs.smtpUser;
-              const clientName = [input.firstName, input.lastName].filter(Boolean).join(' ');
-              // Format event date as "Saturday 12 April 2026"
-              const formattedEventDate = input.eventDate
-                ? (() => {
-                    // input.eventDate may be either "YYYY-MM-DD" or a full ISO timestamp.
-                    // For bare dates, anchor to local midnight to avoid UTC-shift; for ISO,
-                    // use as-is (stored time is already meaningful).
-                    // A bare "YYYY-MM-DD" parses as date-only; a timestamp is shown in NZ time.
-                    return formatEventDate(String(input.eventDate), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }, DEFAULT_VENUE_TZ);
-                  })()
-                : null;
-
-              // Escape every attacker-controlled value before interpolating it
-              // into the notification email HTML. `input.*` comes straight from
-              // the public enquiry form, and the on-day rows can contain prior
-              // public enquiry text.
-              const { escapeHtml: esc } = await import('./sanitizeHtml');
-              // Check for existing bookings/leads on the same event date
-              let existingOnDayHtml = '';
-              if (input.eventDate) {
-                try {
-                  const { bookings: bTable, leads: lTable } = await import('../drizzle/schema');
-                  const { and, gte, lt } = await import('drizzle-orm');
-                  // Compute the calendar day window regardless of whether input.eventDate
-                  // is "YYYY-MM-DD" or a full ISO timestamp. A bare date must be
-                  // anchored to local midnight (not UTC), otherwise in NZ (UTC+12/13)
-                  // the window lands on the previous day and the clash check is wrong.
-                  const eventD = /^\d{4}-\d{2}-\d{2}$/.test(String(input.eventDate))
-                    ? new Date(String(input.eventDate) + 'T00:00:00')
-                    : new Date(input.eventDate);
-                  const dayStart = new Date(eventD.getFullYear(), eventD.getMonth(), eventD.getDate(), 0, 0, 0);
-                  const dayEnd = new Date(eventD.getFullYear(), eventD.getMonth(), eventD.getDate(), 23, 59, 59);
-                  const [existingBookings, existingLeads] = await Promise.all([
-                    db.select().from(bTable).where(
-                      and(eq(bTable.ownerId, input.ownerId), gte(bTable.eventDate, dayStart), lt(bTable.eventDate, dayEnd))
-                    ),
-                    db.select().from(lTable).where(
-                      and(eq(lTable.ownerId, input.ownerId), gte(lTable.eventDate as any, dayStart), lt(lTable.eventDate as any, dayEnd))
-                    ),
-                  ]);
-                  // Build a lookup from status key → custom label using venue's stored customStatuses
-                  const customStatusLabels: Record<string, string> = {};
-                  try {
-                    const rawStatuses = vs.customStatuses ? JSON.parse(vs.customStatuses as string) : [];
-                    for (const s of rawStatuses) customStatusLabels[s.key] = s.label;
-                  } catch { /* ignore */ }
-                  const statusLabel = (s: string) => customStatusLabels[s] ?? s.replace(/_/g, ' ').replace(/\b\w/g, (c: string) => c.toUpperCase());
-                  const statusColor: Record<string, string> = {
-                    confirmed: '#16a34a', booked: '#16a34a',
-                    negotiating: '#d97706', tentative: '#d97706',
-                    proposal_sent: '#f59e0b', function_pack_sent: '#facc15',
-                    new: '#6b7280', contacted: '#3b82f6',
-                    cancelled: '#dc2626', lost: '#6b7280',
-                  };
-                  const bookingRows = existingBookings
-                    .filter(b => b.status !== 'cancelled')
-                    .map(b => `<tr style="border-bottom:1px solid #f3f4f6">
-                      <td style="padding:5px 8px;font-size:13px">${esc(b.firstName)} ${esc(b.lastName ?? '')}</td>
-                      <td style="padding:5px 8px;font-size:13px">${esc(b.eventType ?? '—')}</td>
-                      <td style="padding:5px 8px;font-size:13px">${b.spaceName ? `<span style="color:#6b7280">${esc(b.spaceName)}</span>` : '—'}</td>
-                      <td style="padding:5px 8px;font-size:13px">${esc(b.guestCount ?? '—')} guests</td>
-                      <td style="padding:5px 8px;font-size:12px"><span style="background:${statusColor[b.status] ?? '#6b7280'};color:#fff;padding:2px 7px;border-radius:3px;font-weight:600">${esc(statusLabel(b.status))}</span></td>
-                    </tr>`);
-                  const leadRows = existingLeads
-                    .filter((l: any) => l.id !== lead?.id && !['lost','cancelled'].includes(l.status))
-                    .map((l: any) => `<tr style="border-bottom:1px solid #f3f4f6">
-                      <td style="padding:5px 8px;font-size:13px">${esc(l.firstName)} ${esc(l.lastName ?? '')}</td>
-                      <td style="padding:5px 8px;font-size:13px">${esc(l.eventType ?? '—')}</td>
-                      <td style="padding:5px 8px;font-size:13px">${(l as any).spaceName ? `<span style="color:#6b7280">${esc((l as any).spaceName)}</span>` : '—'}</td>
-                      <td style="padding:5px 8px;font-size:13px">${esc(l.guestCount ?? '—')} guests</td>
-                      <td style="padding:5px 8px;font-size:12px"><span style="background:${statusColor[l.status] ?? '#6b7280'};color:#fff;padding:2px 7px;border-radius:3px;font-weight:600">${esc(statusLabel(l.status))} (enquiry)</span></td>
-                    </tr>`);
-                  const allRows = [...bookingRows, ...leadRows];
-                  if (allRows.length > 0) {
-                    existingOnDayHtml = `
-                    <div style="margin-top:16px;background:#fef3c7;border:1px solid #fbbf24;border-radius:6px;padding:12px 14px">
-                      <div style="font-size:12px;font-weight:700;color:#92400e;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px">⚠ You Already Have ${allRows.length} Event${allRows.length > 1 ? 's' : ''} on This Day</div>
-                      <table style="width:100%;border-collapse:collapse">
-                        <thead><tr style="background:#fde68a">
-                          <th style="padding:4px 8px;font-size:11px;text-align:left;color:#78350f">Name</th>
-                          <th style="padding:4px 8px;font-size:11px;text-align:left;color:#78350f">Type</th>
-                          <th style="padding:4px 8px;font-size:11px;text-align:left;color:#78350f">Space / Room</th>
-                          <th style="padding:4px 8px;font-size:11px;text-align:left;color:#78350f">Guests</th>
-                          <th style="padding:4px 8px;font-size:11px;text-align:left;color:#78350f">Status</th>
-                        </tr></thead>
-                        <tbody>${allRows.join('')}</tbody>
-                      </table>
-                    </div>`;
-                  }
-                } catch (checkErr) {
-                  console.warn('[LeadSubmit] Could not check existing bookings:', checkErr);
-                }
-              }
-
-              const rows = [
-                input.email && `<tr><td style="padding:4px 0;color:#666;font-size:14px;width:130px">Email</td><td style="padding:4px 0;font-size:14px"><a href="mailto:${esc(input.email)}">${esc(input.email)}</a></td></tr>`,
-                input.phone && `<tr><td style="padding:4px 0;color:#666;font-size:14px">Phone</td><td style="padding:4px 0;font-size:14px">${esc(input.phone)}</td></tr>`,
-                input.company && `<tr><td style="padding:4px 0;color:#666;font-size:14px">Company</td><td style="padding:4px 0;font-size:14px">${esc(input.company)}</td></tr>`,
-                input.eventType && `<tr><td style="padding:4px 0;color:#666;font-size:14px">Event type</td><td style="padding:4px 0;font-size:14px">${esc(input.eventType)}</td></tr>`,
-                formattedEventDate && `<tr><td style="padding:4px 0;color:#666;font-size:14px">Event date</td><td style="padding:4px 0;font-size:14px;font-weight:bold;color:#2D4A3E">${esc(formattedEventDate)}</td></tr>`,
-                input.guestCount && `<tr><td style="padding:4px 0;color:#666;font-size:14px">Guests</td><td style="padding:4px 0;font-size:14px">${esc(input.guestCount)}</td></tr>`,
-                input.eventFormat && `<tr><td style="padding:4px 0;color:#666;font-size:14px">Format</td><td style="padding:4px 0;font-size:14px">${esc(eventFormatLabel(input.eventFormat) ?? input.eventFormat)}</td></tr>`,
-                input.budgetRange && `<tr><td style="padding:4px 0;color:#666;font-size:14px">Budget</td><td style="padding:4px 0;font-size:14px;font-weight:bold;color:#2D4A3E">${esc(budgetRangeLabel(input.budgetRange) ?? input.budgetRange)}</td></tr>`,
-                input.budget && `<tr><td style="padding:4px 0;color:#666;font-size:14px">Budget</td><td style="padding:4px 0;font-size:14px">$${esc(input.budget)} NZD</td></tr>`,
-                input.message && `<tr><td style="padding:4px 0;color:#666;font-size:14px;vertical-align:top">Message</td><td style="padding:4px 0;font-size:14px">${esc(input.message)}</td></tr>`,
-                // Where the enquiry came from — the UTM trail an embedding site
-                // set (or the campaign that drove the click), so the venue can
-                // see which page/ad produced it without opening the CRM.
-                (() => {
-                  const bits = [input.utmSource, input.utmMedium, input.utmCampaign].filter(Boolean).map(v => esc(String(v)));
-                  const label = bits.join(' · ') || (input.source ? esc(String(input.source)) : (input.gclid ? 'Google Ads click' : ''));
-                  return label ? `<tr><td style="padding:4px 0;color:#666;font-size:14px">Source</td><td style="padding:4px 0;font-size:14px">${label}</td></tr>` : '';
-                })(),
-              ].filter(Boolean).join('');
-              const html = `<div style="font-family:sans-serif;max-width:520px;margin:0 auto">
-  <div style="background:#6b98e7;color:#fff;padding:20px 24px;border-radius:8px 8px 0 0">
-    <div style="font-size:11px;letter-spacing:2px;text-transform:uppercase;opacity:0.8">VenueFlowHQ</div>
-    <div style="font-size:22px;font-weight:bold;margin-top:4px">New Enquiry Received</div>
-    <div style="font-size:15px;opacity:0.9;margin-top:2px">${esc(clientName)}</div>
-  </div>
-  <div style="background:#fff;border:1px solid #e5e7eb;border-top:none;padding:20px 24px;border-radius:0 0 8px 8px">
-    <table style="width:100%;border-collapse:collapse">${rows}</table>
-    ${existingOnDayHtml}
-    <div style="margin-top:16px;padding-top:16px;border-top:1px solid #f3f4f6;font-size:12px;color:#9ca3af">
-      This notification was sent by VenueFlowHQ · Log in to your dashboard to respond.
-    </div>
-  </div>
-</div>`;
-              // notificationEmail may hold several addresses separated by commas
-              // or semicolons (e.g. "owner@venue.nz, events@venue.nz") — send to all.
-              const notifyRecipients = String(vs.notificationEmail).split(/[,;]+/).map(s => s.trim()).filter(Boolean);
-              await transporter.sendMail({
-                from: `"${fromName}" <${fromEmail}>`,
-                replyTo: input.email || fromEmail,
-                to: notifyRecipients,
-                subject: `New Event Enquiry: ${clientName}`,
-                html,
-                text: `New Enquiry from ${clientName}\nEmail: ${input.email}\n${input.phone ? 'Phone: ' + input.phone + '\n' : ''}${input.eventType ? 'Event type: ' + input.eventType + '\n' : ''}${formattedEventDate ? 'Event date: ' + formattedEventDate + '\n' : ''}${input.guestCount ? 'Guests: ' + input.guestCount + '\n' : ''}${input.message ? 'Message: ' + input.message : ''}`,
-              });
-              console.log(`[LeadSubmit] Notification email sent to ${notifyRecipients.join(', ')}`);
-            } else {
-              const missing = [];
-              if (!vs?.notificationEmail) missing.push('notificationEmail');
-              if (!vs?.smtpHost) missing.push('smtpHost');
-              if (!vs?.smtpUser) missing.push('smtpUser');
-              if (!vs?.smtpPass) missing.push('smtpPass');
-              if (missing.length) console.log(`[LeadSubmit] Notification email skipped — missing settings: ${missing.join(', ')}`);
-            }
+          if (!lead) lead = await createLead(leadData, tx);
+          // Never a success screen for an enquiry that wasn't saved.
+          if (!lead) throw new Error("Could not save — please try again.");
+          const queued = await queueEnquiryEmails(lead, vs, new Date(), tx);
+          return { saved: { lead, finishedPartial, queued } };
+        });
+        let saved: Saved;
+        if ("lost" in outcome) {
+          // Another request finished this partial between the read above and
+          // here. Received just now with this email, so this is usually the
+          // same SUBMIT sent twice: it gets that enquiry back. Otherwise it
+          // gets no free pass: counted, and checked like any submit (the
+          // honeypot included). A corrected email was counted and checked
+          // above already.
+          const again = await getLeadById(partial!.id, input.ownerId);
+          if (isRepeat(again)) return repeatAnswer(again!);
+          if (finishingOwn) {
+            await enforceLeadRateLimit(ctx, input.ownerId);
+            if (isBotSubmission(input.ownerId, input.hp, input.formToken)) return { id: 0, leadToken: "" } as any;
           }
-        } catch (notifyErr: any) {
-          console.error('[LeadSubmit] Notification email error:', notifyErr?.message ?? notifyErr);
+          saved = await db.transaction(async (tx) => {
+            const lead = await createLead(leadData, tx);
+            if (!lead) throw new Error("Could not save — please try again.");
+            return { lead, finishedPartial: false, queued: await queueEnquiryEmails(lead, vs, new Date(), tx) };
+          });
+        } else {
+          saved = outcome.saved;
         }
+        const { lead, finishedPartial, queued } = saved;
+        if (honeypotForgiven && finishedPartial) console.log(`[EnquirySpam] kept lead ${lead.id} for owner ${input.ownerId}, marked possible spam (honeypot on its own step-1 lead)`);
 
-        // Auto-reply to the enquirer — a branded "we've got it" confirmation so
-        // they're not left wondering whether the form worked. This is a
-        // transactional confirmation the enquirer initiated by submitting (like
-        // a receipt), on by default and switchable in Settings; it never blocks
-        // the submit if SMTP is down. Whether it actually went out is returned
-        // so the success screen doesn't tell them to check an empty inbox.
-        let autoReplySent = false;
-        try {
-          const { getDb } = await import('./db');
-          const { venueSettings } = await import('../drizzle/schema');
-          const { eq } = await import('drizzle-orm');
-          const db = await getDb();
-          if (db && input.email) {
-            const [vs] = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, input.ownerId)).limit(1);
-            const autoReplyOn = (vs?.enquiryAutoReplyEnabled ?? 1) !== 0;
-            if (autoReplyOn && vs?.smtpHost && vs?.smtpUser && vs?.smtpPass) {
-              const { buildVenueMailer } = await import('./paymentsEmail');
-              const mailer = await buildVenueMailer(input.ownerId);
-              if (mailer) {
-                const { escapeHtml: esc } = await import('./sanitizeHtml');
-                const { DEFAULT_AUTO_REPLY_INTRO } = await import('../shared/enquiryCopy');
-                const { venueBrand } = await import('@shared/brand');
-                const venueName = String(vs.name ?? mailer.fromName ?? 'our venue');
-                // Brand Pack: accent colour, ink-on-accent and the font pairing,
-                // so the auto-reply wears the venue's branding like the proposal
-                // and BEO — not a generic green serif.
-                const brand = venueBrand(vs);
-                const accent = brand.accent;
-                const onAccent = brand.onAccent;
-                const firstName = esc(input.firstName);
-                const introRaw = vs.enquiryAutoReplyMessage?.trim();
-                const intro = introRaw ? esc(introRaw) : DEFAULT_AUTO_REPLY_INTRO;
-                const fmtDate = input.eventDate
-                  ? formatEventDate(String(input.eventDate), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }, DEFAULT_VENUE_TZ)
-                  : null;
-                // The venue logo, embedded as an inline (CID) image: logos are
-                // stored as data: URLs, which Gmail/Outlook block in <img src>.
-                // A dark accent gets the same whitening the proposal/BEO use.
-                const logoAttachments: Array<{ filename: string; content: Buffer; contentType: string; cid: string }> = [];
-                let logoHtml = '';
-                const logoRaw = String(vs.logoUrl ?? '');
-                const logoStyle = `max-height:46px;max-width:190px;object-fit:contain;display:block;margin-bottom:10px${onAccent === '#fff' ? ';filter:brightness(0) invert(1)' : ''}`;
-                const dataM = /^data:([^;]+);base64,(.+)$/s.exec(logoRaw);
-                if (dataM) {
-                  logoAttachments.push({ filename: 'logo', content: Buffer.from(dataM[2], 'base64'), contentType: dataM[1], cid: 'venuelogo' });
-                  logoHtml = `<img src="cid:venuelogo" alt="${esc(venueName)}" style="${logoStyle}"/>`;
-                } else if (/^https?:\/\//.test(logoRaw)) {
-                  logoHtml = `<img src="${esc(logoRaw)}" alt="${esc(venueName)}" style="${logoStyle}"/>`;
-                }
-                const details = [
-                  input.eventType && `<tr><td style="padding:3px 0;color:#6b7280;font-size:14px;width:120px">Event</td><td style="padding:3px 0;font-size:14px">${esc(input.eventType)}</td></tr>`,
-                  fmtDate && `<tr><td style="padding:3px 0;color:#6b7280;font-size:14px">Date</td><td style="padding:3px 0;font-size:14px;font-weight:600">${esc(fmtDate)}${input.dateFlexible ? ' (flexible)' : ''}</td></tr>`,
-                  input.guestCount && `<tr><td style="padding:3px 0;color:#6b7280;font-size:14px">Guests</td><td style="padding:3px 0;font-size:14px">${esc(input.guestCount)}</td></tr>`,
-                ].filter(Boolean).join('');
-                const contactBits = [vs.phone && esc(vs.phone), esc(mailer.fromEmail)].filter(Boolean).join(' · ');
-                const html = `<div style="font-family:${brand.sans};max-width:520px;margin:0 auto;color:#1f2430">
-  <div style="background:${accent};color:${onAccent};padding:22px 26px;border-radius:10px 10px 0 0">
-    ${logoHtml}
-    <div style="font-size:11px;letter-spacing:2px;text-transform:uppercase;opacity:0.85;font-family:${brand.sans}">${esc(venueName)}</div>
-    <div style="font-size:23px;font-weight:bold;margin-top:4px;font-family:${brand.serif}">We've got your enquiry</div>
-  </div>
-  <div style="background:#fffdf9;border:1px solid #ece3d2;border-top:none;padding:22px 26px;border-radius:0 0 10px 10px">
-    <p style="font-size:16px;margin:0 0 12px;font-family:${brand.serif}">Hi ${firstName},</p>
-    <p style="font-size:15px;line-height:1.6;margin:0 0 ${details ? '16px' : '18px'}">${intro}</p>
-    ${details ? `<table style="width:100%;border-collapse:collapse;background:#f7f2e9;border-radius:8px;padding:6px 12px"><tbody>${details}</tbody></table>` : ''}
-    <p style="font-size:14px;line-height:1.6;color:#4b5563;margin:18px 0 0">If anything's changed in the meantime, just reply to this email${contactBits ? ` or reach us on ${contactBits}` : ''}.</p>
-    <p style="font-size:15px;margin:16px 0 0;font-family:${brand.serif}">Warm regards,<br/><strong>${esc(venueName)}</strong></p>
-  </div>
-</div>`;
-                const text = `Hi ${input.firstName},\n\n${introRaw || DEFAULT_AUTO_REPLY_INTRO}\n\n${[input.eventType && `Event: ${input.eventType}`, fmtDate && `Date: ${fmtDate}`, input.guestCount && `Guests: ${input.guestCount}`].filter(Boolean).join('\n')}\n\nWarm regards,\n${venueName}`;
-                const subject = `We've received your enquiry — ${venueName}`;
-                await mailer.transporter.sendMail({
-                  from: `"${mailer.fromName}" <${mailer.fromEmail}>`,
-                  to: input.email,
-                  replyTo: mailer.fromEmail,
-                  subject,
-                  html,
-                  text,
-                  ...(logoAttachments.length ? { attachments: logoAttachments } : {}),
-                });
-                autoReplySent = true;
-                console.log(`[LeadSubmit] Auto-reply sent to ${input.email}`);
-                // On the lead's timeline, but it isn't a reply from the team —
-                // the lead still shows "needs reply".
-                if (lead) {
-                  await addLeadActivity({
-                    leadId: lead.id,
-                    ownerId: input.ownerId,
-                    type: 'email',
-                    content: `Automatic reply sent to ${input.email}\n\nSubject: ${subject}\n\n${text}`,
-                  }, { countsAsReply: false });
-                }
-              }
-            }
-          }
-        } catch (autoErr: any) {
-          console.error('[LeadSubmit] Auto-reply error:', autoErr?.message ?? autoErr);
-        }
+        // The enquiry is saved and its emails queued: nothing after this
+        // turns it into an error for the visitor (a retry would only be
+        // taken as "already received").
+        const afterSave = async (what: string, run: () => Promise<unknown>) => {
+          try { await run(); } catch (err: any) { console.error(`[LeadSubmit] ${what} for lead ${lead.id} failed (non-fatal):`, err?.message ?? err); }
+        };
+        // They finished an enquiry the venue was already told was
+        // unfinished: that alert is marked read, and the venue's email says so.
+        if (finishedPartial) await afterSave("marking the Unfinished alert read", () => markPartialAlertRead(input.ownerId, lead));
 
         // Into the bell too. email:false — the detailed enquiry email above
-        // already went to the venue.
-        if (lead) {
-          const { notifyVenue } = await import('./notify');
-          const name = [input.firstName, input.lastName].filter(Boolean).join(' ');
-          await notifyVenue(input.ownerId, {
-            kind: 'new_enquiry',
-            title: `New enquiry from ${name}`,
-            body: [input.eventType, input.guestCount ? `${input.guestCount} guests` : null].filter(Boolean).join(' · ') || undefined,
-            leadId: lead.id,
-            dedupeKey: `new_enquiry:${lead.id}`,
-            email: false,
+        // already goes to the venue.
+        const { notifyVenue } = await import('./notify');
+        const name = [input.firstName, input.lastName].filter(Boolean).join(' ');
+        await notifyVenue(input.ownerId, {
+          kind: 'new_enquiry',
+          title: `New enquiry from ${name}`,
+          body: [input.eventType, input.guestCount ? `${input.guestCount} guests` : null].filter(Boolean).join(' · ') || undefined,
+          leadId: lead.id,
+          dedupeKey: `new_enquiry:${lead.id}`,
+          email: false,
+        });
+
+        // Synthetic health-check pings never become real work.
+        if (lead.source !== 'healthcheck') {
+          await afterSave("task rules", async () => {
+            const { fireTaskRules } = await import('./automatedTasks');
+            await fireTaskRules(input.ownerId, { trigger: 'on_enquiry_received', leadId: lead.id });
           });
         }
 
-        // Synthetic health-check pings never become real work.
-        if (lead && lead.source !== 'healthcheck') {
-          const { fireTaskRules } = await import('./automatedTasks');
-          await fireTaskRules(input.ownerId, { trigger: 'on_enquiry_received', leadId: lead.id });
-        }
+        // What the success screen may say about their copy: nothing has gone
+        // yet. Forms loaded before this read autoReplySent, which is false
+        // until the email is actually sent, so they promise nothing.
+        let autoReply: Answer["autoReply"] = "none";
+        await afterSave("the auto-reply note", async () => { autoReply = await promisedAutoReply(input.ownerId, lead.id, queued.auto_reply); });
+        sendEnquiryEmailsSoon(lead.id);
+        return answer(lead.id, autoReply, false, false);
+      }),
 
-        return lead ? { ...lead, leadToken: leadAccessToken(input.ownerId, lead.id), autoReplySent } : lead;
+    // Public: "still here" from the form while a visitor fills in step 2,
+    // for their own step-1 lead (leadToken). Stamps partialSeenAt, which the
+    // Unfinished alert counts its 20 minutes from (capped 2 h after step 1,
+    // so a tab left open can't hold it back for ever). Writes no row, sends
+    // nothing and gives no free pass, so it has its own, roomier limit
+    // rather than the 5-write one. alive: false tells the form to stop:
+    // the lead is finished, staff have it, the cap has passed, or the token
+    // is wrong (not told apart, so a scanner learns nothing).
+    touchPartial: publicProcedure
+      .input(z.object({
+        ownerId: z.number().int().positive(),
+        leadId: z.number().int().positive(),
+        leadToken: z.string().max(64),
+      }))
+      .mutation(async ({ input, ctx }): Promise<{ alive: boolean }> => {
+        if (!rateLimit('enquiry-partial-ping', `${getRequestIp(ctx?.req)}::${input.ownerId}`, 60, 10 * 60_000)) {
+          throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Too many requests. Please slow down and try again in a few minutes." });
+        }
+        if (!isValidLeadAccessToken(input.ownerId, input.leadId, input.leadToken)) return { alive: false };
+        const { alive } = await touchPartialLead(input.leadId, input.ownerId, new Date());
+        return { alive };
       }),
 
     // Public: the enquiry form's settings that the page needs before anyone
@@ -1409,9 +1286,10 @@ export const appRouter = router({
             content: `Status changed to ${input.status}${input.note ? ": " + input.note : ""}`,
           });
         }
-        // Moving a lead on from "new" by hand counts as responding to it.
+        // Moving a lead on from "new" by hand counts as replying to it.
+        let ticked: string[] = [];
         if (priorLead.status === 'new' && input.status !== 'new') {
-          await markStaffResponse(ctx.user.id, input.id, { emailed: false });
+          ({ ticked } = await recordVenueReply(ctx.user.id, input.id, { via: 'status' }));
         }
 
         // Inverse cascade: if the lead is moving AWAY from a booked-like state
@@ -1501,7 +1379,7 @@ export const appRouter = router({
         // (unless the venue has its own rule for that status).
         const { onLeadStatusChanged } = await import('./automatedTasks');
         const tasksCreated = await onLeadStatusChanged(ctx.user.id, input.id, priorLead.status, input.status);
-        return { success: true, tasksCreated, holdUntil };
+        return { success: true, tasksCreated, holdUntil, ticked };
       }),
 
     addNote: protectedProcedure
@@ -1510,6 +1388,48 @@ export const appRouter = router({
         if (!(await getLeadById(input.leadId, ctx.user.id))) throw new Error('Lead not found');
         await addLeadActivity({ leadId: input.leadId, ownerId: ctx.user.id, type: "note", content: input.content });
         return { success: true };
+      }),
+
+    /**
+     * "Mark as replied": the venue answered outside VenueFlow — by phone, from
+     * its own email inbox, by text / WhatsApp / Instagram, or in person. Ends
+     * in the same state as an email sent from VenueFlow (venueReply.ts),
+     * except that no email went out, so the "client hasn't replied" emails
+     * don't start. `followUp`: check back in three days if a New enquiry (or
+     * one whose follow-up date has arrived) goes quiet.
+     */
+    markReplied: protectedProcedure
+      .input(z.object({
+        id: z.number().int(),
+        via: z.enum(['phone', 'email', 'message', 'in_person']),
+        note: z.string().trim().max(500).optional(),
+        followUp: z.boolean(),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        if (!(await getLeadById(input.id, ctx.user.id))) throw new TRPCError({ code: 'NOT_FOUND', message: 'Enquiry not found' });
+        const how = {
+          phone: 'Replied by phone',
+          email: 'Replied by email from your own inbox',
+          message: 'Replied by text, WhatsApp or Instagram',
+          in_person: 'Replied in person',
+        }[input.via];
+        // A call is its own activity type; the rest are notes that count as a reply.
+        await addLeadActivity({
+          leadId: input.id, ownerId: ctx.user.id,
+          type: input.via === 'phone' ? 'call' : 'note',
+          content: `${how} (outside VenueFlow)${input.note ? `: ${input.note}` : ''}`,
+        }, { countsAsReply: true });
+        const { ticked } = await recordVenueReply(ctx.user.id, input.id, {
+          via: input.via === 'email' ? 'own_email' : input.via,
+        });
+        const advanced = await advanceAfterReply(ctx.user.id, input.id, { followUp: input.followUp });
+        return {
+          lead: await replyFields(ctx.user.id, input.id),
+          ticked,
+          followUpDate: advanced?.followUpDate ?? null,
+          followUp: advanced?.followUp ?? 'unchanged' as const,
+          movedToContacted: advanced?.movedToContacted ?? false,
+        };
       }),
 
     getActivity: protectedProcedure
@@ -1815,37 +1735,16 @@ export const appRouter = router({
         const { buildVenueMailer } = await import('./paymentsEmail');
         const mailer = await buildVenueMailer(ctx.user.id);
         if (!mailer) return { sent: false as const, reason: 'smtp_not_configured' as const };
-        const { escapeHtml: esc } = await import('./sanitizeHtml');
         const [vs] = await db.select({ name: venueSettings.name, primaryColor: venueSettings.primaryColor, notificationEmail: venueSettings.notificationEmail })
           .from(venueSettings).where(eq(venueSettings.ownerId, ctx.user.id)).limit(1);
         const venueName = String(vs?.name ?? mailer.fromName);
         const accent = (vs?.primaryColor && /^#[0-9a-fA-F]{6}$/.test(vs.primaryColor)) ? vs.primaryColor : '#2D4A3E';
-        const first = esc(lead.firstName ?? 'there');
         const clientName = [lead.firstName, lead.lastName].filter(Boolean).join(' ') || 'there';
-        const quoted = lead.status === 'proposal_sent';
-        const bodyHtml = input.message?.trim()
-          ? esc(input.message.trim()).replace(/\n/g, '<br>')
-          : quoted
-            ? `I just wanted to follow up on the proposal we sent through${lead.eventType ? ` for your ${esc(lead.eventType)}` : ''} — have you had a chance to take a look? I'm happy to tweak anything or answer any questions.`
-            : `I just wanted to check in on your enquiry${lead.eventType ? ` about a ${esc(lead.eventType)}` : ''} with us. We'd love to help make it happen — is there anything I can help with or any details you'd like to talk through?`;
-        const bodyText = input.message?.trim()
-          ? input.message.trim()
-          : quoted
-            ? `I just wanted to follow up on the proposal we sent through${lead.eventType ? ` for your ${lead.eventType}` : ''} — have you had a chance to take a look? I'm happy to tweak anything or answer any questions.`
-            : `I just wanted to check in on your enquiry${lead.eventType ? ` about a ${lead.eventType}` : ''} with us. We'd love to help make it happen — is there anything I can help with?`;
-        const subject = quoted ? `Following up on your proposal — ${venueName}` : `Following up on your enquiry — ${venueName}`;
-        const html = `<div style="font-family:Georgia,'Times New Roman',serif;max-width:520px;margin:0 auto;color:#1f2430">
-  <div style="background:${accent};color:#fff;padding:22px 26px;border-radius:10px 10px 0 0">
-    <div style="font-size:11px;letter-spacing:2px;text-transform:uppercase;opacity:0.85;font-family:Arial,sans-serif">${esc(venueName)}</div>
-    <div style="font-size:22px;font-weight:bold;margin-top:4px">Just checking in</div>
-  </div>
-  <div style="background:#fffdf9;border:1px solid #ece3d2;border-top:none;padding:22px 26px;border-radius:0 0 10px 10px">
-    <p style="font-size:16px;margin:0 0 12px">Hi ${first},</p>
-    <p style="font-size:15px;line-height:1.6;margin:0 0 16px">${bodyHtml}</p>
-    <p style="font-size:15px;margin:16px 0 0">Warm regards,<br/><strong>${esc(venueName)}</strong></p>
-  </div>
-</div>`;
-        const text = `Hi ${lead.firstName ?? 'there'},\n\n${bodyText}\n\nWarm regards,\n${venueName}`;
+        // Status-aware default wording, or the custom message (clientEmails.ts).
+        const { buildOneTapFollowUpEmail } = await import('./clientEmails');
+        const { subject, html, text } = buildOneTapFollowUpEmail({
+          firstName: lead.firstName, venueName, accent, status: lead.status, message: input.message,
+        });
         const { leadMailHeaders, recordLeadMessage } = await import('./inbox');
         const threadHeaders = leadMailHeaders(mailer.venue, { leadId: lead.id, fromEmail: mailer.fromEmail, replyTo: mailer.fromEmail });
         // BCC the venue's notification inbox, same as email.send, so the
@@ -1874,7 +1773,7 @@ export const appRouter = router({
           .set({ followUpDate: nextFollowUp })
           .where(and(eq(leads.id, input.leadId), eq(leads.ownerId, ctx.user.id)));
         { const { trySyncFollowUpTask } = await import('./followUpTask'); await trySyncFollowUpTask(ctx.user.id, input.leadId); }
-        await markStaffResponse(ctx.user.id, input.leadId, { emailed: true });
+        await recordVenueReply(ctx.user.id, input.leadId, { via: 'email', emailedClient: true });
         // Log it on the timeline (this also bumps lastActivityAt, so the lead
         // stops reading as "gone quiet").
         await addLeadActivity({
@@ -2017,7 +1916,6 @@ export const appRouter = router({
             });
           }
         }
-        await markBulkStatusResponse(ctx.user.id, input.ids, input.status);
         // Double-booking guard: when the batch confirms or holds dates, check
         // each lead in turn (so two selected leads on the same date/space are
         // caught too) and skip the clashing ones instead of failing the batch.
@@ -2091,8 +1989,17 @@ export const appRouter = router({
           })
         ));
         const { onLeadStatusChanged } = await import('./automatedTasks');
-        for (const row of changed) await onLeadStatusChanged(ctx.user.id, row.id, row.status, input.status);
-        return { updated: changed.length, skipped };
+        const { trySyncFollowUpTask } = await import('./followUpTask');
+        let ticked = 0;
+        for (const row of changed) {
+          // Moving a lead on from "new" counts as replying to it.
+          if (row.status === 'new' && input.status !== 'new') ticked += (await recordVenueReply(ctx.user.id, row.id, { via: 'status' })).ticked.length;
+          // Booked, finished, lost or cancelled: no follow-up task; back to open: one again.
+          await trySyncFollowUpTask(ctx.user.id, row.id);
+          await onLeadStatusChanged(ctx.user.id, row.id, row.status, input.status);
+        }
+        // ticked: rule tasks ticked off by the reply, for the toast.
+        return { updated: changed.length, skipped, ticked };
       }),
 
     // Bulk import leads from CSV
@@ -2422,7 +2329,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           // the lead doesn't already have a (future) follow-up pending.
           try {
             const { getDb } = await import('./db');
-            const { leads } = await import('../drizzle/schema');
+            const { leads, venueSettings } = await import('../drizzle/schema');
             const { eq } = await import('drizzle-orm');
             const db = await getDb();
             if (db) {
@@ -2430,8 +2337,11 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
                 .from(leads).where(eq(leads.id, proposal.leadId)).limit(1);
               const hasFutureFollowUp = lead?.followUpDate && new Date(lead.followUpDate).getTime() > Date.now();
               if (!keepsStatus && !hasFutureFollowUp) {
-                const followUpDate = new Date();
-                followUpDate.setDate(followUpDate.getDate() + 3);
+                // Noon in the venue's time zone, three days on, like every date-only due date.
+                const { dueAfterTrigger, VENUE_TZ } = await import('../shared/automatedTasks');
+                const { FOLLOWUP_AFTER_QUOTE_DAYS } = await import('../shared/followUp');
+                const [vs] = await db.select({ tz: venueSettings.timezone }).from(venueSettings).where(eq(venueSettings.ownerId, ctx.user.id)).limit(1);
+                const followUpDate = new Date(dueAfterTrigger(Date.now(), FOLLOWUP_AFTER_QUOTE_DAYS, vs?.tz || VENUE_TZ));
                 await db.update(leads).set({ followUpDate }).where(eq(leads.id, proposal.leadId));
                 const { trySyncFollowUpTask } = await import('./followUpTask');
                 await trySyncFollowUpTask(ctx.user.id, proposal.leadId);
@@ -2471,13 +2381,18 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
                       secure: (vs!.smtpSecure ?? 0) === 1 || (vs!.smtpPort ?? 587) === 465,
                       auth: { user: vs!.smtpUser!, pass: vs!.smtpPass! },
                       tls: smtpTls(),
+                      ...SMTP_TIMEOUTS,
                     });
                     const proposalUrl = `${publicBaseUrl()}/proposal/${proposal.publicToken}`;
                     const fromName = vs!.smtpFromName ?? vs!.name ?? 'VenueFlowHQ';
                     const fromEmail = vs!.smtpFromEmail ?? vs!.smtpUser!;
                     const clientName = [lead.firstName, lead.lastName].filter(Boolean).join(' ');
-                    const subject = `Your event proposal — ${proposal.title}`;
-                    const text = `Hi ${lead.firstName},\n\nPlease find your event proposal here: ${proposalUrl}\n\nWarm regards,\n${fromName}`;
+                    // Wording and escaping in clientEmails.ts (the first name
+                    // comes from the public form, so it's escaped in the HTML).
+                    const { buildProposalSentEmail } = await import('./clientEmails');
+                    const { subject, html, text } = buildProposalSentEmail({
+                      firstName: lead.firstName, fromName, proposalUrl, proposalTitle: proposal.title,
+                    });
                     // With the inbox connected, replies also reach the polled
                     // mailbox; without it Reply-To stays unset (replies go to From).
                     const { leadMailHeaders, recordLeadMessage, inboxAddress } = await import('./inbox');
@@ -2486,7 +2401,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
                       from: `"${fromName}" <${fromEmail}>`,
                       to: `"${clientName}" <${lead.email}>`,
                       subject,
-                      html: `<p>Hi ${lead.firstName},</p><p>Please find your event proposal below:</p><p><a href="${proposalUrl}" style="background:#4f7942;color:#fff;padding:12px 24px;border-radius:6px;text-decoration:none;font-weight:bold;display:inline-block;">View Proposal</a></p><p>Or copy this link: <a href="${proposalUrl}">${proposalUrl}</a></p><p>This proposal includes pricing, details, and terms for your event. Please don't hesitate to reach out if you have any questions.</p><p>Warm regards,<br>${fromName}</p>`,
+                      html,
                       text,
                       ...threadHeaders,
                     });
@@ -2534,8 +2449,10 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
             content: sentActivity,
           });
 
-          // Sending a proposal is a response (it moves the lead off "new").
-          await markStaffResponse(ctx.user.id, proposal.leadId, { emailed: emailSent });
+          // Emailing a proposal is a reply. One that wasn't emailed still moved
+          // the enquiry off "new", which counts as the first reply.
+          if (emailSent) await recordVenueReply(ctx.user.id, proposal.leadId, { via: 'proposal', emailedClient: true });
+          else if (priorStatus === 'new' && !keepsStatus) await recordVenueReply(ctx.user.id, proposal.leadId, { via: 'status' });
         }
         // emailSent is only true when the client was actually emailed — the UI
         // must not claim "sent" when SMTP isn't set up or the send failed.
@@ -3817,6 +3734,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           secure: (settings.smtpSecure ?? 0) === 1 || (settings.smtpPort ?? 587) === 465,
           auth: { user: settings.smtpUser, pass: settings.smtpPass },
           tls: smtpTls(),
+          ...SMTP_TIMEOUTS,
         });
 
         // Resolve the chosen signature profile (if any). The workspace has one
@@ -3984,43 +3902,51 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           });
         }
         // Log as lead activity if we have a leadId (only the venue's own lead).
-        // addLeadActivity also bumps lastActivityAt and marks it replied.
+        // addLeadActivity also bumps lastActivityAt.
         const ownLead = activityLeadId ? await getLeadById(activityLeadId, ctx.user.id) : null;
+        // A reply is an email to the client themselves — not, say, a staff
+        // briefing sent from their booking.
+        const recipients = (Array.isArray(input.to) ? input.to : [input.to]).map(a => a.trim().toLowerCase());
+        const repliedToClient = !!(ownLead && isClientEmail && ownLead.email
+          && recipients.includes(ownLead.email.trim().toLowerCase()));
+        let reply: {
+          lead: Awaited<ReturnType<typeof replyFields>>;
+          ticked: string[];
+          followUpDate: Date | null;
+          followUp: 'set' | 'cleared' | 'unchanged';
+          movedToContacted: boolean;
+        } | null = null;
         if (activityLeadId && ownLead) {
           await addLeadActivity({
             leadId: activityLeadId,
             ownerId: ctx.user.id,
             type: 'email',
             content: `Email sent to ${toForLog}${sigProfile ? ` (signature: ${sigProfile.label || sigProfile.fromName || 'untitled'})` : ''}\n\nSubject: ${input.subject}\n\n${input.body}`,
-          });
-          // Auto-advance: if lead is still "new", move it to "contacted"
-          // Speed-to-lead: an email to the client themselves (not, say, a
-          // staff briefing sent from their booking) is a response.
-          const recipients = (Array.isArray(input.to) ? input.to : [input.to]).map(a => a.trim().toLowerCase());
-          if (ownLead.email && recipients.includes(ownLead.email.trim().toLowerCase())) {
-            await markStaffResponse(ctx.user.id, activityLeadId, { emailed: true });
-          }
-          if (ownLead.status === 'new') {
-            // Set status to contacted and set a default follow-up in 3 days if none set
-            const followUpDate = ownLead.followUpDate ?? (() => {
-              const d = new Date();
-              d.setDate(d.getDate() + 3);
-              return d;
-            })();
-            await updateLeadStatus(activityLeadId, ctx.user.id, 'contacted');
-            await updateLead(activityLeadId, ctx.user.id, { followUpDate });
-            { const { trySyncFollowUpTask } = await import('./followUpTask'); await trySyncFollowUpTask(ctx.user.id, activityLeadId); }
-            await addLeadActivity({
-              leadId: activityLeadId,
-              ownerId: ctx.user.id,
-              type: 'status_change',
-              content: `Status auto-advanced to contacted after email reply. Follow-up set for ${followUpDate.toLocaleDateString('en-NZ', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', timeZone: 'Pacific/Auckland' })}.`,
-            });
-            const { onLeadStatusChanged } = await import('./automatedTasks');
-            await onLeadStatusChanged(ctx.user.id, activityLeadId, 'new', 'contacted');
+          }, { countsAsReply: repliedToClient });
+          if (repliedToClient) {
+            // The reply: stamps, the bell, rule tasks (venueReply.ts). Then a
+            // New enquiry moves to Contacted with a follow-up three days on,
+            // and a follow-up date that has arrived moves three days on.
+            const { ticked } = await recordVenueReply(ctx.user.id, activityLeadId, { via: 'email', emailedClient: true });
+            const advanced = await advanceAfterReply(ctx.user.id, activityLeadId, { followUp: true });
+            reply = {
+              lead: await replyFields(ctx.user.id, activityLeadId),
+              ticked,
+              followUpDate: advanced?.followUpDate ?? null,
+              followUp: advanced?.followUp ?? 'unchanged',
+              movedToContacted: advanced?.movedToContacted ?? false,
+            };
           }
         }
-        return { success: true, beoRequested, beoAttached, beoFailed: beoRequested - beoAttached };
+        return {
+          success: true, beoRequested, beoAttached, beoFailed: beoRequested - beoAttached,
+          // What the reply changed, so the screen can say so and show it at once.
+          lead: reply?.lead ?? null,
+          ticked: reply?.ticked ?? [],
+          followUpDate: reply?.followUpDate ?? null,
+          followUp: reply?.followUp ?? 'unchanged' as const,
+          movedToContacted: reply?.movedToContacted ?? false,
+        };
       }),
 
     // ─── Weekly staff runsheet digest ──────────────────────────────────────
@@ -4343,6 +4269,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
             secure: (vs.smtpSecure ?? 0) === 1 || (vs.smtpPort ?? 587) === 465,
             auth: { user: vs.smtpUser, pass: vs.smtpPass },
             tls: smtpTls(),
+            ...SMTP_TIMEOUTS,
           } as any);
           const fromName2 = vs.smtpFromName ?? vs.name ?? 'VenueFlowHQ';
           const fromEmail2 = vs.smtpFromEmail ?? vs.smtpUser!;
@@ -4488,6 +4415,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           secure: (vs.smtpSecure ?? 0) === 1 || (vs.smtpPort ?? 587) === 465,
           auth: { user: vs.smtpUser, pass: vs.smtpPass },
           tls: smtpTls(),
+          ...SMTP_TIMEOUTS,
         } as any);
         const fromName = vs.smtpFromName ?? vs.name ?? 'VenueFlowHQ';
         const fromEmail = vs.smtpFromEmail ?? vs.smtpUser!;
@@ -5897,26 +5825,17 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         const [vs] = await db.select({ pi: venueSettings.paymentInstructions }).from(venueSettings)
           .where(eq(venueSettings.ownerId, ctx.user.id)).limit(1);
         const portalUrl = await findPortalUrl(ctx.user.id, input.bookingId);
-        const first = booking.firstName ?? 'there';
         const clientName = [booking.firstName, booking.lastName].filter(Boolean).join(' ') || 'Client';
-        const instr = (vs?.pi ?? '').trim();
-        const htmlEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-        const html = `<p>Hi ${htmlEsc(first)},</p>`
-          + `<p>To secure your booking${booking.eventType ? ` (${htmlEsc(booking.eventType)})` : ''}, we ask for a deposit of <strong>${fmtNzd(depositNzd)}</strong>.</p>`
-          + (instr ? `<p><strong>How to pay</strong><br>${htmlEsc(instr).replace(/\n/g, '<br>')}</p>` : '')
-          + (portalUrl ? `<p>You can see your balance and confirm payment any time here:<br><a href="${portalUrl}">${portalUrl}</a></p>` : '')
-          + `<p>Thanks so much — please reply to this email with any questions.</p>`
-          + `<p>Warm regards,<br>${htmlEsc(mailer.fromName)}</p>`;
-        const text = `Hi ${first},\n\nTo secure your booking, we ask for a deposit of ${fmtNzd(depositNzd)}.\n`
-          + (instr ? `\nHow to pay:\n${instr}\n` : '')
-          + (portalUrl ? `\nTrack your balance: ${portalUrl}\n` : '')
-          + `\nWarm regards,\n${mailer.fromName}`;
+        const { buildDepositRequestEmail } = await import('./clientEmails');
+        const { subject, html, text } = buildDepositRequestEmail({
+          firstName: booking.firstName, eventType: booking.eventType, depositNzd,
+          paymentInstructions: vs?.pi ?? '', portalUrl, fromName: mailer.fromName,
+        });
         try {
           await mailer.transporter.sendMail({
             from: `"${mailer.fromName}" <${mailer.fromEmail}>`,
             to: `"${clientName}" <${booking.email}>`,
-            subject: `Deposit to secure your booking — ${mailer.fromName}`,
-            html, text,
+            subject, html, text,
           });
         } catch (err) {
           console.error('[payments.requestDeposit] send failed', err);
@@ -5947,7 +5866,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           .where(and(eq(bookings.id, pmt.bookingId), eq(bookings.ownerId, ctx.user.id)));
         if (!booking) throw new TRPCError({ code: 'NOT_FOUND', message: 'Booking not found' });
         if (!booking.email) return { sent: false as const, reason: 'no_client_email' as const };
-        const { buildVenueMailer, findPortalUrl, fmtNzd } = await import('./paymentsEmail');
+        const { buildVenueMailer, findPortalUrl } = await import('./paymentsEmail');
         const { netPaid, round2 } = await import('../shared/paymentMath');
         const mailer = await buildVenueMailer(ctx.user.id);
         if (!mailer) return { sent: false as const, reason: 'smtp_not_configured' as const };
@@ -5957,30 +5876,18 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         const total = Number(booking.totalNzd ?? 0);
         const outstanding = total > 0 ? round2(Math.max(0, total - net)) : 0;
         const portalUrl = await findPortalUrl(ctx.user.id, pmt.bookingId);
-        const first = booking.firstName ?? 'there';
         const clientName = [booking.firstName, booking.lastName].filter(Boolean).join(' ') || 'Client';
-        const htmlEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-        const TYPE_LABEL: Record<string, string> = { deposit: 'deposit', partial: 'payment', final: 'final payment', refund: 'refund', other: 'payment' };
-        const kind = TYPE_LABEL[pmt.type] ?? 'payment';
-        const paidOn = new Date(pmt.paidAt).toLocaleDateString('en-NZ', { day: 'numeric', month: 'long', year: 'numeric', timeZone: DEFAULT_VENUE_TZ });
-        const amountLine = pmt.type === 'refund'
-          ? `We've refunded <strong>${fmtNzd(Number(pmt.amount))}</strong> on ${paidOn}.`
-          : `We've received your ${kind} of <strong>${fmtNzd(Number(pmt.amount))}</strong> on ${paidOn}. Thank you!`;
-        const html = `<p>Hi ${htmlEsc(first)},</p>`
-          + `<p>${amountLine}</p>`
-          + (total > 0 ? `<p>Balance remaining: <strong>${fmtNzd(outstanding)}</strong>${outstanding <= 0 ? ' — you\'re all paid up.' : ''}</p>` : '')
-          + (portalUrl ? `<p>Full details are on your event page:<br><a href="${portalUrl}">${portalUrl}</a></p>` : '')
-          + `<p>Warm regards,<br>${htmlEsc(mailer.fromName)}</p>`;
-        const text = `Hi ${first},\n\n${amountLine.replace(/<[^>]+>/g, '')}\n`
-          + (total > 0 ? `\nBalance remaining: ${fmtNzd(outstanding)}\n` : '')
-          + (portalUrl ? `\nYour event page: ${portalUrl}\n` : '')
-          + `\nWarm regards,\n${mailer.fromName}`;
+        const { buildPaymentReceiptEmail } = await import('./clientEmails');
+        const { subject, html, text } = buildPaymentReceiptEmail({
+          firstName: booking.firstName, type: pmt.type, amount: Number(pmt.amount), paidAt: pmt.paidAt,
+          total, outstanding, portalUrl, fromName: mailer.fromName,
+          cancelled: booking.status === 'cancelled',
+        });
         try {
           await mailer.transporter.sendMail({
             from: `"${mailer.fromName}" <${mailer.fromEmail}>`,
             to: `"${clientName}" <${booking.email}>`,
-            subject: pmt.type === 'refund' ? `Refund confirmation — ${mailer.fromName}` : `Payment received — ${mailer.fromName}`,
-            html, text,
+            subject, html, text,
           });
         } catch (err) {
           console.error('[payments.sendReceipt] send failed', err);

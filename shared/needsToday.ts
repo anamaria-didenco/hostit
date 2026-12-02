@@ -76,7 +76,7 @@ export interface EnquiryNeed {
   name: string;
   eventType: string | null;
   lane: Lane;
-  /** The row's dot words: "Waiting 3d 4h", "Replied 2d ago", "Follow-up overdue · 2d". */
+  /** The row's dot words: "Waiting 3d 4h", "Client wrote 2d ago", "Follow-up overdue · 2d". */
   text: string;
   /** A second line when the lane's reason isn't the Needs line ("Waiting 9d 22h" under "Date clash"). */
   sub?: string;
