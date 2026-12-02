@@ -227,6 +227,11 @@ export async function sendEventNow(ownerId: number, bookingId: number, opts: { s
   // The queue's run won't carry this press (an event confirmed before "Send
   // for real", a change Now Book It refused): the owner presses again.
   if (r.outcome === "retry" && r.busy) return { ok: false, message: `${r.message} Try again in a minute.`, lines };
+  // "Send again" stopped before the booking was released (looking for a
+  // move got no answer): the queue's run won't add it, so the owner presses again.
+  if (r.outcome === "retry" && opts.sendAgain && (await linksFor(ownerId, bookingId)).some(l => l.id === opts.sendAgain && l.state === "nbi_cancelled")) {
+    return { ok: false, message: `Now Book It didn't answer just now, so it wasn't added again. Press "Send again" in a minute.${r.message ? ` (${r.message})` : ""}`, lines };
+  }
   if (r.outcome === "retry") return { ok: false, message: `Now Book It didn't answer just now. VenueFlow will try again in a few minutes.${r.message ? ` (${r.message})` : ""}`, lines };
   // Nothing was sent: a space of the event can't be worked out.
   if (r.held) return { ok: false, message: r.message ?? "A space of this event can't be worked out, so nothing was sent.", lines };

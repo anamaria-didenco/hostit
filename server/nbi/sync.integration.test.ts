@@ -375,6 +375,25 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     expect(live()).toHaveLength(1);
   });
 
+  it("Send again while Now Book It doesn't answer asks the owner to press it again: the queue won't add it", async () => {
+    const id = await event();
+    await owner.nbi.sendNow({ bookingId: id });
+    const [link] = await (await db()).select().from(nbiLinks).where(eq(nbiLinks.bookingId, id));
+    await (await db()).update(nbiLinks).set({ state: "nbi_cancelled" }).where(eq(nbiLinks.id, link.id));
+    await fake.fetch(`http://127.0.0.1:5491/api/reservations/venue/1001/reservation/${link.nbiReservationId}/cancel`, { method: "POST", headers: { authorization: `Bearer ${DEMO_KEY}` } });
+    // The look for a moved booking, before it is released, gets no answer.
+    fake.failNext({ status: 503, method: "GET", body: { detail: "Service unavailable" } });
+    const r = await owner.nbi.sendAgain({ bookingId: id, linkId: link.id });
+    expect(r).toMatchObject({ ok: false, message: expect.stringMatching(/^Now Book It didn't answer just now, so it wasn't added again\. Press "Send again" in a minute\./) });
+    // The queue's later run (the event's other areas) doesn't add it.
+    await processNbiQueue({ ownerId: OWNER, now: new Date(Date.now() + 2 * 60_000) });
+    expect((await (await db()).select().from(nbiLinks).where(eq(nbiLinks.id, link.id)))[0].state).toBe("nbi_cancelled");
+    expect(live()).toEqual([]);
+    // Pressed again: added.
+    expect((await owner.nbi.sendAgain({ bookingId: id, linkId: link.id })).ok).toBe(true);
+    expect(live()).toHaveLength(1);
+  });
+
   it("Send now on an event held back by a renamed space says nothing was sent, and the sync log says so once per change", async () => {
     const x = await db();
     await x.insert(nbiAreaMappings).values({ ownerId: OWNER, spaceId: space["Restaurant"], spaceName: "Restaurant", connectionKey: "uat:1001", sectionId: "section_main", sectionName: "Main Dining" });
