@@ -1,13 +1,13 @@
 /**
- * Speed-to-lead: record when staff first respond to an enquiry, and alert the
- * venue when a new enquiry has waited too long for a reply.
+ * Speed-to-lead: alert the venue when a new enquiry has waited too long for a
+ * reply. The reply itself is recorded by server/venueReply.ts.
  *
  * "Responded" means a person did something the client can see or that moves
  * the enquiry on: an email sent from the app (email.send, leads.sendFollowUp,
  * proposals.send) or a manual status change away from "new". Automatic emails
  * never count.
  */
-import { and, eq, gte, inArray, isNull, notInArray, or, ne, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, notInArray, or, ne } from "drizzle-orm";
 import { getDb } from "./db";
 import { leads, venueSettings } from "../drizzle/schema";
 import { NON_ENQUIRY_SOURCES, PARTIAL_LEAD_NOTE } from "@shared/leadConstants";
@@ -25,45 +25,6 @@ export { NON_ENQUIRY_SOURCES };
 const OVERDUE_FRESHNESS_MS = 24 * 3_600_000;
 
 export const DEFAULT_REPLY_OVERDUE_HOURS = 2;
-
-/**
- * Staff responded to this lead. Sets firstResponseAt the first time; when an
- * email went to the client, also records it as the latest staff email (the
- * trigger for the "client hasn't replied" follow-up). Never throws.
- */
-export async function markStaffResponse(ownerId: number, leadId: number, opts: { emailed: boolean; at?: Date }) {
-  try {
-    const db = await getDb();
-    if (!db) return;
-    const at = opts.at ?? new Date();
-    await db.update(leads)
-      .set({
-        firstResponseAt: sql`COALESCE(${leads.firstResponseAt}, ${at})`,
-        ...(opts.emailed ? { lastStaffEmailAt: at } : {}),
-      })
-      .where(and(eq(leads.id, leadId), eq(leads.ownerId, ownerId)));
-  } catch (err) {
-    console.error(`[speedToLead] markStaffResponse lead ${leadId} failed (non-fatal):`, err);
-  }
-}
-
-/** A bulk status change away from "new" counts as a response for each lead
- *  that was still new. Call BEFORE the status update. */
-export async function markBulkStatusResponse(ownerId: number, leadIds: number[], newStatus: string) {
-  if (newStatus === "new" || leadIds.length === 0) return;
-  try {
-    const db = await getDb();
-    if (!db) return;
-    await db.update(leads)
-      .set({ firstResponseAt: new Date() })
-      .where(and(
-        inArray(leads.id, leadIds), eq(leads.ownerId, ownerId),
-        eq(leads.status, "new"), isNull(leads.firstResponseAt),
-      ));
-  } catch (err) {
-    console.error("[speedToLead] markBulkStatusResponse failed (non-fatal):", err);
-  }
-}
 
 export type ReplyWaitLead = {
   status: string | null;
@@ -133,7 +94,7 @@ export async function runReplyOverdueCheck(now: Date = new Date(), opts: { owner
       const res = await notifyVenue(v.ownerId, {
         kind: "reply_overdue",
         title: `${name} is waiting for a reply`,
-        body: `Their ${lead.eventType ? `${lead.eventType} ` : ""}enquiry came in ${fmtWhen(lead.createdAt)} and nobody has replied after ${hours} business hour${hours === 1 ? "" : "s"}. Replying first often wins the booking.`,
+        body: `Their ${lead.eventType ? `${lead.eventType} ` : ""}enquiry came in ${fmtWhen(lead.createdAt)} and nobody has replied after ${hours} business hour${hours === 1 ? "" : "s"}. Replying first often wins the booking.\n\nAlready replied by phone or your own email? Open the enquiry and choose Mark as replied.`,
         leadId: lead.id,
         dedupeKey: `reply_overdue:${lead.id}`,
       });

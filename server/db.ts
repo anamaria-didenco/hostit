@@ -208,11 +208,10 @@ export async function updateLeadStatus(id: number, ownerId: number, status: stri
   if (internalNotes !== undefined) updateData.internalNotes = internalNotes;
   await db.update(leads).set(updateData)
     .where(and(eq(leads.id, id), eq(leads.ownerId, ownerId)));
-  // A lost/cancelled enquiry has no follow-up left: drop its follow-up task.
-  if (status === "lost" || status === "cancelled") {
-    const { trySyncFollowUpTask } = await import("./followUpTask");
-    await trySyncFollowUpTask(ownerId, id);
-  }
+  // A booked, finished, lost or cancelled enquiry has no follow-up left, so
+  // its follow-up task goes; moved back to an open status, it comes back.
+  const { trySyncFollowUpTask } = await import("./followUpTask");
+  await trySyncFollowUpTask(ownerId, id);
 }
 
 export async function updateLead(id: number, ownerId: number, data: Partial<InsertLead>) {

@@ -128,7 +128,16 @@ const Toaster = ({ ...props }: ToasterProps) => {
           "--width": "min(356px, calc(100vw - 32px))",
         } as React.CSSProperties
       }
-      toastOptions={{ style: { overflowWrap: "anywhere" } }}
+      toastOptions={{
+        style: { overflowWrap: "anywhere" },
+        // A toast's button ("Undo", "Mark as replied", "No follow-up") is
+        // 24px tall: big enough for a mouse, not for a finger. On a touch
+        // screen give it the 44px every other button has.
+        classNames: {
+          actionButton: "pointer-coarse:h-auto pointer-coarse:min-h-[44px] pointer-coarse:px-3",
+          cancelButton: "pointer-coarse:h-auto pointer-coarse:min-h-[44px] pointer-coarse:px-3",
+        },
+      }}
       {...props}
     />,
     document.body,

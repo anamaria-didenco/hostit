@@ -22,6 +22,8 @@ import { bookedLeadIds, isImportedBooking, isRealEnquiry, leadOutcome } from "..
 import { publicBaseUrl } from "./publicUrl";
 import { leadLink } from "./notify";
 import { leadFollowUpState, leadLastActivityMs } from "../shared/followUp";
+import { awaitingVenue } from "../shared/needsReply";
+import { PARTIAL_LEAD_NOTE } from "../shared/leadConstants";
 
 const NZ_TZ = "Pacific/Auckland";
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -164,7 +166,14 @@ export async function buildReport(ownerId: number, vs: any) {
   // ── Action callouts ──
   const callouts: string[] = [];
   if (depositsOutstanding.length) callouts.push(`💰 <strong>${depositsOutstanding.length}</strong> confirmed event${depositsOutstanding.length > 1 ? "s" : ""} still need a deposit sent.`);
-  if (openEnquiries.length) callouts.push(`📨 <strong>${openEnquiries.length}</strong> open enquir${openEnquiries.length > 1 ? "ies" : "y"} awaiting a reply or follow-up.`);
+  if (openEnquiries.length) {
+    // Waiting on a reply by the enquiry list's rule: no first reply yet, or a
+    // client email nobody has answered (by email or Mark as replied).
+    const { replyStatusFor } = await import("./venueReply");
+    const wrote = new Map((await replyStatusFor(ownerId)).filter(r => r.direction === "in").map(r => [r.leadId, r.at]));
+    const waiting = openEnquiries.filter(l => awaitingVenue(l, wrote.get(l.id) ?? null, { partial: l.internalNotes === PARTIAL_LEAD_NOTE }) != null).length;
+    callouts.push(`📨 <strong>${openEnquiries.length}</strong> open enquir${openEnquiries.length > 1 ? "ies" : "y"}, ${waiting ? `<strong>${waiting}</strong>` : "none"} waiting on a reply.`);
+  }
   const calloutBlock = callouts.length
     ? `<div style="margin-top:18px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:12px 14px;font-size:13px;color:#78350f;line-height:1.7">${callouts.join("<br>")}</div>`
     : "";

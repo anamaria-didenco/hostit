@@ -15,7 +15,7 @@ import { SMTP_TIMEOUTS } from "@shared/emailDelivery";
 import { leadAccessToken, isValidLeadAccessToken } from "./leadToken";
 import { publicBaseUrl } from "./publicUrl";
 import { followUpsRouter } from "./followUpsRouter";
-import { markStaffResponse, markBulkStatusResponse } from "./speedToLead";
+import { advanceAfterReply, recordVenueReply, replyFields } from "./venueReply";
 import { inboxRouter } from "./inboxRouter";
 import { zonedDayBoundUtc } from "@shared/tz";
 import { isProposalLocked, proposalLockedMessage, proposalMoney } from "@shared/proposalTotals";
@@ -1286,9 +1286,10 @@ export const appRouter = router({
             content: `Status changed to ${input.status}${input.note ? ": " + input.note : ""}`,
           });
         }
-        // Moving a lead on from "new" by hand counts as responding to it.
+        // Moving a lead on from "new" by hand counts as replying to it.
+        let ticked: string[] = [];
         if (priorLead.status === 'new' && input.status !== 'new') {
-          await markStaffResponse(ctx.user.id, input.id, { emailed: false });
+          ({ ticked } = await recordVenueReply(ctx.user.id, input.id, { via: 'status' }));
         }
 
         // Inverse cascade: if the lead is moving AWAY from a booked-like state
@@ -1378,7 +1379,7 @@ export const appRouter = router({
         // (unless the venue has its own rule for that status).
         const { onLeadStatusChanged } = await import('./automatedTasks');
         const tasksCreated = await onLeadStatusChanged(ctx.user.id, input.id, priorLead.status, input.status);
-        return { success: true, tasksCreated, holdUntil };
+        return { success: true, tasksCreated, holdUntil, ticked };
       }),
 
     addNote: protectedProcedure
@@ -1387,6 +1388,48 @@ export const appRouter = router({
         if (!(await getLeadById(input.leadId, ctx.user.id))) throw new Error('Lead not found');
         await addLeadActivity({ leadId: input.leadId, ownerId: ctx.user.id, type: "note", content: input.content });
         return { success: true };
+      }),
+
+    /**
+     * "Mark as replied": the venue answered outside VenueFlow — by phone, from
+     * its own email inbox, by text / WhatsApp / Instagram, or in person. Ends
+     * in the same state as an email sent from VenueFlow (venueReply.ts),
+     * except that no email went out, so the "client hasn't replied" emails
+     * don't start. `followUp`: check back in three days if a New enquiry (or
+     * one whose follow-up date has arrived) goes quiet.
+     */
+    markReplied: protectedProcedure
+      .input(z.object({
+        id: z.number().int(),
+        via: z.enum(['phone', 'email', 'message', 'in_person']),
+        note: z.string().trim().max(500).optional(),
+        followUp: z.boolean(),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        if (!(await getLeadById(input.id, ctx.user.id))) throw new TRPCError({ code: 'NOT_FOUND', message: 'Enquiry not found' });
+        const how = {
+          phone: 'Replied by phone',
+          email: 'Replied by email from your own inbox',
+          message: 'Replied by text, WhatsApp or Instagram',
+          in_person: 'Replied in person',
+        }[input.via];
+        // A call is its own activity type; the rest are notes that count as a reply.
+        await addLeadActivity({
+          leadId: input.id, ownerId: ctx.user.id,
+          type: input.via === 'phone' ? 'call' : 'note',
+          content: `${how} (outside VenueFlow)${input.note ? `: ${input.note}` : ''}`,
+        }, { countsAsReply: true });
+        const { ticked } = await recordVenueReply(ctx.user.id, input.id, {
+          via: input.via === 'email' ? 'own_email' : input.via,
+        });
+        const advanced = await advanceAfterReply(ctx.user.id, input.id, { followUp: input.followUp });
+        return {
+          lead: await replyFields(ctx.user.id, input.id),
+          ticked,
+          followUpDate: advanced?.followUpDate ?? null,
+          followUp: advanced?.followUp ?? 'unchanged' as const,
+          movedToContacted: advanced?.movedToContacted ?? false,
+        };
       }),
 
     getActivity: protectedProcedure
@@ -1730,7 +1773,7 @@ export const appRouter = router({
           .set({ followUpDate: nextFollowUp })
           .where(and(eq(leads.id, input.leadId), eq(leads.ownerId, ctx.user.id)));
         { const { trySyncFollowUpTask } = await import('./followUpTask'); await trySyncFollowUpTask(ctx.user.id, input.leadId); }
-        await markStaffResponse(ctx.user.id, input.leadId, { emailed: true });
+        await recordVenueReply(ctx.user.id, input.leadId, { via: 'email', emailedClient: true });
         // Log it on the timeline (this also bumps lastActivityAt, so the lead
         // stops reading as "gone quiet").
         await addLeadActivity({
@@ -1873,7 +1916,6 @@ export const appRouter = router({
             });
           }
         }
-        await markBulkStatusResponse(ctx.user.id, input.ids, input.status);
         // Double-booking guard: when the batch confirms or holds dates, check
         // each lead in turn (so two selected leads on the same date/space are
         // caught too) and skip the clashing ones instead of failing the batch.
@@ -1947,8 +1989,17 @@ export const appRouter = router({
           })
         ));
         const { onLeadStatusChanged } = await import('./automatedTasks');
-        for (const row of changed) await onLeadStatusChanged(ctx.user.id, row.id, row.status, input.status);
-        return { updated: changed.length, skipped };
+        const { trySyncFollowUpTask } = await import('./followUpTask');
+        let ticked = 0;
+        for (const row of changed) {
+          // Moving a lead on from "new" counts as replying to it.
+          if (row.status === 'new' && input.status !== 'new') ticked += (await recordVenueReply(ctx.user.id, row.id, { via: 'status' })).ticked.length;
+          // Booked, finished, lost or cancelled: no follow-up task; back to open: one again.
+          await trySyncFollowUpTask(ctx.user.id, row.id);
+          await onLeadStatusChanged(ctx.user.id, row.id, row.status, input.status);
+        }
+        // ticked: rule tasks ticked off by the reply, for the toast.
+        return { updated: changed.length, skipped, ticked };
       }),
 
     // Bulk import leads from CSV
@@ -2278,7 +2329,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           // the lead doesn't already have a (future) follow-up pending.
           try {
             const { getDb } = await import('./db');
-            const { leads } = await import('../drizzle/schema');
+            const { leads, venueSettings } = await import('../drizzle/schema');
             const { eq } = await import('drizzle-orm');
             const db = await getDb();
             if (db) {
@@ -2286,8 +2337,11 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
                 .from(leads).where(eq(leads.id, proposal.leadId)).limit(1);
               const hasFutureFollowUp = lead?.followUpDate && new Date(lead.followUpDate).getTime() > Date.now();
               if (!keepsStatus && !hasFutureFollowUp) {
-                const followUpDate = new Date();
-                followUpDate.setDate(followUpDate.getDate() + 3);
+                // Noon in the venue's time zone, three days on, like every date-only due date.
+                const { dueAfterTrigger, VENUE_TZ } = await import('../shared/automatedTasks');
+                const { FOLLOWUP_AFTER_QUOTE_DAYS } = await import('../shared/followUp');
+                const [vs] = await db.select({ tz: venueSettings.timezone }).from(venueSettings).where(eq(venueSettings.ownerId, ctx.user.id)).limit(1);
+                const followUpDate = new Date(dueAfterTrigger(Date.now(), FOLLOWUP_AFTER_QUOTE_DAYS, vs?.tz || VENUE_TZ));
                 await db.update(leads).set({ followUpDate }).where(eq(leads.id, proposal.leadId));
                 const { trySyncFollowUpTask } = await import('./followUpTask');
                 await trySyncFollowUpTask(ctx.user.id, proposal.leadId);
@@ -2395,8 +2449,10 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
             content: sentActivity,
           });
 
-          // Sending a proposal is a response (it moves the lead off "new").
-          await markStaffResponse(ctx.user.id, proposal.leadId, { emailed: emailSent });
+          // Emailing a proposal is a reply. One that wasn't emailed still moved
+          // the enquiry off "new", which counts as the first reply.
+          if (emailSent) await recordVenueReply(ctx.user.id, proposal.leadId, { via: 'proposal', emailedClient: true });
+          else if (priorStatus === 'new' && !keepsStatus) await recordVenueReply(ctx.user.id, proposal.leadId, { via: 'status' });
         }
         // emailSent is only true when the client was actually emailed — the UI
         // must not claim "sent" when SMTP isn't set up or the send failed.
@@ -3846,43 +3902,51 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           });
         }
         // Log as lead activity if we have a leadId (only the venue's own lead).
-        // addLeadActivity also bumps lastActivityAt and marks it replied.
+        // addLeadActivity also bumps lastActivityAt.
         const ownLead = activityLeadId ? await getLeadById(activityLeadId, ctx.user.id) : null;
+        // A reply is an email to the client themselves — not, say, a staff
+        // briefing sent from their booking.
+        const recipients = (Array.isArray(input.to) ? input.to : [input.to]).map(a => a.trim().toLowerCase());
+        const repliedToClient = !!(ownLead && isClientEmail && ownLead.email
+          && recipients.includes(ownLead.email.trim().toLowerCase()));
+        let reply: {
+          lead: Awaited<ReturnType<typeof replyFields>>;
+          ticked: string[];
+          followUpDate: Date | null;
+          followUp: 'set' | 'cleared' | 'unchanged';
+          movedToContacted: boolean;
+        } | null = null;
         if (activityLeadId && ownLead) {
           await addLeadActivity({
             leadId: activityLeadId,
             ownerId: ctx.user.id,
             type: 'email',
             content: `Email sent to ${toForLog}${sigProfile ? ` (signature: ${sigProfile.label || sigProfile.fromName || 'untitled'})` : ''}\n\nSubject: ${input.subject}\n\n${input.body}`,
-          });
-          // Auto-advance: if lead is still "new", move it to "contacted"
-          // Speed-to-lead: an email to the client themselves (not, say, a
-          // staff briefing sent from their booking) is a response.
-          const recipients = (Array.isArray(input.to) ? input.to : [input.to]).map(a => a.trim().toLowerCase());
-          if (ownLead.email && recipients.includes(ownLead.email.trim().toLowerCase())) {
-            await markStaffResponse(ctx.user.id, activityLeadId, { emailed: true });
-          }
-          if (ownLead.status === 'new') {
-            // Set status to contacted and set a default follow-up in 3 days if none set
-            const followUpDate = ownLead.followUpDate ?? (() => {
-              const d = new Date();
-              d.setDate(d.getDate() + 3);
-              return d;
-            })();
-            await updateLeadStatus(activityLeadId, ctx.user.id, 'contacted');
-            await updateLead(activityLeadId, ctx.user.id, { followUpDate });
-            { const { trySyncFollowUpTask } = await import('./followUpTask'); await trySyncFollowUpTask(ctx.user.id, activityLeadId); }
-            await addLeadActivity({
-              leadId: activityLeadId,
-              ownerId: ctx.user.id,
-              type: 'status_change',
-              content: `Status auto-advanced to contacted after email reply. Follow-up set for ${followUpDate.toLocaleDateString('en-NZ', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', timeZone: 'Pacific/Auckland' })}.`,
-            });
-            const { onLeadStatusChanged } = await import('./automatedTasks');
-            await onLeadStatusChanged(ctx.user.id, activityLeadId, 'new', 'contacted');
+          }, { countsAsReply: repliedToClient });
+          if (repliedToClient) {
+            // The reply: stamps, the bell, rule tasks (venueReply.ts). Then a
+            // New enquiry moves to Contacted with a follow-up three days on,
+            // and a follow-up date that has arrived moves three days on.
+            const { ticked } = await recordVenueReply(ctx.user.id, activityLeadId, { via: 'email', emailedClient: true });
+            const advanced = await advanceAfterReply(ctx.user.id, activityLeadId, { followUp: true });
+            reply = {
+              lead: await replyFields(ctx.user.id, activityLeadId),
+              ticked,
+              followUpDate: advanced?.followUpDate ?? null,
+              followUp: advanced?.followUp ?? 'unchanged',
+              movedToContacted: advanced?.movedToContacted ?? false,
+            };
           }
         }
-        return { success: true, beoRequested, beoAttached, beoFailed: beoRequested - beoAttached };
+        return {
+          success: true, beoRequested, beoAttached, beoFailed: beoRequested - beoAttached,
+          // What the reply changed, so the screen can say so and show it at once.
+          lead: reply?.lead ?? null,
+          ticked: reply?.ticked ?? [],
+          followUpDate: reply?.followUpDate ?? null,
+          followUp: reply?.followUp ?? 'unchanged' as const,
+          movedToContacted: reply?.movedToContacted ?? false,
+        };
       }),
 
     // ─── Weekly staff runsheet digest ──────────────────────────────────────

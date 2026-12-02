@@ -151,11 +151,13 @@ describe.skipIf(!hasDb)("inbox poll with a fake IMAP server", () => {
     expect(lead.lastInboundAt).toBeInstanceOf(Date);
 
     const acts = await db.select().from(leadActivity).where(eq(leadActivity.leadId, leadId));
-    expect(acts.filter(a => a.content?.startsWith("Sam Smith replied: "))).toHaveLength(3);
+    expect(acts.filter(a => a.content?.startsWith("Sam Smith wrote back: "))).toHaveLength(3);
 
     const alerts = await db.select().from(venueNotifications).where(and(eq(venueNotifications.ownerId, OWNER), eq(venueNotifications.kind, "client_replied")));
     expect(alerts).toHaveLength(3);
-    expect(alerts.map(a => a.title)).toContain("Sam Smith replied: Re: Your event enquiry — Birthday");
+    expect(alerts.map(a => a.title)).toContain("Sam Smith wrote back: Re: Your event enquiry — Birthday");
+    // "Replied" is the venue's word: the client's email is never called a reply.
+    expect(alerts.some(a => /\breplied\b/i.test(a.title))).toBe(false);
     expect(alerts.every(a => a.leadId === leadId)).toBe(true);
 
     const vs = await venueRow();

@@ -63,7 +63,7 @@ export default function QuickNote({ leadId, className = "" }: { leadId: number; 
           maxLength={2000}
           onChange={e => setText(e.target.value)}
           onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); } }}
-          placeholder="e.g. Rang back, wants a quote by Friday"
+          placeholder="e.g. Wants a quote by Friday"
           className="flex-1 min-w-0 border border-gold/30 bg-white px-2.5 py-2 text-sm font-dm text-ink focus:outline-none focus:border-forest resize-none"
         />
         {/* aria-disabled, not disabled: the box empties as the note saves, and
