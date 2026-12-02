@@ -26,12 +26,16 @@ CREATE TABLE IF NOT EXISTS "nbi_connections" (
 );--> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS "nbi_connections_owner_uq" ON "nbi_connections" ("ownerId");--> statement-breakpoint
 -- Spaces are linked to events by name (bookings."spaceName"), so the row
--- keeps the space's id and its name when it was mapped.
+-- keeps the space's id and its name when it was mapped. "connectionKey" is
+-- the Now Book It system and venue the area was chosen for ("uat:1001"); a
+-- row chosen for another venue or system is shown to the owner to check and
+-- is never sent.
 CREATE TABLE IF NOT EXISTS "nbi_area_mappings" (
   "id" serial PRIMARY KEY NOT NULL,
   "ownerId" integer NOT NULL,
   "spaceId" integer NOT NULL,
   "spaceName" varchar(255) NOT NULL,
+  "connectionKey" varchar(120),
   "sectionId" varchar(150) NOT NULL,
   "sectionName" varchar(255),
   "serviceId" varchar(150),

@@ -1657,13 +1657,23 @@ export const nbiAreaMappings = pgTable("nbi_area_mappings", {
   ownerId: integer("ownerId").notNull(),
   spaceId: integer("spaceId").notNull(),
   spaceName: varchar("spaceName", { length: 255 }).notNull(),
+  // The Now Book It system and venue this area was chosen for
+  // (nbiConnectionKey: "uat:1001"). A row whose key isn't the connection's
+  // current one belongs to another venue or system: the owner is asked to
+  // check it, and it must never be sent.
+  connectionKey: varchar("connectionKey", { length: 120 }),
   sectionId: varchar("sectionId", { length: 150 }).notNull(),
   sectionName: varchar("sectionName", { length: 255 }),
   // Null = any service that offers this area at the event's time.
   serviceId: varchar("serviceId", { length: 150 }),
   serviceName: varchar("serviceName", { length: 255 }),
   // The area should stay clear of other bookings for the whole event.
+  // Now Book It can't block out an area, so VenueFlow only checks it and
+  // tells the owner when guests can still book it online.
   keepClear: boolean("keepClear").default(false).notNull(),
+  // Extra minutes before and after the event that the keep-clear check also
+  // covers. Always 0 when keepClear is off. Not sent to Now Book It: a
+  // booking's length there is set by its service.
   setupMinutes: integer("setupMinutes").default(0).notNull(),
   packdownMinutes: integer("packdownMinutes").default(0).notNull(),
   includeDiaryOnlyTables: boolean("includeDiaryOnlyTables").default(true).notNull(),

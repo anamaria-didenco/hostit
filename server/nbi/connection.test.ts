@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { describeFailure, describeWebhooks } from "./connection";
+import { describeFailure, describeWebhooks, nbiConnectionKey, parseConnectionKey } from "./connection";
 import { NbiError } from "./platformClient";
 
 describe("what a failed check means, in plain words", () => {
@@ -24,5 +24,19 @@ describe("what a failed check means, in plain words", () => {
     expect(m).toMatch(/isn't allowed to manage updates \(webhooks\)/);
     expect(m).toMatch(/^This key/);
     expect(m).not.toMatch(/^Updates are on/);
+  });
+});
+
+describe("which venue and system area choices belong to", () => {
+  it("names the system and venue, and reads them back", () => {
+    expect(nbiConnectionKey({ env: "uat", venueId: "1001" })).toBe("uat:1001");
+    expect(nbiConnectionKey({ env: "production", venueId: "1001" })).toBe("production:1001");
+    expect(nbiConnectionKey({ env: "anything else", venueId: "6247" })).toBe("production:6247");
+    expect(nbiConnectionKey({ env: "uat", venueId: null })).toBeNull();
+    expect(nbiConnectionKey(null)).toBeNull();
+    expect(parseConnectionKey("uat:1001")).toEqual({ env: "uat", venueId: "1001" });
+    expect(parseConnectionKey("production:a:b")).toEqual({ env: "production", venueId: "a:b" });
+    expect(parseConnectionKey(null)).toBeNull();
+    expect(parseConnectionKey("nonsense")).toBeNull();
   });
 });

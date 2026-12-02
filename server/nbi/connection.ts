@@ -42,6 +42,20 @@ export async function saveConnection(ownerId: number, patch: Partial<Omit<NbiCon
   return row;
 }
 
+/** Which Now Book It system and venue the connection points at ("uat:1001").
+ *  Area choices are stamped with it (nbi_area_mappings.connectionKey); a
+ *  choice made for another venue or system is never sent. */
+export function nbiConnectionKey(row: Pick<NbiConnection, "env" | "venueId"> | null | undefined): string | null {
+  if (!row?.venueId) return null;
+  return `${row.env === "uat" ? "uat" : "production"}:${row.venueId}`;
+}
+
+/** The venue and system a connection key names, for the owner to read. */
+export function parseConnectionKey(key: string | null | undefined): { env: "production" | "uat"; venueId: string } | null {
+  const m = /^(production|uat):(.+)$/.exec(key ?? "");
+  return m ? { env: m[1] as "production" | "uat", venueId: m[2] } : null;
+}
+
 /** Binds the sealed key to its owner, so it can't be moved to another row. */
 export function apiKeyContext(ownerId: number): string {
   return `nbi-api-key:owner:${ownerId}`;

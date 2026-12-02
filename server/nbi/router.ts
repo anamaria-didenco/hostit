@@ -6,6 +6,18 @@
  * Owner only, for reads as well as changes: the key acts on the venue's real
  * diary. Staff logins are also refused by the "nbi." read prefix (trpc.ts).
  * The key is never sent back to the browser — only its last 4 characters.
+ *
+ * Rules for whatever plans or sends events (the next update), set here:
+ * - Do nothing unless status is "ok". Saving a new key or changing the venue
+ *   sets "untested", and a failed test sets a failure status, while the
+ *   chosen mode (Preview only) is kept so the owner doesn't have to turn it
+ *   on again; the card warns that nothing can be worked out meanwhile.
+ * - Use only area choices whose connectionKey equals nbiConnectionKey(row).
+ *   Others were chosen for a different venue or system and wait for the
+ *   owner to check them.
+ * - Don't use a confirmed status the view flags in confirmedStatusProblem.
+ * - Set-up and pack-down minutes only widen the keep-clear check; Now Book
+ *   It has no block-out and no settable booking length.
  */
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
@@ -19,8 +31,8 @@ import {
   catalogStatuses, catalogTags, defaultConfirmedStatusId, readCatalog, scanCatalog, scanStart, venueToday, type CatalogStatus, type NbiCatalog,
 } from "./catalog";
 import {
-  apiKeyContext, canReachNbi, clientFor, describeFailure, describeWebhooks, getConnectionRow, parseBufferMinutes, readApiKey, saveConnection,
-  sealApiKey, UNREADABLE_KEY_MESSAGE, usingLocalTestServer, type NbiMode, type NbiStatus,
+  apiKeyContext, canReachNbi, clientFor, describeFailure, describeWebhooks, getConnectionRow, nbiConnectionKey, parseBufferMinutes,
+  parseConnectionKey, readApiKey, saveConnection, sealApiKey, UNREADABLE_KEY_MESSAGE, usingLocalTestServer, type NbiMode, type NbiStatus,
 } from "./connection";
 
 export const NBI_OWNER_ONLY = "Only the venue owner can set up the Now Book It connection.";
@@ -255,6 +267,7 @@ export const nbiRouter = router({
     const mappings = db ? await db.select().from(nbiAreaMappings).where(eq(nbiAreaMappings.ownerId, ownerId)) : [];
     const catalog = readCatalog(row?.catalog);
     const active = new Set(spaces.map(s => s.id));
+    const currentKey = nbiConnectionKey(row);
     return {
       spaces: spaces
         .map(s => ({ id: s.id, name: s.name, maxCapacity: s.maxCapacity ?? null }))
@@ -263,6 +276,10 @@ export const nbiRouter = router({
         spaceId: m.spaceId, spaceName: m.spaceName, sectionId: m.sectionId, sectionName: m.sectionName,
         serviceId: m.serviceId, serviceName: m.serviceName, keepClear: m.keepClear,
         setupMinutes: m.setupMinutes, packdownMinutes: m.packdownMinutes, includeDiaryOnlyTables: m.includeDiaryOnlyTables,
+        /** Chosen for a different Now Book It venue or system than the one
+         *  connected now: shown for the owner to check, never sent. */
+        stale: !!currentKey && m.connectionKey !== currentKey,
+        chosenFor: parseConnectionKey(m.connectionKey),
       })),
       sections: catalog.sections,
       services: catalog.services,
@@ -302,20 +319,34 @@ export const nbiRouter = router({
       if (owned.length !== ids.length) {
         throw new TRPCError({ code: "BAD_REQUEST", message: "One of those spaces no longer exists. Reload the page and try again." });
       }
-      const catalog = readCatalog((await getConnectionRow(ownerId))?.catalog);
-      const sectionName = (id: string) => catalog.sections.find(s => s.sectionId === id)?.sectionName ?? null;
-      const serviceName = (id: string | null | undefined) => (id ? catalog.services.find(s => s.serviceId === id)?.serviceName ?? null : null);
+      const conn = await getConnectionRow(ownerId);
+      const connectionKey = nbiConnectionKey(conn);
+      if (!connectionKey) {
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Save your Now Book It venue ID and API key first." });
+      }
+      const catalog = readCatalog(conn?.catalog);
+      // Keep the names saved before when the area isn't in the latest list
+      // (same venue and system only), so a choice never loses its name.
+      const before = await db.select().from(nbiAreaMappings)
+        .where(and(eq(nbiAreaMappings.ownerId, ownerId), inArray(nbiAreaMappings.spaceId, ids), eq(nbiAreaMappings.connectionKey, connectionKey)));
+      const sectionName = (id: string) => catalog.sections.find(s => s.sectionId === id)?.sectionName
+        ?? before.find(m => m.sectionId === id)?.sectionName ?? null;
+      const serviceName = (id: string | null | undefined) => (id ? catalog.services.find(s => s.serviceId === id)?.serviceName
+        ?? before.find(m => m.serviceId === id)?.serviceName ?? null : null);
       const toInsert = input.rows.filter(r => r.sectionId).map(r => ({
         ownerId,
         spaceId: r.spaceId,
         spaceName: names.get(r.spaceId)!,
+        connectionKey,
         sectionId: r.sectionId!,
         sectionName: sectionName(r.sectionId!),
         serviceId: r.serviceId ?? null,
         serviceName: serviceName(r.serviceId),
         keepClear: r.keepClear,
-        setupMinutes: r.setupMinutes,
-        packdownMinutes: r.packdownMinutes,
+        // Extra time only widens the keep-clear check, so it means nothing
+        // without it.
+        setupMinutes: r.keepClear ? r.setupMinutes : 0,
+        packdownMinutes: r.keepClear ? r.packdownMinutes : 0,
         includeDiaryOnlyTables: r.includeDiaryOnlyTables,
       }));
       await db.transaction(async (tx) => {

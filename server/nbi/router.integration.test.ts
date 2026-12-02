@@ -253,13 +253,26 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
       sectionId: "section_main", sectionName: "Main Dining", serviceId: "service_dinner", serviceName: "Dinner",
       keepClear: true, setupMinutes: 30, packdownMinutes: 15, includeDiaryOnlyTables: true,
     });
-    expect(bySpace["Function Room"]).toMatchObject({ sectionId: "section_mezzanine", sectionName: null, serviceId: null, keepClear: false });
+    // Extra time only counts with Keep clear: saved as 0 without it.
+    expect(bySpace["Function Room"]).toMatchObject({
+      sectionId: "section_mezzanine", sectionName: null, serviceId: null, keepClear: false, setupMinutes: 0, packdownMinutes: 0, stale: false,
+    });
+    expect(bySpace["Restaurant"]).toMatchObject({ stale: false, chosenFor: { env: "uat", venueId: DEMO_VENUE_ID } });
+    const stamped = await (await getDb())!.select().from(nbiAreaMappings).where(eq(nbiAreaMappings.ownerId, OWNER));
+    expect(stamped.map(m => m.connectionKey)).toEqual(["uat:1001", "uat:1001"]);
 
     // Changing one space leaves the others alone.
     await owner.nbi.saveMappings({ rows: [{ spaceId: space["Restaurant"], sectionId: null }] });
     areas = await owner.nbi.listAreas();
     expect(areas.mappings.map(m => m.spaceName)).toEqual(["Function Room"]);
     expect(fake.writes()).toEqual([]);
+  });
+
+  it("needs a saved venue before areas can be chosen", async () => {
+    const other = appRouter.createCaller(ctx({}, OTHER_OWNER));
+    await expect(other.nbi.saveMappings({ rows: [{ spaceId: otherOwnersSpace, sectionId: "section_main" }] }))
+      .rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(await (await getDb())!.select().from(nbiAreaMappings).where(eq(nbiAreaMappings.ownerId, OTHER_OWNER))).toEqual([]);
   });
 
   it("refuses another owner's space, a space listed twice, and silly minutes", async () => {
@@ -316,18 +329,47 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     expect((await dbRow()).mode).toBe("off");
   });
 
-  it("replacing the key keeps the venue's areas; changing the venue clears them and turns it off", async () => {
+  it("replacing the key keeps the venue's areas; changing the venue clears them, turns it off, and marks area choices to check", async () => {
     await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" });
     await owner.nbi.testConnection();
     await owner.nbi.refreshAreas();
     await owner.nbi.setOptions({ confirmedStatusId: "status_confirmed" });
     await owner.nbi.setMode({ mode: "preview" });
+    await owner.nbi.saveMappings({ rows: [{ spaceId: space["Restaurant"], sectionId: "section_main", keepClear: true, setupMinutes: 30, packdownMinutes: 30 }] });
     // Fix only the system without re-pasting the key.
     const moved = await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, env: "production" });
     expect(moved).toMatchObject({ env: "production", keySaved: true, mode: "off", status: "untested", confirmedStatusId: null, statuses: [] });
-    expect((await owner.nbi.listAreas()).sections).toEqual([]);
-    // Area choices are kept for when the areas come back.
-    expect((await owner.nbi.listAreas()).mappings.length).toBe(1);
+    let areas = await owner.nbi.listAreas();
+    expect(areas.sections).toEqual([]);
+    // Area choices are kept, but marked as chosen for the test system's
+    // venue 1001, not the live one: they're shown to check and never sent.
+    const stale = Object.fromEntries(areas.mappings.map(m => [m.spaceName, m]));
+    expect(Object.keys(stale).sort()).toEqual(["Function Room", "Restaurant"]);
+    expect(stale["Restaurant"]).toMatchObject({ sectionId: "section_main", sectionName: "Main Dining", stale: true, chosenFor: { env: "uat", venueId: DEMO_VENUE_ID } });
+    expect(stale["Function Room"]).toMatchObject({ stale: true });
+
+    // Saving another space leaves the unchecked choices alone.
+    await owner.nbi.saveMappings({ rows: [{ spaceId: space["Courtyard Garden"], sectionId: "section_courtyard" }] });
+    areas = await owner.nbi.listAreas();
+    expect(Object.fromEntries(areas.mappings.map(m => [m.spaceName, m.stale]))).toEqual({ "Courtyard Garden": false, "Function Room": true, "Restaurant": true });
+    expect(areas.mappings.find(m => m.spaceName === "Courtyard Garden")!.chosenFor).toEqual({ env: "production", venueId: DEMO_VENUE_ID });
+
+    // Back to the test system: its choices are current again, and the live
+    // system's one is now the one to check.
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, env: "uat" });
+    areas = await owner.nbi.listAreas();
+    expect(Object.fromEntries(areas.mappings.map(m => [m.spaceName, m.stale]))).toEqual({ "Courtyard Garden": true, "Function Room": false, "Restaurant": false });
+
+    // Saving a space again makes it this venue's. A name chosen earlier for
+    // this venue is kept even though the area list was cleared.
+    await owner.nbi.saveMappings({ rows: [
+      { spaceId: space["Restaurant"], sectionId: "section_main", keepClear: true },
+      { spaceId: space["Courtyard Garden"], sectionId: "section_courtyard" },
+    ] });
+    areas = await owner.nbi.listAreas();
+    expect(areas.mappings.every(m => !m.stale)).toBe(true);
+    expect(areas.mappings.find(m => m.spaceName === "Restaurant")).toMatchObject({ sectionName: "Main Dining" });
+    await owner.nbi.saveMappings({ rows: [{ spaceId: space["Restaurant"], sectionId: null }, { spaceId: space["Courtyard Garden"], sectionId: null }] });
   });
 
   it("removing the key turns the connection off and forgets the key", async () => {
