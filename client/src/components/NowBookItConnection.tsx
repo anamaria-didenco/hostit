@@ -75,8 +75,8 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
   const [draft, setDraft] = useState<{ mode?: Mode; confirmedStatusId?: string | null; functionTagId?: string | null }>({});
   const clearDraft = (k: keyof typeof draft) => setDraft(d => { const n = { ...d }; delete n[k]; return n; });
   const setOptions = trpc.nbi.setOptions.useMutation({
-    onSuccess: (v) => { utils.nbi.getConnection.setData(undefined, v); toast.success("Saved"); },
-    onError: (e) => { utils.nbi.getConnection.invalidate(); toast.error(e.message || "Couldn't save. Try again."); },
+    onSuccess: (v) => { utils.nbi.getConnection.setData(undefined, v); toast.success("Saved", { id: "nbi-options-saved" }); },
+    onError: (e) => { utils.nbi.getConnection.invalidate(); toast.error(e.message || "Couldn't save. Try again.", { id: "nbi-options-saved" }); },
   });
   const setMode = trpc.nbi.setMode.useMutation({
     onSuccess: (v) => {
@@ -85,9 +85,27 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
     },
     onError: (e) => { utils.nbi.getConnection.invalidate(); toast.error(e.message || "Couldn't change that. Try again."); },
   });
-  const chooseOption = (k: "confirmedStatusId" | "functionTagId", value: string | null) => {
+  // Arrow keys on a closed list change it one step at a time: wait until the
+  // choice settles (or focus leaves the list) and save once.
+  type OptKey = "confirmedStatusId" | "functionTagId";
+  const optionTimers = useRef<Partial<Record<OptKey, ReturnType<typeof setTimeout>>>>({});
+  const pendingOptions = useRef<Partial<Record<OptKey, string | null>>>({});
+  const flushOption = (k: OptKey) => {
+    clearTimeout(optionTimers.current[k]);
+    delete optionTimers.current[k];
+    if (!(k in pendingOptions.current)) return;
+    const value = pendingOptions.current[k] ?? null;
+    delete pendingOptions.current[k];
+    setOptions.mutate({ [k]: value }, { onSettled: () => { if (!(k in pendingOptions.current)) clearDraft(k); } });
+  };
+  const flushRef = useRef(flushOption);
+  flushRef.current = flushOption;
+  useEffect(() => () => { flushRef.current("confirmedStatusId"); flushRef.current("functionTagId"); }, []);
+  const chooseOption = (k: OptKey, value: string | null) => {
     setDraft(d => ({ ...d, [k]: value }));
-    setOptions.mutate({ [k]: value }, { onSettled: () => clearDraft(k) });
+    pendingOptions.current[k] = value;
+    clearTimeout(optionTimers.current[k]);
+    optionTimers.current[k] = setTimeout(() => flushRef.current(k), 800);
   };
   const chooseMode = (value: Mode) => {
     if (setMode.isPending) return;
@@ -126,7 +144,12 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
   const mode = (draft.mode ?? conn.mode) as Mode;
   const confirmedStatusId = draft.confirmedStatusId !== undefined ? draft.confirmedStatusId : conn.confirmedStatusId;
   const functionTagId = draft.functionTagId !== undefined ? draft.functionTagId : conn.functionTagId;
-  const visibleStatuses = conn.statuses.filter(s => !s.hide || s.id === confirmedStatusId);
+  // Only statuses that mean confirmed (Now Book It's code C), plus the saved
+  // one if it no longer does, so the list never shows something it isn't.
+  const statusChoices = conn.statuses.filter(s => (s.code === "C" && !s.hide) || s.id === confirmedStatusId);
+  const chosenMissing = !!confirmedStatusId && !conn.statuses.some(s => s.id === confirmedStatusId);
+  const chosenStatus = conn.statuses.find(s => s.id === confirmedStatusId);
+  const statusProblem = chosenMissing ? "missing" : chosenStatus && chosenStatus.code !== "C" ? "not_confirmed" : null;
   const suggested = conn.statuses.find(s => s.id === conn.suggestedConfirmedStatusId);
   const modeBadge = !conn.keySaved ? "Not set up" : mode === "preview" ? "Preview only" : mode === "live" ? "Sending" : "Off";
 
@@ -298,18 +321,32 @@ export default function NowBookItConnection({ widgetVenueId }: { widgetVenueId?:
                 <label htmlFor={`${uid}-status`} className={LABEL}>Status for confirmed events</label>
                 <select id={`${uid}-status`} value={confirmedStatusId ?? ""}
                   onChange={e => chooseOption("confirmedStatusId", e.target.value || null)}
-                  aria-describedby={`${uid}-status-help`} className={FIELD}>
+                  onBlur={() => flushOption("confirmedStatusId")}
+                  aria-invalid={!!statusProblem}
+                  aria-describedby={`${uid}-status-help${statusProblem ? ` ${uid}-status-err` : ""}`} className={FIELD}>
                   <option value="">{suggested ? `Suggested: ${suggested.name}` : "Choose a status"}</option>
-                  {visibleStatuses.filter(s => s.code !== "X" && s.code !== "NS").map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                  {chosenMissing && <option value={confirmedStatusId!}>No longer in Now Book It</option>}
+                  {statusChoices.map(s => (
+                    <option key={s.id} value={s.id}>{s.name}{s.code !== "C" ? " (not a confirmed status)" : ""}</option>
+                  ))}
                 </select>
-                <p id={`${uid}-status-help`} className={HELP}>The status each event gets in your Now Book It diary.</p>
+                {statusProblem && (
+                  <p id={`${uid}-status-err`} className="font-dm text-[12px] text-red-700 mt-1">
+                    {statusProblem === "missing"
+                      ? "The status you chose isn't in Now Book It any more. Pick another."
+                      : "The status you chose doesn't mean confirmed in Now Book It. Pick another."}
+                  </p>
+                )}
+                <p id={`${uid}-status-help`} className={HELP}>The status each event gets in your Now Book It diary. Only statuses that mean confirmed are listed.</p>
               </div>
               <div className="min-w-0">
                 <label htmlFor={`${uid}-tag`} className={LABEL}>Tag for functions</label>
                 <select id={`${uid}-tag`} value={functionTagId ?? ""}
                   onChange={e => chooseOption("functionTagId", e.target.value || null)}
+                  onBlur={() => flushOption("functionTagId")}
                   aria-describedby={`${uid}-tag-help`} className={FIELD}>
                   <option value="">No tag</option>
+                  {functionTagId && !conn.tags.some(t => t.id === functionTagId) && <option value={functionTagId}>No longer in Now Book It</option>}
                   {conn.tags.map(t => <option key={t.id} value={t.id}>{t.name}{t.group ? ` (${t.group})` : ""}</option>)}
                 </select>
                 <p id={`${uid}-tag-help`} className={HELP}>Helps your team spot functions in the diary.</p>

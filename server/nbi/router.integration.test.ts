@@ -254,9 +254,30 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     const v = await owner.nbi.setOptions({ confirmedStatusId: "status_function_confirmed", functionTagId: "tag_function" });
     expect(v).toMatchObject({ confirmedStatusId: "status_function_confirmed", functionTagId: "tag_function" });
     await expect(owner.nbi.setOptions({ confirmedStatusId: "status_made_up" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
-    await expect(owner.nbi.setOptions({ confirmedStatusId: "status_cancelled" })).rejects.toMatchObject({ code: "BAD_REQUEST", message: "Pick a status that means confirmed, not cancelled." });
+    // Only statuses that mean confirmed (code C): not cancelled, no-show,
+    // seated, finished or unconfirmed.
+    for (const id of ["status_cancelled", "status_no_show", "status_seated_main", "status_finished", "status_unconfirmed"]) {
+      await expect(owner.nbi.setOptions({ confirmedStatusId: id }), id).rejects.toMatchObject({ code: "BAD_REQUEST", message: "Pick a status that means confirmed." });
+    }
+    expect((await dbRow()).confirmedStatusId).toBe("status_function_confirmed");
     await expect(owner.nbi.setOptions({ functionTagId: "tag_made_up" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
-    expect(await owner.nbi.setOptions({ functionTagId: null })).toMatchObject({ functionTagId: null, confirmedStatusId: "status_function_confirmed" });
+    expect(await owner.nbi.setOptions({ functionTagId: null })).toMatchObject({ functionTagId: null, confirmedStatusId: "status_function_confirmed", confirmedStatusProblem: null });
+  });
+
+  it("says when the chosen status has gone from Now Book It, or no longer means confirmed", async () => {
+    const db = (await getDb())!;
+    const row = await dbRow();
+    const catalog = row.catalog as { statuses: { id: string; code: string | null }[] };
+    // Now Book It renamed its statuses: the chosen one is gone.
+    const without = { ...catalog, statuses: catalog.statuses.filter(s => s.id !== "status_function_confirmed") };
+    await db.update(nbiConnections).set({ catalog: without }).where(eq(nbiConnections.ownerId, OWNER));
+    expect(await owner.nbi.getConnection()).toMatchObject({ confirmedStatusId: "status_function_confirmed", confirmedStatusProblem: "missing" });
+    // It's there, but now means seated.
+    const changed = { ...catalog, statuses: catalog.statuses.map(s => (s.id === "status_function_confirmed" ? { ...s, code: "S" } : s)) };
+    await db.update(nbiConnections).set({ catalog: changed }).where(eq(nbiConnections.ownerId, OWNER));
+    expect(await owner.nbi.getConnection()).toMatchObject({ confirmedStatusProblem: "not_confirmed" });
+    await db.update(nbiConnections).set({ catalog }).where(eq(nbiConnections.ownerId, OWNER));
+    expect(await owner.nbi.getConnection()).toMatchObject({ confirmedStatusProblem: null });
   });
 
   it("turns Preview only on after a good test; sending for real isn't available yet", async () => {

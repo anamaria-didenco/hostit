@@ -16,7 +16,7 @@ import { eventSpaces, nbiAreaMappings, type NbiConnection } from "../../drizzle/
 import { currentKeyId, open, SecretBoxConfigError } from "./secretBox";
 import { probeWebhooks } from "./platformClient";
 import {
-  catalogStatuses, catalogTags, defaultConfirmedStatusId, readCatalog, scanCatalog, venueToday, type NbiCatalog,
+  catalogStatuses, catalogTags, defaultConfirmedStatusId, readCatalog, scanCatalog, venueToday, type CatalogStatus, type NbiCatalog,
 } from "./catalog";
 import {
   apiKeyContext, canReachNbi, clientFor, describeFailure, describeWebhooks, getConnectionRow, parseBufferMinutes, readApiKey, saveConnection,
@@ -44,6 +44,20 @@ function keyUnreadable(row: NbiConnection | null): boolean {
   return !!row?.apiKeyEnc && !open(row.apiKeyEnc, apiKeyContext(row.ownerId)).ok;
 }
 
+/** A status means confirmed only with Now Book It's code "C". Seated,
+ *  finished, unconfirmed or pending payment would be wrong for a future
+ *  function, and cancelled or no-show would hide it. */
+export function isConfirmedStatus(s: Pick<CatalogStatus, "code">): boolean {
+  return s.code === "C";
+}
+
+function confirmedStatusProblem(id: string | null, statuses: CatalogStatus[]): "missing" | "not_confirmed" | null {
+  if (!id) return null;
+  const s = statuses.find(x => x.id === id);
+  if (!s) return "missing";
+  return isConfirmedStatus(s) ? null : "not_confirmed";
+}
+
 /** Everything the Settings card shows. Never the key. */
 function connectionView(row: NbiConnection | null) {
   const catalog = readCatalog(row?.catalog);
@@ -62,6 +76,10 @@ function connectionView(row: NbiConnection | null) {
     webhooksStatus: row?.webhooksStatus ?? null,
     webhooksMessage: describeWebhooks(row?.webhooksStatus),
     confirmedStatusId: row?.confirmedStatusId ?? null,
+    /** "missing": the chosen status isn't in Now Book It's latest list;
+     *  "not_confirmed": it no longer means confirmed (code C). Either way
+     *  nothing should be sent with it until the owner picks another. */
+    confirmedStatusProblem: confirmedStatusProblem(row?.confirmedStatusId ?? null, catalog.statuses),
     suggestedConfirmedStatusId: defaultConfirmedStatusId(catalog.statuses),
     functionTagId: row?.functionTagId ?? null,
     statuses: catalog.statuses,
@@ -318,7 +336,7 @@ export const nbiRouter = router({
         if (input.confirmedStatusId !== null) {
           const s = catalog.statuses.find(x => x.id === input.confirmedStatusId);
           if (!s) throw new TRPCError({ code: "BAD_REQUEST", message: "Pick a status from the list. Press \"Test connection\" to refresh it from Now Book It." });
-          if (s.code === "X" || s.code === "NS") throw new TRPCError({ code: "BAD_REQUEST", message: "Pick a status that means confirmed, not cancelled." });
+          if (!isConfirmedStatus(s)) throw new TRPCError({ code: "BAD_REQUEST", message: "Pick a status that means confirmed." });
         }
         patch.confirmedStatusId = input.confirmedStatusId;
       }
