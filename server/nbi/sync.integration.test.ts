@@ -159,6 +159,24 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     expect(fake.requests).toEqual([]);
   });
 
+  for (const away of ["preview", "off"] as const) {
+    it(`back to Send for real after ${away === "off" ? "Off" : "Preview only"}: a cancel made meanwhile reaches Now Book It at once`, async () => {
+      const id = await event();
+      await drain();
+      expect(live()).toHaveLength(1);
+      await owner.nbi.setMode({ mode: away });
+      await (await db()).update(bookings).set({ status: "cancelled" }).where(eq(bookings.id, id));
+      await drain();
+      expect(live()).toHaveLength(1);
+      expect(await queued()).toEqual([]);
+      await owner.nbi.setMode({ mode: "live", confirmLive: true });
+      expect(await queued()).toEqual([id]);
+      await drain();
+      expect(live()).toEqual([]);
+      expect((await linksOf(id))[0].state).toBe("cancelled");
+    });
+  }
+
   it("the event panel in Preview only shows the plan; checking asks Now Book It but writes nothing", async () => {
     await connect("preview");
     const id = await event();

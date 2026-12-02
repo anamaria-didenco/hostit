@@ -535,7 +535,12 @@ export const nbiRouter = router({
       if (confirmedStatusProblem(row.confirmedStatusId, catalog.statuses)) {
         throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Pick a status for confirmed events first: the one chosen isn't a confirmed status in Now Book It any more." });
       }
-      return connectionView(await saveConnection(ownerId, { mode: "live", liveSince: row.mode === "live" ? row.liveSince : new Date() }));
+      const saved = await saveConnection(ownerId, { mode: "live", liveSince: row.mode === "live" ? row.liveSince : new Date() });
+      // Back to sending for real: what changed meanwhile (a cancel, a new
+      // day) reaches Now Book It now, not only through the daily sweep,
+      // which looks 90 days ahead. Queued once the mode is saved.
+      if (row.mode !== "live") await enqueueBookings(ownerId, await bookingIdsWithActiveLinks(ownerId, key), "live");
+      return connectionView(saved);
     }),
 
   /** The latest 50 lines: what was sent, or in Preview only what would be. */
