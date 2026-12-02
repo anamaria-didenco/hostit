@@ -17,7 +17,7 @@
 import { and, eq, gte, inArray, isNull, lte, ne, notExists, or, sql, lt } from "drizzle-orm";
 import { getDb } from "../db";
 import { bookings, leads, nbiConnections, nbiLinks } from "../../drizzle/schema";
-import { backgroundJobsRunning, registerJob, runJob } from "../jobs";
+import { backgroundJobsRunning, onAfterChange, registerJob, runJob } from "../jobs";
 import { withKeyedLock } from "../keyedLock";
 import { backoffMs, claimDue, enqueueBookings, finishClaim, retryClaim } from "./queue";
 import { reconcileBooking, type ReconcileOptions, type ReconcileResult } from "./reconcile";
@@ -173,6 +173,7 @@ export function nudgeNbiQueue(): void {
 }
 
 export function registerNbiJobs() {
+  onAfterChange(nudgeNbiQueue);
   registerJob("nbi-queue", 60_000, async () => { await processNbiQueue(); }, 30_000);
   registerJob("nbi-area-check", 60 * 60_000, async () => { await nbiAreaCheckSoon(); }, 10 * 60_000);
   registerJob("nbi-daily-sweep", 24 * 60 * 60_000, async () => { await nbiDailySweep(); }, 15 * 60_000);

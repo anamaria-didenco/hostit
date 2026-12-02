@@ -44,6 +44,19 @@ export function backgroundJobsRunning(): boolean {
   return started && process.env.DISABLE_BACKGROUND_JOBS !== "true";
 }
 
+const afterChangeHooks: (() => void)[] = [];
+/** Run `fn` after every successful tRPC change (server/_core/trpc.ts), while
+ *  background jobs run: lets a job start sooner than its next tick. */
+export function onAfterChange(fn: () => void) {
+  afterChangeHooks.push(fn);
+}
+export function afterChange() {
+  if (!backgroundJobsRunning()) return;
+  for (const fn of afterChangeHooks) {
+    try { fn(); } catch (err) { console.error("[jobs] after-change hook failed:", err); }
+  }
+}
+
 export function startJobs() {
   if (started) return;
   started = true;
