@@ -100,13 +100,16 @@ export function describeFailure(e: unknown, venueId: string | null): { status: N
   const ref = e.requestId ? ` (Now Book It reference ${e.requestId})` : "";
   switch (e.kind) {
     case "auth":
-      return { status: "auth_failed", message: `Now Book It didn't accept this key for ${venue}. Check the venue ID, and that the key was made for this venue. If it still fails, create a new key in Now Book It and paste it here.` };
+      return { status: "auth_failed", message: `Now Book It didn't accept this key for ${venue}. Check the venue ID, that the key was made for this venue, and that "Reservations" was ticked when the key was made. If it still fails, create a new key in Now Book It and paste it here.` };
     case "permission":
       return { status: "auth_failed", message: `This key isn't allowed to do that in Now Book It. Make a new key with "Reservations" ticked.` };
     case "not_found":
       return { status: "not_found", message: `Now Book It doesn't know ${venue}. Check the venue ID.` };
     case "rate_limited":
-      return { status: "error", message: "Now Book It asked VenueFlow to slow down. Try again in a minute." };
+      // No HTTP status: VenueFlow's own pacing said wait, not Now Book It.
+      return e.status === null
+        ? { status: "error", message: "VenueFlow is spacing out its requests to Now Book It. Try again in a minute." }
+        : { status: "error", message: "Now Book It asked VenueFlow to slow down. Try again in a minute." };
     case "timeout":
     case "unreachable":
       return { status: "unreachable", message: "VenueFlow couldn't reach Now Book It just now. Try again in a few minutes." };
@@ -127,7 +130,7 @@ export function describeWebhooks(state: WebhooksProbe | string | null | undefine
     case "off":
       return "Now Book It hasn't switched updates on yet, so changes made in Now Book It won't come back to VenueFlow. Email Now Book It and ask them to switch on webhooks for your organisation.";
     case "no_permission":
-      return "Updates are on, but this key isn't allowed to manage them. Ask Now Book It to add the webhooks permission to your key.";
+      return "This key isn't allowed to manage updates (webhooks). If Now Book It has switched them on, ask them to add the webhooks permission to your key.";
     case "unknown":
       return "VenueFlow couldn't check updates (webhooks) just now.";
     default:

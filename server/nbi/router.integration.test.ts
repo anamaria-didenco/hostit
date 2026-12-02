@@ -170,7 +170,7 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     const r = await owner.nbi.testConnection();
     expect(r.ok).toBe(true);
     expect(r.connection.webhooksStatus).toBe("no_permission");
-    expect(r.connection.webhooksMessage).toMatch(/isn't allowed to manage them/);
+    expect(r.connection.webhooksMessage).toMatch(/isn't allowed to manage updates \(webhooks\)/);
   });
 
   it("a key Now Book It refuses is reported in plain words", async () => {
