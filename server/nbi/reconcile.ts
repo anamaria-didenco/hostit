@@ -904,13 +904,15 @@ async function cancelLink(run: Run, link: NbiLink, why: string): Promise<boolean
         note = PAID_CANCEL;
         if (id === main) kept = true;
         if (!run.ctx.preview) {
+          // Unread again when newly said (the event cancelled once more after
+          // it went ahead), not on every daily sweep.
           await raiseNbiAlert(run.ctx.ownerId, {
             kind: NBI_ALERT_KINDS.cancelByHand,
             title: `Cancel ${midSentence(run.who)}'s booking in Now Book It yourself (${[link.sectionName, sentOf(link) ? dayLabel(sentOf(link)!.date) : null].filter(Boolean).join(", ") || "its area"})`,
             body: `${note}${ne.requestId ? ` (Now Book It reference ${ne.requestId})` : ""}`,
             bookingId: run.data.booking ? run.data.booking.id : null,
             dedupe: [link.id, id, "cancel"],
-          });
+          }, { reopen: link.lastError !== PAID_CANCEL });
         }
         return false;
       }
@@ -1623,6 +1625,12 @@ async function liveRun(run: Run) {
     if (pairs.some(p => p[1] === d)) continue;
     const link = byKey.get(d.linkKey);
     if (link && link.state === "live" && link.nbiReservationId) {
+      // Kept when the event was cancelled (a payment on it), and the event is
+      // going ahead again: "cancel it yourself" no longer applies.
+      if (link.lastError === PAID_CANCEL) {
+        await updateLinkRow(run, link.id, { lastError: null });
+        if (raisesAlerts(run)) await settleNbiAlert(ctx.ownerId, NBI_ALERT_KINDS.cancelByHand, link.id, link.nbiReservationId, "cancel");
+      }
       // The same area for other spaces (sharing it) changes nothing in Now
       // Book It, but is kept: a space later renamed or unlinked is told by it.
       if (JSON.stringify(link.spaceIds ?? []) !== JSON.stringify(d.spaceIds)) await updateLinkRow(run, link.id, spacesOf(d));

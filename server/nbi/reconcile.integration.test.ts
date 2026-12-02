@@ -318,6 +318,32 @@ d("Now Book It: reconcile against the fake (DB)", () => {
       expect((await linksOf(id)).map(l => l.state)).toEqual(["cancelled"]);
       expect(await alerts(NBI_ALERT_KINDS.changed)).toEqual([]);
     });
+
+    it("the event goes ahead again: \"cancel it yourself\" is put away; cancelled once more, the owner is told again", async () => {
+      const id = await event();
+      await reconcileBooking(OWNER, id);
+      const [link] = await linksOf(id);
+      fake.markPaid(link.nbiReservationId!);
+      await setEvent(id, { status: "cancelled" });
+      await reconcileBooking(OWNER, id);
+      const unread = async () => (await alerts(NBI_ALERT_KINDS.cancelByHand)).filter(a => !a.readAt);
+      expect(await unread()).toHaveLength(1);
+      await setEvent(id, { status: "confirmed" });
+      await reconcileBooking(OWNER, id);
+      expect(await unread()).toEqual([]);
+      expect((await linksOf(id))[0]).toMatchObject({ state: "live", lastError: null });
+      await nbiDailySweep({ ownerId: OWNER });
+      expect(await unread()).toEqual([]);
+      // Cancelled again: the same alert is unread again, once.
+      await setEvent(id, { status: "cancelled" });
+      const r = await reconcileBooking(OWNER, id);
+      expect(said(r)).toMatch(/failed: Courtyard · not cancelled in Now Book It \(the event was cancelled\)/);
+      expect(await unread()).toHaveLength(1);
+      expect(await alerts(NBI_ALERT_KINDS.cancelByHand)).toHaveLength(1);
+      await (await db()).update(venueNotifications).set({ readAt: new Date() }).where(eq(venueNotifications.ownerId, OWNER));
+      await nbiDailySweep({ ownerId: OWNER });
+      expect(await unread()).toEqual([]);
+    });
   });
 
   it("a replaced booking Now Book It won't cancel (paid since) is named to the owner, not logged as cancelled", async () => {
