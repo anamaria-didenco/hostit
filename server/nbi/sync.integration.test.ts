@@ -15,6 +15,7 @@ import { LIVE_NEEDS_AREAS, LIVE_NEEDS_CONFIRM, NBI_OWNER_ONLY, NOT_LIVE, WRITES_
 import { pushBookingToNbi } from "../nowbookit";
 import { handleNbiWebhook } from "../nbiWebhook";
 import { processNbiQueue } from "./jobs";
+import { dayLabel } from "./plan";
 
 /**
  * The Now Book It event panel and Settings procedures, and the places the
@@ -301,7 +302,10 @@ d("Now Book It: event panel, Settings and the rest of VenueFlow (DB + fake)", ()
     const a = await event();
     const b = await event({ firstName: "Wiremu", guestCount: 8, eventDate: at(nzDay(17), "18:00"), eventEndDate: at(nzDay(17), "21:00") });
     const imported = await event({ leadId: null, eventType: NBI_IMPORT_EVENT_TYPE, email: "nbi-9@unknown.local" });
+    const noArea = await event({ firstName: "Pita", spaceName: "Restaurant" });
     const list = await owner.nbi.existingEvents();
+    // One that can't be sent still shows its day and time, and why.
+    expect(list.events.find(e => e.bookingId === noArea)).toMatchObject({ kind: "leave", canSend: false, day: dayLabel(DAY), time: "6:00 pm" });
     expect(list.ready).toBe(true);
     const ids = list.events.map(e => e.bookingId);
     expect(ids).toEqual(expect.arrayContaining([a, b]));

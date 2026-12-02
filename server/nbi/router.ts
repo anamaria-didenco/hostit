@@ -32,10 +32,11 @@ import { loadBookingData, loadContext, linksFor, bookingIdsWithActiveLinks, plan
 import { reconcileLocked } from "./jobs";
 import { clearQueue, enqueueBookings } from "./queue";
 import { bookingSyncLog, recentSyncLog } from "./syncLog";
-import { dayLabel, rangeLabel, timeLabel } from "./plan";
+import { dayLabel, localStamp, rangeLabel, timeLabel } from "./plan";
+import { isDateOnly } from "@shared/eventDate";
 import { areaOpenWhatToDo } from "./blockoutCheck";
-import { gte, asc } from "drizzle-orm";
 import { spaceList } from "../availability";
+import { gte, asc } from "drizzle-orm";
 import { currentKeyId, open, SecretBoxConfigError } from "./secretBox";
 import { NBI_VENUE_ID_RE, probeWebhooks, WRITES_PAUSED_MESSAGE } from "./platformClient";
 import {
@@ -164,7 +165,6 @@ async function assertLive(ownerId: number) {
   if (row?.mode !== "live") throw new TRPCError({ code: "PRECONDITION_FAILED", message: NOT_LIVE });
 }
 
-/** Send one event now (the event panel's "Send now", and the older "Push to
 /**
  * A space was renamed, re-sized, added or deleted in Settings → Spaces:
  * events already in Now Book It, and confirmed events to come that name the
@@ -191,6 +191,7 @@ export async function requeueAfterSpaceChange(ownerId: number, names: (string | 
   }
 }
 
+/** Send one event now (the event panel's "Send now", and the older "Push to
  *  NowBookIt" button once the new connection sends for real). */
 export async function sendEventNow(ownerId: number, bookingId: number): Promise<{ ok: boolean; message: string; lines: { outcome: string; summary: string }[] }> {
   const row = await getConnectionRow(ownerId);
@@ -525,12 +526,16 @@ export const nbiRouter = router({
       const plan = planFor(ready, data, r.id, { explicitSend: true });
       const mine = data.links.filter(l => l.connectionKey === ready.connectionKey);
       const sent = mine.filter(l => l.state === "live").length;
+      // Also for one that can't be sent: its day, and its time when it has one.
+      const start = data.booking ? new Date(data.booking.eventDate) : null;
+      const dateOnly = !!start && isDateOnly(start);
+      const stamp = start && !Number.isNaN(start.getTime()) ? (dateOnly ? `${start.toISOString().slice(0, 10)}T00:00:00` : localStamp(start, ready.tz)) : null;
       events.push({
         bookingId: r.id,
         name: [data.booking?.firstName, data.booking?.lastName].filter(Boolean).join(" ") || "Event",
         eventType: data.booking?.eventType ?? null,
-        day: plan.reservations[0] ? dayLabel(plan.reservations[0].date) : null,
-        time: plan.reservations[0] ? timeLabel(plan.reservations[0].startTime) : null,
+        day: plan.reservations[0] ? dayLabel(plan.reservations[0].date) : stamp ? dayLabel(stamp.slice(0, 10)) : null,
+        time: plan.reservations[0] ? timeLabel(plan.reservations[0].startTime) : stamp && !dateOnly ? timeLabel(stamp.slice(11, 16)) : null,
         spaceName: data.booking?.spaceName ?? null,
         kind: plan.kind,
         reason: plan.reason,

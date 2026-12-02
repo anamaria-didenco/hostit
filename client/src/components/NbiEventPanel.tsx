@@ -17,6 +17,42 @@ const STATUS_WORDS: Record<string, string> = {
 
 type Status = { tone: SigTone; text: string };
 
+export const nbiPanelId = (bookingId: number) => `nbi-panel-${bookingId}`;
+
+/**
+ * One line for the side panel's first view (the BEO), when this event's Now
+ * Book It booking needs the owner: an area still bookable online, a booking
+ * Now Book It refused, cancelled or changed, or something to fix. Nothing
+ * otherwise, and nothing while the new connection is off. `onOpen` shows
+ * the full panel.
+ */
+export function NbiEventNotice({ bookingId, onOpen }: { bookingId: number; onOpen: () => void }) {
+  const { data } = trpc.nbi.eventStatus.useQuery({ bookingId }, { retry: false, refetchOnWindowFocus: true });
+  if (!data || data.mode === "off" || !data.plan) return null;
+  const live = data.mode === "live";
+  const mine = data.links.filter(l => !l.otherConnection);
+  const open = data.plan.areas.find(a => a.keepClear && mine.some(l => l.linkKey === a.linkKey && l.state === "live" && l.areaOpen === true));
+  const cancelled = live ? mine.find(l => l.state === "nbi_cancelled" && data.plan!.areas.some(a => a.linkKey === l.linkKey)) : undefined;
+  const failed = live ? mine.find(l => l.state === "failed" && data.plan!.areas.some(a => a.linkKey === l.linkKey)) : undefined;
+  const changed = live ? mine.find(l => l.state === "live" && l.driftNote) : undefined;
+  const text = open ? `${open.sectionName} can still be booked online ${open.clearWindow}.`
+    : cancelled ? `The booking in ${cancelled.sectionName} was cancelled in Now Book It.`
+    : failed ? `Not in Now Book It (${failed.sectionName}).`
+    : changed ? `The booking in ${changed.sectionName} was changed in Now Book It.`
+    : live && data.plan.problems.length ? "Needs a fix before Now Book It can be kept up to date."
+    : null;
+  if (!text) return null;
+  return (
+    <p className="m-0 mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 font-sans text-[13px] font-semibold" style={{ color: SIG.amber }}>
+      <span>Now Book It: {text}</span>
+      <button type="button" onClick={onOpen} aria-label="What to do about Now Book It"
+        className="inline-flex items-center min-h-[32px] pointer-coarse:min-h-[44px] px-1 text-primary underline underline-offset-2 hover:no-underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
+        What to do
+      </button>
+    </p>
+  );
+}
+
 export default function NbiEventPanel({ bookingId }: { bookingId: number }) {
   const utils = trpc.useUtils();
   const uid = useId();
@@ -62,7 +98,9 @@ export default function NbiEventPanel({ bookingId }: { bookingId: number }) {
       const word = l.status ? STATUS_WORDS[l.status] ?? null : null;
       return { tone: "green", text: `In Now Book It: ${l.partySize ?? area.partySize} guests at ${l.time ?? area.time}${l.bookingRef ? `, ref ${l.bookingRef}` : ""}${word ? `, ${word}` : ""}` };
     }
-    if (l?.state === "nbi_cancelled") return { tone: "amber", text: "Cancelled in Now Book It. VenueFlow won't add it again unless you press Send again." };
+    if (l?.state === "nbi_cancelled") {
+      return { tone: "amber", text: live ? "Cancelled in Now Book It. VenueFlow won't add it again unless you press Send again." : "Cancelled in Now Book It. VenueFlow won't add it again by itself." };
+    }
     if (l?.state === "failed") return { tone: "red", text: `Not in Now Book It: ${l.lastError ?? "Now Book It refused it."}` };
     if (l?.state === "pending" && l.sendFrom) return { tone: "gray", text: `Will be sent from ${l.sendFrom} (Now Book It doesn't take bookings that far ahead yet).` };
     if (l?.state === "pending" && l.waitingForAnswer) return { tone: "amber", text: "Sent; VenueFlow is checking that Now Book It has it." };
@@ -78,7 +116,7 @@ export default function NbiEventPanel({ bookingId }: { bookingId: number }) {
   const cancelledInNbi = links.filter(l => l.state === "nbi_cancelled" && !l.otherConnection);
 
   return (
-    <Card className="px-[18px] py-4" aria-label="Now Book It" role="region">
+    <Card className="px-[18px] py-4 scroll-mt-4 focus:outline-none" aria-label="Now Book It" role="region" id={nbiPanelId(bookingId)} tabIndex={-1}>
       <SectionHead title="Now Book It" meta={live ? "Sending" : "Preview only"} />
       {!live && (
         <p className="font-sans text-[12.5px] text-muted-foreground mb-2">
@@ -99,7 +137,7 @@ export default function NbiEventPanel({ bookingId }: { bookingId: number }) {
                 <div className="text-[14px] font-semibold text-foreground">{area.sectionName}</div>
                 <Signal tone={st.tone} className="!whitespace-normal !font-semibold !text-[13px]">{st.text}</Signal>
                 {l?.driftNote && l.state === "live" && (
-                  <p className="text-[13px] mt-1" style={{ color: SIG.amber }}>{l.driftNote} VenueFlow hasn't changed the event. Press "Send now" to put VenueFlow's version back.</p>
+                  <p className="text-[13px] mt-1" style={{ color: SIG.amber }}>{l.driftNote} VenueFlow hasn't changed the event.{live ? " Press \"Send now\" to put VenueFlow's version back." : ""}</p>
                 )}
                 {l?.state === "nbi_cancelled" && live && (
                   <button type="button" disabled={busy} className={`${BTN_SM} mt-1.5`}
@@ -128,7 +166,8 @@ export default function NbiEventPanel({ bookingId }: { bookingId: number }) {
         </ul>
       )}
 
-      {plan && (plan.areas.length === 0 || plan.kind !== "send") && (
+      {/* Not said twice when it is also the thing to fix. */}
+      {plan && (plan.areas.length === 0 || plan.kind !== "send") && !plan.problems.includes(plan.message) && (
         <p className="font-sans text-[13px] text-foreground">{plan.message}</p>
       )}
       {plan && plan.problems.length > 0 && (

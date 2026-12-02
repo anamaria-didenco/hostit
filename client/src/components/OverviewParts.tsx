@@ -586,7 +586,8 @@ export function OverviewNeedsToday(p: OverviewNeedsTodayProps) {
         key: `alert-${a.id}`, tone: a.kind === "double_booking" || a.kind === "nbi_auth" ? "red" : "amber",
         signal: a.kind === "double_booking" ? "Double-booked" : a.kind === "hold_expiring" ? "Hold expiring"
           : NBI_SIGNALS[a.kind] ?? "Check proposal",
-        initials: initialsOf(a.title),
+        // Now Book It alerts start with all sorts of words: "NB" says whose they are.
+        initials: a.kind.startsWith("nbi_") ? "NB" : initialsOf(a.title),
         name: <span className="block truncate font-sans text-[14.5px] font-semibold text-foreground">{a.title}</span>,
         action: a.link ? (
           <button type="button" onClick={() => { markRead.mutate({ id: a.id }); p.onOpenLink(a.link!); }}

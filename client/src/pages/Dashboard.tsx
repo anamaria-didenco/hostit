@@ -52,7 +52,7 @@ import EnquiryDrawerExtras from "@/components/EnquiryDrawerExtras";
 import { type UpcomingEventRow } from "@/components/TodayPanel";
 import XeroSettingsCard from "@/components/XeroSettingsCard";
 import NowBookItConnection from "@/components/NowBookItConnection";
-import NbiEventPanel from "@/components/NbiEventPanel";
+import NbiEventPanel, { NbiEventNotice, nbiPanelId } from "@/components/NbiEventPanel";
 import FloorPlanEditor, { type CanvasData } from "@/components/FloorPlanEditor";
 import EventSpendSection from "@/components/EventSpendSection";
 import XeroPushModal from "@/components/XeroPushModal";
@@ -10099,6 +10099,20 @@ export default function Dashboard() {
                       onOpenRunsheet={(bid) => { setSelectedBooking(null); setLocation(`/runsheet?bookingId=${bid}`); }}
                       onOpenSettings={() => { setSelectedBooking(null); setTab("settings"); setSettingsSubTab("email"); }}
                       onSetDeposit={openDrawerFinancials} />
+                  </div>
+                )}
+                {/* Now Book It needs the owner (owner only; nothing while it's off). */}
+                {canManageAccount && (
+                  <div className="flex-shrink-0 px-4 md:px-5 pt-2 bg-cream empty:hidden">
+                    <NbiEventNotice bookingId={selectedBooking.id} onOpen={() => {
+                      const id = selectedBooking.id;
+                      setDrawerView('details');
+                      window.setTimeout(() => {
+                        const el = document.getElementById(nbiPanelId(id));
+                        el?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
+                        el?.focus({ preventScroll: true });
+                      }, 120);
+                    }} />
                   </div>
                 )}
                 {/* Two jobs only: change it, or take the PDF. Everything else

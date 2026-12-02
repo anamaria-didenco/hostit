@@ -475,7 +475,9 @@ export function planNbi(input: PlanInput): NbiPlan {
   }
 
   // ── Spaces → areas ──
+  // Matched without regard to case; named in messages as the event has it.
   const names = spaceList(b.spaceName);
+  const asTyped = (b.spaceName ?? "").split(",").map(s => s.trim()).filter(Boolean);
   if (names.length === 0) {
     const p: PlanProblem = { code: "no_space", message: "The event has no space, so VenueFlow can't tell which Now Book It area it goes in. Add a space." };
     return leave(bookingId, "no_space", p.message, hasLinks ? [p] : []);
@@ -484,11 +486,11 @@ export function planNbi(input: PlanInput): NbiPlan {
   const warnings: string[] = [];
   let freeze = false;
   const matched: PlanSpace[] = [];
-  for (const name of names) {
+  for (const [i, name] of names.entries()) {
     const found = input.spaces.filter(s => s.name.trim().toLowerCase() === name);
     if (found.length === 0) {
       freeze = true;
-      problems.push({ code: "unmatched_space", message: `The event's space "${name}" isn't in Settings → Spaces (renamed or deleted?), so VenueFlow can't tell which Now Book It area it goes in. Pick the space again on the event.` });
+      problems.push({ code: "unmatched_space", message: `The event's space "${asTyped[i] ?? name}" isn't in Settings → Spaces (renamed or deleted?), so VenueFlow can't tell which Now Book It area it goes in. Pick the space again on the event.` });
       continue;
     }
     if (found.length > 1) warnings.push(`More than one space is called "${found[0].name}"; both are used.`);
