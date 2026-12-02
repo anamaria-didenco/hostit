@@ -17,11 +17,12 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "./db";
 import { leads, tasks, teamMembers } from "../drizzle/schema";
+import { CLOSED_LEAD_STATUSES } from "../shared/followUp";
 
 export const FOLLOW_UP_SOURCE = "follow_up";
 
-// A lost or cancelled enquiry has nothing left to follow up.
-const DEAD_STATUSES = ["lost", "cancelled"];
+// A booked, finished, lost or cancelled enquiry has nothing left to follow up
+// (the same statuses leadFollowUpState ignores).
 
 const openFollowUps = (ownerId: number, leadId: number) =>
   and(eq(tasks.ownerId, ownerId), eq(tasks.linkedLeadId, leadId), eq(tasks.completed, false), eq(tasks.source, FOLLOW_UP_SOURCE));
@@ -42,7 +43,7 @@ export async function syncFollowUpTask(
     const [lead] = await tx.select().from(leads).where(and(eq(leads.id, leadId), eq(leads.ownerId, ownerId))).limit(1);
     const open = await tx.select({ id: tasks.id }).from(tasks).where(openFollowUps(ownerId, leadId)).orderBy(asc(tasks.id));
     const due = lead?.followUpDate ? new Date(lead.followUpDate).getTime() : null;
-    const wanted = !!lead && due != null && Number.isFinite(due) && !DEAD_STATUSES.includes(lead.status ?? "");
+    const wanted = !!lead && due != null && Number.isFinite(due) && !CLOSED_LEAD_STATUSES.includes(lead.status ?? "");
     if (!wanted) {
       if (open.length) await tx.delete(tasks).where(inArray(tasks.id, open.map(t => t.id)));
       return null;

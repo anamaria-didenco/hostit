@@ -24,6 +24,7 @@ describe("staff login permissions", () => {
       "accountLogins.list", "proposals.list", "contacts.list", "leads.list",
       "inbox.forLead", "inbox.replyStatus", "inbox.getSettings",
       "winBack.list", "winBack.preview", "leads.getClientHistory", "leads.getTemplateLinks",
+      "nbi.getConnection", "nbi.listAreas",
     ]) {
       expect(staffMayCall(path, "query"), path).toBe(false);
     }

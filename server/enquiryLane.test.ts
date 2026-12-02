@@ -110,6 +110,10 @@ describe("rowLane", () => {
     const replied = row({ eventDate: dateOnly(2027, 1, 9) }, { inbound: ago(2 * DAY) });
     expect(replied.signal.kind).toBe("client_replied");
     expect(lane(replied).lane).toBe("amber");
+    expect(lane(replied).text).toBe("Client wrote 2d ago");
+    // Marked as replied after it: the client isn't waiting any more.
+    const marked = row({ eventDate: dateOnly(2027, 1, 9), lastReplyAt: ago(DAY) } as any, { inbound: ago(2 * DAY) });
+    expect(marked.signal.group).not.toBe("reply");
     const quiet = row({ lastActivityAt: ago(40 * DAY), eventDate: null });
     expect(quiet.signal.kind).toBe("gone_quiet");
     expect(lane(quiet).lane).toBe("amber");

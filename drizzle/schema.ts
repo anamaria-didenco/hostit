@@ -375,6 +375,14 @@ export const leads = pgTable("leads", {
   lastInboundAt: timestamp("lastInboundAt"),
   // The last email staff sent this client from the app (not automated ones).
   lastStaffEmailAt: timestamp("lastStaffEmailAt"),
+  // The last time someone at the venue replied, by any route: an email from
+  // VenueFlow, a proposal, or "Mark as replied" after a phone call or an email
+  // from their own inbox (server/venueReply.ts). A client email newer than
+  // this and the venue's latest email is still waiting on a reply
+  // (clientWaitingSince in shared/needsReply.ts). Separate from
+  // lastStaffEmailAt, which starts the "client hasn't replied" emails and
+  // must not be set by a phone call.
+  lastReplyAt: timestamp("lastReplyAt"),
   // "Stop automatic follow-ups for this lead" from the lead drawer.
   followUpsPaused: boolean("followUpsPaused").default(false).notNull(),
   // Bumped whenever something happens on the lead (an activity is logged, its
@@ -392,6 +400,11 @@ export const leads = pgTable("leads", {
   // Last time a win-back email went to this lead. A lead is never sent
   // another win-back within 90 days of this.
   lastWinBackAt: timestamp("lastWinBackAt"),
+  // A step-1 (partial) enquiry only: the last "still here" ping from the
+  // visitor's open form on step 2 (leads.touchPartial). The Unfinished alert
+  // counts its 20 minutes from this, capped (shared/enquiryTiming.ts). Never
+  // touches updatedAt or lastActivityAt, which "gone quiet" reads.
+  partialSeenAt: timestamp("partialSeenAt"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().notNull(),
 });
@@ -1496,10 +1509,22 @@ export const venueNotifications = pgTable("venue_notifications", {
   dedupeKey: varchar("dedupeKey", { length: 160 }),
   readAt: timestamp("readAt"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
+  // The alert's email, retried until the venue's mail server takes it
+  // (shared/emailDelivery.ts). emailStatus is null when no email is wanted
+  // (email: false) and on alerts from before retries existed.
+  emailStatus: varchar("emailStatus", { length: 12 }),
+  emailAttempts: integer("emailAttempts").default(0).notNull(),
+  // When the next try is due; while "sending", when that run's claim ends.
+  emailNextAt: timestamp("emailNextAt"),
+  emailLastError: varchar("emailLastError", { length: 500 }),
+  emailedAt: timestamp("emailedAt"),
 }, (t) => ({
   dedupeUnique: uniqueIndex("venue_notifications_owner_dedupe_uq")
     .on(t.ownerId, t.dedupeKey)
     .where(sql`${t.dedupeKey} IS NOT NULL`),
+  emailDue: index("venue_notifications_email_due_idx")
+    .on(t.emailNextAt)
+    .where(sql`${t.emailStatus} IN ('pending', 'sending')`),
 }));
 export type VenueNotification = typeof venueNotifications.$inferSelect;
 
@@ -1522,6 +1547,38 @@ export const leadSequenceSends = pgTable("lead_sequence_sends", {
   sendUnique: uniqueIndex("lead_sequence_sends_uq").on(t.leadId, t.sequenceKey, t.step, t.refId),
 }));
 export type LeadSequenceSend = typeof leadSequenceSends.$inferSelect;
+
+// ─── A finished enquiry's two emails ─────────────────────────────────────────
+// The New Event Enquiry email to the venue (kind "venue") and the visitor's
+// "we've got your enquiry" confirmation (kind "auto_reply"). leads.submit
+// queues them once the lead is saved and answers the visitor straight away;
+// they are sent after that and retried with growing gaps
+// (shared/emailDelivery.ts). One row per lead and kind: the unique index
+// means a retried or repeated SUBMIT can never queue a second email.
+export const enquiryEmails = pgTable("enquiry_emails", {
+  id: serial("id").primaryKey(),
+  ownerId: integer("ownerId").notNull(),
+  leadId: integer("leadId").notNull(),
+  kind: varchar("kind", { length: 20 }).notNull(),
+  // pending | sending | sent | failed | skipped (EmailDeliveryStatus).
+  status: varchar("status", { length: 12 }).default("pending").notNull(),
+  attempts: integer("attempts").default(0).notNull(),
+  // When the next try is due; while "sending", when that run's claim ends.
+  nextAttemptAt: timestamp("nextAttemptAt").defaultNow().notNull(),
+  // The mail server's reply on the last failure (describeSmtpError): codes
+  // and its own words, never the email or any address.
+  lastError: varchar("lastError", { length: 500 }),
+  sentAt: timestamp("sentAt"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+}, (t) => ({
+  leadKindUnique: uniqueIndex("enquiry_emails_lead_kind_uq").on(t.leadId, t.kind),
+  due: index("enquiry_emails_due_idx")
+    .on(t.nextAttemptAt)
+    .where(sql`${t.status} IN ('pending', 'sending')`),
+}));
+export type EnquiryEmail = typeof enquiryEmails.$inferSelect;
+export type InsertEnquiryEmail = typeof enquiryEmails.$inferInsert;
 // ─── Lead conversation (emails in and out) ───────────────────────────────────
 // Every client email we send about an enquiry ("out") and every reply matched
 // back to it from the venue's inbox ("in"), so the enquiry shows the whole
@@ -1553,3 +1610,76 @@ export const leadMessages = pgTable("lead_messages", {
   ownerMessageUnique: uniqueIndex("lead_messages_owner_message_uq").on(t.ownerId, t.messageId),
 }));
 export type LeadMessage = typeof leadMessages.$inferSelect;
+
+// ─── Now Book It platform API (migration 0108) ───────────────────────────────
+// One row per owner. The API key is stored only encrypted (apiKeyEnc, see
+// server/nbi/secretBox.ts) and is never returned to the browser; apiKeyLast4
+// lets the owner tell which key is saved. The older booking-widget settings
+// (venue_settings."nbi*") are separate and unchanged.
+export const nbiConnections = pgTable("nbi_connections", {
+  id: serial("id").primaryKey(),
+  ownerId: integer("ownerId").notNull(),
+  // off | preview (works out what it would send, sends nothing) | live.
+  mode: varchar("mode", { length: 10 }).default("off").notNull(),
+  // production | uat (Now Book It's test system).
+  env: varchar("env", { length: 12 }).default("production").notNull(),
+  venueId: varchar("venueId", { length: 100 }),
+  apiKeyEnc: text("apiKeyEnc"),
+  apiKeyLast4: varchar("apiKeyLast4", { length: 8 }),
+  apiKeySetAt: timestamp("apiKeySetAt"),
+  // not_set | untested | ok | auth_failed | not_found | unreachable | error | key_unreadable
+  status: varchar("status", { length: 20 }).default("not_set").notNull(),
+  // The last test's result in plain words for the owner. No key, no guest data.
+  statusMessage: varchar("statusMessage", { length: 500 }),
+  lastTestedAt: timestamp("lastTestedAt"),
+  // What the last test learned about Now Book It's updates (webhooks):
+  // on | off (not switched on for the organisation yet) | no_permission | unknown.
+  webhooksStatus: varchar("webhooksStatus", { length: 20 }),
+  // The venue's own status id used for confirmed events (e.g. "status_confirmed").
+  confirmedStatusId: varchar("confirmedStatusId", { length: 150 }),
+  // The venue's tag id put on function bookings, if the owner picks one.
+  functionTagId: varchar("functionTagId", { length: 150 }),
+  // Areas, services, statuses and tags last read from Now Book It (NbiCatalog).
+  catalog: jsonb("catalog"),
+  catalogFetchedAt: timestamp("catalogFetchedAt"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+}, (t) => ({
+  ownerUnique: uniqueIndex("nbi_connections_owner_uq").on(t.ownerId),
+}));
+export type NbiConnection = typeof nbiConnections.$inferSelect;
+
+// Which Now Book It area (section) each VenueFlow space goes to. Events name
+// their spaces as text (bookings.spaceName), so the space's id and its name
+// at the time it was mapped are both kept.
+export const nbiAreaMappings = pgTable("nbi_area_mappings", {
+  id: serial("id").primaryKey(),
+  ownerId: integer("ownerId").notNull(),
+  spaceId: integer("spaceId").notNull(),
+  spaceName: varchar("spaceName", { length: 255 }).notNull(),
+  // The Now Book It system and venue this area was chosen for
+  // (nbiConnectionKey: "uat:1001"). A row whose key isn't the connection's
+  // current one belongs to another venue or system: the owner is asked to
+  // check it, and it must never be sent.
+  connectionKey: varchar("connectionKey", { length: 120 }),
+  sectionId: varchar("sectionId", { length: 150 }).notNull(),
+  sectionName: varchar("sectionName", { length: 255 }),
+  // Null = any service that offers this area at the event's time.
+  serviceId: varchar("serviceId", { length: 150 }),
+  serviceName: varchar("serviceName", { length: 255 }),
+  // The area should stay clear of other bookings for the whole event.
+  // Now Book It can't block out an area, so VenueFlow only checks it and
+  // tells the owner when guests can still book it online.
+  keepClear: boolean("keepClear").default(false).notNull(),
+  // Extra minutes before and after the event that the keep-clear check also
+  // covers. Always 0 when keepClear is off. Not sent to Now Book It: a
+  // booking's length there is set by its service.
+  setupMinutes: integer("setupMinutes").default(0).notNull(),
+  packdownMinutes: integer("packdownMinutes").default(0).notNull(),
+  includeDiaryOnlyTables: boolean("includeDiaryOnlyTables").default(true).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+}, (t) => ({
+  spaceSectionUnique: uniqueIndex("nbi_area_mappings_space_section_uq").on(t.ownerId, t.spaceId, t.sectionId),
+}));
+export type NbiAreaMapping = typeof nbiAreaMappings.$inferSelect;

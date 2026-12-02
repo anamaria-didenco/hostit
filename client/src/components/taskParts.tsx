@@ -131,6 +131,9 @@ export function useCompleteTask(onDone?: () => void, opts: { undoToast?: boolean
   const refresh = () => {
     utils.tasks.list.invalidate();
     utils.leads.list.invalidate();
+    // The Overdue Tasks tile, the Tasks badge and the Overview's Tasks card.
+    utils.dashboard.stats.invalidate();
+    utils.dashboard.needsAttention.invalidate();
     onDone?.();
   };
   const run = (task: DoneTask, completed: boolean) => {

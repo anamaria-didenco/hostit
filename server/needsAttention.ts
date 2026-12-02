@@ -1,6 +1,6 @@
 /**
- * What a venue manager should do today: the data behind the Overview's
- * "Needs you today" card and its Today / Upcoming Events panels.
+ * What a venue manager should do today: the data behind the Overview's Tasks
+ * card, its "Needs you today" card and its Today / Upcoming Events panels.
  *
  * Everything is scoped to one ownerId and reads days in the venue's time zone
  * (NZ by default) with the shared event-date helpers, so "today" is the
@@ -13,12 +13,13 @@ import { zonedYmd, zonedMidnight } from "./availability";
 import { eventDayKey, startTimeOf, DEFAULT_VENUE_TZ } from "@shared/eventDate";
 import { CLOSED_LEAD_STATUSES, leadDatePassed } from "@shared/followUp";
 import { DEFAULT_BUSINESS_HOURS } from "@shared/businessHours";
-import { taskOverdueBefore } from "@shared/taskFields";
+import { tasksDueNow, taskDaysOverdue, taskDueClock, normaliseTaskPriority, type TaskPriority } from "@shared/taskFields";
 import { isAwaitingFirstReply, replyDueAt, DEFAULT_REPLY_OVERDUE_HOURS } from "./speedToLead";
 import { doubledProposal } from "./proposalDoubleCheck";
 import { HOLD_STATUS } from "./holds";
+import { FOLLOW_UP_SOURCE } from "./followUpTask";
 import {
-  UPCOMING_DAYS, DEPOSIT_WINDOW_DAYS, RUNSHEET_WINDOW_DAYS, NEEDS_GROUP_CAP, isDepositDue,
+  UPCOMING_DAYS, DEPOSIT_WINDOW_DAYS, RUNSHEET_WINDOW_DAYS, NEEDS_GROUP_CAP, TASKS_LIST_CAP, isDepositDue,
 } from "@shared/needsToday";
 
 const DAY_MS = 86_400_000;
@@ -113,8 +114,8 @@ export async function getNeedsAttention(ownerId: number, now: Date = new Date())
   const empty = {
     todayKey: zonedYmd(now, tz),
     tonight: { total: 0, items: [] as TonightItem[] },
-    tasks: { total: 0, items: [] as TaskItem[] },
-    enquiries: { total: 0, awaitingTotal: 0, followUpTotal: 0, items: [] as EnquiryItem[] },
+    tasks: { total: 0, todayTotal: 0, items: [] as TaskItem[], overdue: [] as TaskItem[], today: [] as TaskItem[], followUpTaskLeadIds: [] as number[] },
+    enquiries: { total: 0, awaitingTotal: 0, followUpTotal: 0, items: [] as EnquiryItem[], replyOverdueIds: [] as number[], replyPendingIds: [] as number[] },
     deposits: { total: 0, items: [] as DepositItem[] },
     runsheets: { total: 0, items: [] as RunsheetItem[] },
     alerts: { total: 0, items: [] as AlertItem[] },
@@ -134,17 +135,20 @@ export async function getNeedsAttention(ownerId: number, now: Date = new Date())
     deposit: b.depositRequired === false ? "none" : (b.depositPaid || xeroDepositPaid.has(b.id)) ? "paid" : "due",
   }));
 
-  // (b) Overdue tasks, most overdue first. Same rule as the Tasks "Overdue" filter.
-  // (A task due earlier today is "Due today", not overdue: taskOverdueBefore.)
+  // (b) Tasks: every overdue one, most overdue first (high priority first on
+  // the same day), and today's. Same rule as the Tasks "Overdue" filter and the
+  // Overdue Tasks tile (taskOverdueBefore): a task due earlier today is "Due
+  // today", not overdue. `total` is the overdue count, the tile's number.
   const nowMs = now.getTime();
-  const overdueBefore = taskOverdueBefore(tz, nowMs);
-  const overdue = await db.select().from(tasks).where(and(
+  const open = await db.select().from(tasks).where(and(
     eq(tasks.ownerId, ownerId), eq(tasks.completed, false), isNotNull(tasks.dueDate),
   ));
-  const overdueRows = overdue.filter(t => t.dueDate != null && t.dueDate < overdueBefore).sort((a, b) => a.dueDate! - b.dueDate!);
-  const shownTasks = overdueRows.slice(0, cap);
-  const tLeadIds = Array.from(new Set(shownTasks.map(t => t.linkedLeadId).filter((v): v is number => v != null)));
-  const tBookingIds = Array.from(new Set(shownTasks.map(t => t.linkedBookingId).filter((v): v is number => v != null)));
+  const due = tasksDueNow(open, tz, nowMs);
+  const sentOverdue = due.overdue.slice(0, TASKS_LIST_CAP);
+  const sentToday = due.today.slice(0, TASKS_LIST_CAP);
+  const sent = [...sentOverdue, ...sentToday];
+  const tLeadIds = Array.from(new Set(sent.map(t => t.linkedLeadId).filter((v): v is number => v != null)));
+  const tBookingIds = Array.from(new Set(sent.map(t => t.linkedBookingId).filter((v): v is number => v != null)));
   const leadNames = new Map<number, string>();
   const bookingNames = new Map<number, string>();
   if (tLeadIds.length) {
@@ -155,12 +159,27 @@ export async function getNeedsAttention(ownerId: number, now: Date = new Date())
     for (const r of await db.select({ id: bookings.id, firstName: bookings.firstName, lastName: bookings.lastName }).from(bookings)
       .where(and(eq(bookings.ownerId, ownerId), inArray(bookings.id, tBookingIds)))) bookingNames.set(r.id, fullName(r));
   }
-  const taskItems: TaskItem[] = shownTasks.map(t => ({
-    id: t.id, title: t.title, dueDate: t.dueDate!, daysOverdue: Math.max(1, Math.floor((nowMs - t.dueDate!) / DAY_MS)),
-    leadId: t.linkedLeadId ?? null, bookingId: t.linkedBookingId ?? null,
+  const taskItem = (t: typeof open[number], overdue: boolean): TaskItem => ({
+    id: t.id, title: t.title, dueDate: t.dueDate!,
+    daysOverdue: overdue ? taskDaysOverdue(t.dueDate!, tz, nowMs) : 0,
+    dueDay: zonedYmd(new Date(t.dueDate!), tz),
+    dueTime: taskDueClock(t.dueDate!, tz),
+    priority: normaliseTaskPriority(t.priority),
+    assignedTo: t.assignedTo?.trim() || null,
+    source: t.source ?? null,
+    // A link to a record that no longer exists (or isn't this venue's) is no link.
+    leadId: t.linkedLeadId != null && leadNames.has(t.linkedLeadId) ? t.linkedLeadId : null,
+    bookingId: t.linkedBookingId != null && bookingNames.has(t.linkedBookingId) ? t.linkedBookingId : null,
     linkedName: (t.linkedBookingId != null ? bookingNames.get(t.linkedBookingId) : undefined)
       ?? (t.linkedLeadId != null ? leadNames.get(t.linkedLeadId) : undefined) ?? null,
-  }));
+  });
+  const overdueItems = sentOverdue.map(t => taskItem(t, true));
+  const todayItems = sentToday.map(t => taskItem(t, false));
+  // Enquiries whose follow-up date the card already lists as its task
+  // ("Follow up with …"), so the Overview shows that follow-up once.
+  const followUpTaskLeadIds = Array.from(new Set(
+    [...overdueItems, ...todayItems].filter(t => t.source === FOLLOW_UP_SOURCE && t.leadId != null).map(t => t.leadId!),
+  ));
 
   // (c) Enquiries: first reply overdue (the venue's own reply-overdue hours, counted in
   // business hours like the alert), or a follow-up date that has arrived.
@@ -176,10 +195,12 @@ export async function getNeedsAttention(ownerId: number, now: Date = new Date())
   ));
   const awaiting: EnquiryItem[] = [];
   const awaitingIds = new Set<number>();
+  // Awaiting a first reply, but still inside the venue's reply hours.
+  const replyPendingIds: number[] = [];
   if (replyEnabled) {
     for (const l of candidates) {
       if (l.respondedAt != null || !isAwaitingFirstReply(l)) continue;
-      if (replyDueAt(l.createdAt, replyHours, DEFAULT_BUSINESS_HOURS).getTime() > nowMs) continue;
+      if (replyDueAt(l.createdAt, replyHours, DEFAULT_BUSINESS_HOURS).getTime() > nowMs) { replyPendingIds.push(l.id); continue; }
       awaitingIds.add(l.id);
       awaiting.push({
         leadId: l.id, name: fullName(l), eventType: l.eventType ?? null, reason: "awaiting_reply",
@@ -256,8 +277,21 @@ export async function getNeedsAttention(ownerId: number, now: Date = new Date())
   const out = {
     todayKey,
     tonight: { total: tonightAll.length, items: tonightAll.slice(0, cap) },
-    tasks: { total: overdueRows.length, items: taskItems },
-    enquiries: { total: awaiting.length + followUps.length, awaitingTotal: awaiting.length, followUpTotal: followUps.length, items: enquiryItems },
+    tasks: {
+      total: due.overdue.length, todayTotal: due.today.length,
+      // The five most overdue, for the Calendar's "Needs you today" panel.
+      items: overdueItems.slice(0, cap),
+      overdue: overdueItems, today: todayItems, followUpTaskLeadIds,
+    },
+    enquiries: {
+      total: awaiting.length + followUps.length, awaitingTotal: awaiting.length, followUpTotal: followUps.length, items: enquiryItems,
+      // Every enquiry whose first reply is overdue, and every one still inside
+      // the reply hours, not just the shown ones: the Overview lists the
+      // Enquiries list's Needs reply rows, and leaves a brand-new enquiry out
+      // while it is inside the reply hours (shared/needsToday.ts).
+      replyOverdueIds: awaiting.map(a => a.leadId),
+      replyPendingIds,
+    },
     deposits: { total: depositAll.length, items: depositAll.slice(0, cap) },
     runsheets: { total: noSheetAll.length, items: noSheetAll.slice(0, cap) },
     alerts: { total: alertAll.length, items: alertAll.slice(0, cap) },
@@ -271,7 +305,17 @@ type TonightItem = {
   bookingId: number; name: string; eventType: string | null; startTime: string; spaceName: string | null;
   guestCount: number | null; hasRunSheet: boolean; runsheetId: number | null; deposit: "paid" | "due" | "none";
 };
-type TaskItem = { id: number; title: string; dueDate: number; daysOverdue: number; leadId: number | null; bookingId: number | null; linkedName: string | null };
+type TaskItem = {
+  id: number; title: string; dueDate: number;
+  /** Whole days late in the venue's zone (1 = due yesterday); 0 for a task due today. */
+  daysOverdue: number;
+  /** The venue day it is due ("2026-11-30"). */
+  dueDay: string;
+  /** "08:00" when it is due at a time of its own, null at the usual noon. */
+  dueTime: string | null;
+  priority: TaskPriority; assignedTo: string | null; source: string | null;
+  leadId: number | null; bookingId: number | null; linkedName: string | null;
+};
 type EnquiryItem = {
   leadId: number; name: string; eventType: string | null; reason: "awaiting_reply" | "follow_up";
   waitingHours: number | null; followUpDaysOverdue: number | null;

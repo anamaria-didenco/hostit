@@ -6,7 +6,7 @@
 // It composes the existing enquiry helpers (needsReply, followUp) rather than
 // re-deriving status, so the list, the drawer and the Overview all agree.
 
-import { leadNeedsReply, leadReplyWaitMs, type LeadNeedsReplyInput } from "./needsReply";
+import { clientWaitingSince, leadNeedsReply, leadReplyWaitMs, type LeadNeedsReplyInput } from "./needsReply";
 import {
   leadFollowUpState,
   leadDatePassed,
@@ -49,7 +49,11 @@ export interface SignalContext {
   nowMs?: number;
   /** Is the enquiry form half-finished? */
   partial?: boolean;
-  /** The client's last message was inbound and is awaiting your reply. */
+  /**
+   * When the client last emailed, if that email is still waiting on you (the
+   * server's inbox.replyStatus with direction "in"). The lead's lastReplyAt
+   * ("Mark as replied") is checked against it here too.
+   */
   clientRepliedAtMs?: number | null;
   /** The date+space is already taken (a real clash exists). */
   hasClash?: boolean;
@@ -60,7 +64,7 @@ export interface SignalContext {
 }
 
 export type SignalLead = LeadNeedsReplyInput &
-  LeadFollowUpInput & { status?: string | null };
+  LeadFollowUpInput & { status?: string | null; lastReplyAt?: Date | string | number | null };
 
 const MIN = 60_000;
 const HOUR = 3_600_000;
@@ -83,6 +87,15 @@ export function formatWait(ms: number): string {
 /** Whole days between two epoch-ms, rounded down, never negative. */
 function daysBetween(a: number, b: number): number {
   return Math.max(0, Math.floor((a - b) / DAY));
+}
+
+/**
+ * A follow-up date that has arrived, in the list's words: "Follow up today"
+ * on the day, "Follow-up overdue · 2d" from a whole day after (`days` >= 1).
+ */
+export function followUpDue(dueMs: number, nowMs: number): { days: number; text: string } {
+  const days = daysBetween(nowMs, dueMs);
+  return { days, text: days >= 1 ? `Follow-up overdue · ${days}d` : "Follow up today" };
 }
 
 /**
@@ -116,16 +129,18 @@ export function enquirySignal(lead: SignalLead, ctx: SignalContext = {}): Enquir
   }
 
   // ── Needs reply: no first reply yet, or the client is waiting on you ─────
-  const clientWaitMs =
-    ctx.clientRepliedAtMs != null ? Math.max(0, now - ctx.clientRepliedAtMs) : null;
+  // One rule with the server and the drawer (awaitingVenue in needsReply.ts).
+  const clientWrote = clientWaitingSince({ lastInAt: ctx.clientRepliedAtMs, lastReplyAt: lead.lastReplyAt });
+  const clientWaitMs = clientWrote ? Math.max(0, now - clientWrote.getTime()) : null;
   if (clientWaitMs != null) {
     // Client sent something and it's unanswered — treat like needs-reply.
+    // "Client wrote", never "Replied": replied means the venue answered.
     return {
       group: "reply",
       kind: "client_replied",
       tone: clientWaitMs >= DAY ? "red" : "blue",
       icon: "corner-up-left",
-      text: `Replied ${formatWait(clientWaitMs)} ago`,
+      text: `Client wrote ${formatWait(clientWaitMs)} ago`,
       sortKey: clientWaitMs,
     };
   }
@@ -150,13 +165,13 @@ export function enquirySignal(lead: SignalLead, ctx: SignalContext = {}): Enquir
   if (fu.needs) {
     if (fu.reason === "overdue") {
       const dueMs = lead.followUpDate ? new Date(lead.followUpDate as any).getTime() : now;
-      const overdueDays = daysBetween(now, dueMs);
+      const due = followUpDue(dueMs, now);
       return {
         group: "followup",
         kind: "followup_overdue",
-        tone: overdueDays >= 1 ? "red" : "amber",
+        tone: due.days >= 1 ? "red" : "amber",
         icon: "bell",
-        text: overdueDays >= 1 ? `Follow-up overdue · ${overdueDays}d` : "Follow up today",
+        text: due.text,
         sortKey: HOUR + Math.max(0, now - dueMs), // overdue sorts above idle
       };
     }

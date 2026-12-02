@@ -4,8 +4,13 @@
  * send so all client email goes out the same way (venue's own SMTP, never a
  * shared sender).
  */
+// Imported once, up front: buildVenueMailer runs for several emails at once
+// (an enquiry's venue email and auto-reply), and a module loaded on each
+// call is not reliably the same stand-in that tests put in its place.
+import nodemailer from "nodemailer";
 import { smtpTls } from "./smtpTls";
 import { publicBaseUrl } from "./publicUrl";
+import { SMTP_TIMEOUTS } from "@shared/emailDelivery";
 
 /** The app's public base URL, for building client-facing links. */
 export function appBaseUrl(): string {
@@ -28,13 +33,15 @@ export async function buildVenueMailer(ownerId: number): Promise<
   if (!db) return null;
   const [vs] = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, ownerId)).limit(1);
   if (!vs?.smtpHost || !vs?.smtpUser || !vs?.smtpPass) return null;
-  const nodemailer = await import("nodemailer");
-  const transporter = nodemailer.default.createTransport({
+  const transporter = nodemailer.createTransport({
     host: vs.smtpHost,
     port: vs.smtpPort ?? 587,
     secure: (vs.smtpSecure ?? 0) === 1 || (vs.smtpPort ?? 587) === 465,
     auth: { user: vs.smtpUser, pass: vs.smtpPass },
     tls: smtpTls(),
+    // Short timeouts: a mail server that doesn't answer fails in seconds
+    // (and is retried where the caller retries), instead of minutes.
+    ...SMTP_TIMEOUTS,
   });
   // `||` not `??`: a cleared Settings field saves as "", which used to send
   // under a blank display name (inboxes then show the mailbox owner's name).
