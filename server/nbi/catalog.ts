@@ -4,17 +4,23 @@
  *
  * The platform API has no endpoint that lists areas or services. They only
  * appear inside availability answers, and only where a party can be seated.
- * So VenueFlow scans the next 4 weeks (two 14-day windows) for a party of 2
- * and then for 1 — some areas only have tables for 2 or more — with diary-only
- * and walk-in-only tables included, and keeps the union. An area that is
- * fully booked or closed on every one of those days still won't show; the
- * owner can enter its area ID by hand.
+ * So VenueFlow scans 4 weeks from tomorrow (two 14-day windows) for a party
+ * of 2 and then for 1 — some areas only have tables for 2 or more — with
+ * diary-only and walk-in-only tables included, and keeps the union. It starts
+ * tomorrow because VenueFlow's "today" can be Now Book It's yesterday, which
+ * Now Book It refuses as a range in the past. An area that is fully booked or
+ * closed on every one of those days still won't show; the owner can enter
+ * its area ID by hand.
+ *
+ * The first window must work. A later one that Now Book It refuses (past its
+ * booking horizon, or a party of 1 it won't take) is skipped and counted, so
+ * one awkward window doesn't throw away what the others found.
  *
  * Areas seen before but not in this scan are kept, with the date they were
  * last seen, so a mapping never silently loses its name.
  */
 import type { AvailabilityDay, ReservationStatus, VenueTag } from "./types";
-import type { PlatformClient } from "./platformClient";
+import { isNbiError, type PlatformClient } from "./platformClient";
 
 export interface CatalogSection {
   sectionId: string;
@@ -165,22 +171,36 @@ export function addDays(date: string, n: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** Two 14-day windows from today, for a party of 2 and then 1. */
-export function scanWindows(today: string): { startDate: string; endDate: string; partySize: number }[] {
+/** The first day a scan or check looks at: tomorrow, venue-local. */
+export function scanStart(today: string): string {
+  return addDays(today, 1);
+}
+
+/** Two 14-day windows from the start day, for a party of 2 and then 1. */
+export function scanWindows(start: string): { startDate: string; endDate: string; partySize: number }[] {
   const windows = [
-    { startDate: today, endDate: addDays(today, 13) },
-    { startDate: addDays(today, 14), endDate: addDays(today, 27) },
+    { startDate: start, endDate: addDays(start, 13) },
+    { startDate: addDays(start, 14), endDate: addDays(start, 27) },
   ];
   return [2, 1].flatMap(partySize => windows.map(w => ({ ...w, partySize })));
 }
 
-/** Read statuses, tags and four availability windows; return the new catalog. */
-export async function scanCatalog(client: PlatformClient, today: string, previous: NbiCatalog, now: Date = new Date()): Promise<NbiCatalog> {
+/** Read statuses, tags and four availability windows from `start`; return
+ *  the new catalog and how many windows Now Book It refused. */
+export async function scanCatalog(client: PlatformClient, start: string, previous: NbiCatalog, now: Date = new Date()): Promise<NbiCatalog & { skippedWindows: number }> {
   const statuses = await client.getReservationStatuses();
   const tags = await client.getTags();
   const answers: AvailabilityDay[][] = [];
-  for (const w of scanWindows(today)) {
-    answers.push(await client.getAvailability({ ...w, includeDiaryOnlyTables: true, includeWalkInOnlyTables: true }));
+  let skippedWindows = 0;
+  for (const [i, w] of scanWindows(start).entries()) {
+    try {
+      answers.push(await client.getAvailability({ ...w, includeDiaryOnlyTables: true, includeWalkInOnlyTables: true }));
+    } catch (e) {
+      // Only Now Book It saying no to this window; anything else (the key,
+      // the venue, Now Book It down) still fails the scan.
+      if (i === 0 || !isNbiError(e) || (e.kind !== "validation" && e.kind !== "not_found")) throw e;
+      skippedWindows++;
+    }
   }
   const { sections, services } = unionAvailability(answers, now, previous);
   return {
@@ -188,7 +208,8 @@ export async function scanCatalog(client: PlatformClient, today: string, previou
     services,
     statuses: catalogStatuses(statuses),
     tags: catalogTags(tags),
-    scannedFrom: today,
-    scannedTo: addDays(today, 27),
+    scannedFrom: start,
+    scannedTo: addDays(start, 27),
+    skippedWindows,
   };
 }

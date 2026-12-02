@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
-  catalogStatuses, defaultConfirmedStatusId, readCatalog, safeTimeZone, scanCatalog, scanWindows, unionAvailability, venueToday,
+  catalogStatuses, defaultConfirmedStatusId, readCatalog, safeTimeZone, scanCatalog, scanStart, scanWindows, unionAvailability, venueToday,
   type NbiCatalog,
 } from "./catalog";
-import { createPlatformClient } from "./platformClient";
+import { createPlatformClient, NbiError, type NbiTransport } from "./platformClient";
 import { createFakeNbi, DEMO_KEY, DEMO_VENUE_ID } from "./testing/fakeNbi";
 import type { AvailabilityDay } from "./types";
 
@@ -74,6 +74,43 @@ describe("finding a venue's areas", () => {
     expect(avail.map(r => r.query.partySize)).toEqual(["2", "2", "1", "1"]);
     expect(avail.every(r => r.query.includeDiaryOnlyTables === "true" && r.query.includeWalkInOnlyTables === "true")).toBe(true);
     expect(fake.writes()).toEqual([]);
+  });
+
+  it("starts from tomorrow, so VenueFlow's today is never Now Book It's yesterday", () => {
+    expect(scanStart(TODAY)).toBe("2026-12-04");
+    expect(scanStart("2026-12-31")).toBe("2027-01-01");
+  });
+
+  describe("when Now Book It refuses some of the windows", () => {
+    const LOCAL = { override: "http://127.0.0.1:5491", nodeEnv: "test" };
+    const refuse = (status: number, test: (url: string) => boolean): NbiTransport => {
+      const fake = createFakeNbi({ now: () => NOW });
+      return (url, init) => test(url)
+        ? Promise.resolve(new Response(JSON.stringify(status === 400
+          ? { code: "ValidationError", message: "Query parameters failed validation", requestId: "req-1", errors: { partySize: ["too small"] } }
+          : { code: "Error", message: "No", requestId: "req-2" }), { status, headers: { "content-type": "application/json" } }))
+        : fake.fetch(url, init);
+    };
+    const scan = (transport: NbiTransport) => scanCatalog(
+      createPlatformClient({ env: "uat", venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, transport, limiter: null, origin: LOCAL }),
+      scanStart(TODAY), readCatalog(null), NOW,
+    );
+
+    it("keeps what the other windows found and counts the ones it skipped", async () => {
+      const cat = await scan(refuse(400, url => /[?&]partySize=1(&|$)/.test(url)));
+      expect(cat.skippedWindows).toBe(2);
+      expect(cat.sections.map(s => s.sectionName)).toEqual(["Bar Leaners", "Courtyard", "Main Dining", "Private Room"]);
+      // The second 14 days refused too (past the booking horizon, say).
+      const later = await scan(refuse(404, url => url.includes("startDate=2026-12-18")));
+      expect(later.skippedWindows).toBe(2);
+      expect(later.sections.length).toBeGreaterThan(0);
+    });
+
+    it("still fails when the first window is refused, or for anything but a refusal", async () => {
+      await expect(scan(refuse(400, url => url.includes("startDate=2026-12-04") && /partySize=2/.test(url)))).rejects.toBeInstanceOf(NbiError);
+      await expect(scan(refuse(401, url => /[?&]partySize=1(&|$)/.test(url)))).rejects.toMatchObject({ kind: "auth" });
+      await expect(scan(refuse(500, url => /[?&]partySize=1(&|$)/.test(url)))).rejects.toMatchObject({ kind: "server" });
+    });
   });
 
   it("suggests the first confirmed status the venue shows, skipping hidden ones", () => {

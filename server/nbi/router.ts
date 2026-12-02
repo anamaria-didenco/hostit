@@ -16,7 +16,7 @@ import { eventSpaces, nbiAreaMappings, type NbiConnection } from "../../drizzle/
 import { currentKeyId, open, SecretBoxConfigError } from "./secretBox";
 import { NBI_VENUE_ID_RE, probeWebhooks } from "./platformClient";
 import {
-  catalogStatuses, catalogTags, defaultConfirmedStatusId, readCatalog, scanCatalog, venueToday, type CatalogStatus, type NbiCatalog,
+  catalogStatuses, catalogTags, defaultConfirmedStatusId, readCatalog, scanCatalog, scanStart, venueToday, type CatalogStatus, type NbiCatalog,
 } from "./catalog";
 import {
   apiKeyContext, canReachNbi, clientFor, describeFailure, describeWebhooks, getConnectionRow, parseBufferMinutes, readApiKey, saveConnection,
@@ -195,7 +195,7 @@ export const nbiRouter = router({
       statuses = await client.getReservationStatuses();
       tags = await client.getTags();
       // Proves the key works for this venue's bookings too.
-      await client.getAvailability({ startDate: venueToday(await venueTz(ownerId)), partySize: 2 });
+      await client.getAvailability({ startDate: scanStart(venueToday(await venueTz(ownerId))), partySize: 2 });
     } catch (e) {
       logFailure("connection test", ownerId, e);
       const f = describeFailure(e, row.venueId);
@@ -222,8 +222,10 @@ export const nbiRouter = router({
     const { row, client } = ready;
     const previous = readCatalog(row.catalog);
     let catalog: NbiCatalog;
+    let skippedWindows = 0;
     try {
-      catalog = await scanCatalog(client, venueToday(await venueTz(ownerId)), previous);
+      const scanned = await scanCatalog(client, scanStart(venueToday(await venueTz(ownerId))), previous);
+      ({ skippedWindows, ...catalog } = scanned);
     } catch (e) {
       logFailure("area scan", ownerId, e);
       const f = describeFailure(e, row.venueId);
@@ -239,9 +241,10 @@ export const nbiRouter = router({
     }
     await saveConnection(ownerId, patch);
     const seenNow = catalog.sections.filter(s => !previous.sections.some(p => p.sectionId === s.sectionId && p.lastSeenAt === s.lastSeenAt)).length;
+    const partly = skippedWindows ? " Now Book It wouldn't show some of those days, so an area may be missing: enter its ID by hand if so." : "";
     const message = catalog.sections.length === 0
-      ? "Now Book It didn't show any areas for the next 4 weeks. If you know an area's ID, enter it by hand."
-      : `Found ${seenNow} area${seenNow === 1 ? "" : "s"} and ${catalog.services.length} service${catalog.services.length === 1 ? "" : "s"} in Now Book It for the next 4 weeks${fresh && previous.sections.length ? ` (${fresh} new)` : ""}.`;
+      ? `Now Book It didn't show any areas for the next 4 weeks. If you know an area's ID, enter it by hand.${skippedWindows ? " (Now Book It wouldn't show some of those days.)" : ""}`
+      : `Found ${seenNow} area${seenNow === 1 ? "" : "s"} and ${catalog.services.length} service${catalog.services.length === 1 ? "" : "s"} in Now Book It for the next 4 weeks${fresh && previous.sections.length ? ` (${fresh} new)` : ""}.${partly}`;
     return { ok: true, message, sectionCount: catalog.sections.length, serviceCount: catalog.services.length };
   }),
 

@@ -182,6 +182,22 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     expect(fake.requests).toHaveLength(1);
   });
 
+  it("checks from tomorrow, so a VenueFlow time zone behind Now Book It's doesn't fail the test", async () => {
+    // Honolulu is nearly a day behind the fake venue's Auckland: its today
+    // is Auckland's yesterday, which Now Book It refuses as in the past.
+    const db = (await getDb())!;
+    await db.update(venueSettings).set({ timezone: "Pacific/Honolulu" }).where(eq(venueSettings.ownerId, OWNER));
+    try {
+      await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" });
+      expect(await owner.nbi.testConnection()).toMatchObject({ ok: true });
+      const honoluluTomorrow = new Date(Date.now() + 86_400_000).toLocaleDateString("en-CA", { timeZone: "Pacific/Honolulu" });
+      expect(fake.requests.find(q => q.path.endsWith("/availability"))!.query.startDate).toBe(honoluluTomorrow);
+      expect((await owner.nbi.refreshAreas()).ok).toBe(true);
+    } finally {
+      await db.update(venueSettings).set({ timezone: "Pacific/Auckland" }).where(eq(venueSettings.ownerId, OWNER));
+    }
+  });
+
   it("an unknown venue, and Now Book It being down, are told apart", async () => {
     fake.keys.push({ key: "test_key_ghost_4040", venueId: "4040", permissions: ["reservations"] });
     await owner.nbi.saveKey({ venueId: "4040", apiKey: "test_key_ghost_4040", env: "uat" });
