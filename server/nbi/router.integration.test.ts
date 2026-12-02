@@ -445,6 +445,17 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: null }] });
   });
 
+  it("how far ahead Now Book It takes bookings is learned again for a new venue or system, not for a new key", async () => {
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, env: "uat" });
+    const learned = { horizonDays: 180, horizonCheckedAt: new Date(), liveSince: new Date() };
+    const conn = async () => (await (await getDb())!.select().from(nbiConnections).where(eq(nbiConnections.ownerId, OWNER)))[0];
+    await (await getDb())!.update(nbiConnections).set(learned).where(eq(nbiConnections.ownerId, OWNER));
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, apiKey: `${DEMO_KEY}`, env: "uat" });
+    expect((await conn()).horizonDays).toBe(180);
+    await owner.nbi.saveKey({ venueId: DEMO_VENUE_ID, env: "production" });
+    expect(await conn()).toMatchObject({ horizonDays: null, horizonCheckedAt: null, liveSince: null });
+  });
+
   it("removing the key turns the connection off and forgets the key", async () => {
     const v = await owner.nbi.removeKey();
     expect(v).toMatchObject({ keySaved: false, apiKeyLast4: null, mode: "off", status: "not_set" });

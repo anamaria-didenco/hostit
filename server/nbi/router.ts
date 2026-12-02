@@ -275,12 +275,16 @@ export const nbiRouter = router({
         patch.webhooksStatus = null;
       }
       if (row && venueChanged) {
-        // Areas, statuses and tags belong to the old venue or system.
+        // Areas, statuses and tags belong to the old venue or system, and so
+        // does how far ahead it takes bookings (learned again when needed).
         patch.catalog = null;
         patch.catalogFetchedAt = null;
         patch.confirmedStatusId = null;
         patch.functionTagId = null;
         patch.mode = "off";
+        patch.horizonDays = null;
+        patch.horizonCheckedAt = null;
+        patch.liveSince = null;
       }
       return connectionView(await saveConnection(ownerId, patch));
     }),
