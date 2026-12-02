@@ -10,8 +10,13 @@ runs DB migrations automatically on boot. **Push to `main` → Render auto-deplo
 
 ## What lives where (important)
 - **SMTP (email), NowBookIt keys, venue settings** live in the **database**
-  (`venue_settings` table), NOT in env vars — so they come across automatically
-  when you migrate the data. Nothing to re-enter.
+  (`venue_settings` and `nbi_connections` tables), NOT in env vars — so they come
+  across automatically when you migrate the data. Nothing to re-enter.
+  - The NowBookIt API key is stored **encrypted** (`server/nbi/secretBox.ts`).
+    The encryption key comes from `APP_SECRETS_KEY` if it is set, otherwise
+    from `JWT_SECRET`. Move the database together with the same `JWT_SECRET`
+    (and `APP_SECRETS_KEY`, if set), or the owner will be asked to paste the
+    NowBookIt key again.
 - **Login** is self-contained password auth (no Replit needed): set `ADMIN_PASSWORD`.
 - **Only the AI "paste-to-parse" + maps helpers** used Replit's built-in proxy
   (`BUILT_IN_FORGE_*`). Core app works without them; to keep the AI helpers,
@@ -29,6 +34,7 @@ runs DB migrations automatically on boot. **Push to `main` → Render auto-deplo
 | `DEPOSIT_PROMPT_EMAIL` | optional | `anamaria@barfranco.nz` (deposit reminder) |
 | `REPORT_WEEKDAY` / `REPORT_HOUR` | optional | default Mon / 08 (NZ) |
 | `AI_INTEGRATIONS_OPENAI_API_KEY` + `_BASE_URL` | only for AI helpers | your OpenAI key + `https://api.openai.com/v1` |
+| `APP_SECRETS_KEY` | optional | Encrypts saved integration keys (the NowBookIt API key). Base64 of 32 random bytes: `openssl rand -base64 32`. Set it once by hand and **never change or regenerate it**: keys saved under it can't be read without it (the owner would have to paste them again). Not set = a key derived from `JWT_SECRET` is used, so rotating `JWT_SECRET` has the same effect. |
 
 ## Step-by-step
 1. **Create a Render account** at render.com (sign in with GitHub).
