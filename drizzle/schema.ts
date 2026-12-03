@@ -545,6 +545,11 @@ export const bookings = pgTable("bookings", {
   // sent or its webhook imported. Kept: the new connection leaves those
   // events alone (server/nbi/plan.ts, "legacy").
   nbiBookingId: varchar("nbiBookingId", { length: 100 }),
+  // Now Book It POS connection (migration 0111): notes that appear on this
+  // event's booking there, and tables chosen for this event only (null = the
+  // tables its spaces take, Settings → Integrations → Now Book It).
+  nbiNotes: text("nbiNotes"),
+  nbiTableIds: jsonb("nbiTableIds").$type<string[] | null>(),
   actualSpend: decimal("actualSpend", { precision: 10, scale: 2 }),
   actualSpendNotes: text("actualSpendNotes"),
   actualSpendRecordedAt: timestamp("actualSpendRecordedAt"),
@@ -1626,6 +1631,13 @@ export type LeadMessage = typeof leadMessages.$inferSelect;
 export const nbiConnections = pgTable("nbi_connections", {
   id: serial("id").primaryKey(),
   ownerId: integer("ownerId").notNull(),
+  // platform (the newer API: venue ID + key from Organisation settings) |
+  // pos (the older POS API Function Tracker uses: a key made in Now Book It's
+  // Dashboard → Integrations; it can name tables, length and status). 0111.
+  kind: varchar("kind", { length: 10 }).default("platform").notNull(),
+  // pos: the Now Book It status name for each VenueFlow event status
+  // (server/nbi/posPlan.ts PosStatusMap).
+  statusMap: jsonb("statusMap"),
   // off | preview (works out what it would send, sends nothing) | live.
   mode: varchar("mode", { length: 10 }).default("off").notNull(),
   // production | uat (Now Book It's test system).
@@ -1690,6 +1702,10 @@ export const nbiAreaMappings = pgTable("nbi_area_mappings", {
   setupMinutes: integer("setupMinutes").default(0).notNull(),
   packdownMinutes: integer("packdownMinutes").default(0).notNull(),
   includeDiaryOnlyTables: boolean("includeDiaryOnlyTables").default(true).notNull(),
+  // POS connection (0111): the tables this space takes in the area, and
+  // their names. Empty = every table of the area free for the event.
+  tableIds: jsonb("tableIds").$type<string[]>().default(sql`'[]'::jsonb`).notNull(),
+  tableNames: jsonb("tableNames").$type<string[]>().default(sql`'[]'::jsonb`).notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().notNull(),
 }, (t) => ({

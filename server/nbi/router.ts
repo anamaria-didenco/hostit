@@ -43,9 +43,12 @@ import {
   catalogStatuses, catalogTags, defaultConfirmedStatusId, readCatalog, scanCatalog, scanStart, venueToday, type CatalogStatus, type NbiCatalog,
 } from "./catalog";
 import {
-  apiKeyContext, canReachNbi, clientFor, describeFailure, describeWebhooks, getConnectionRow, nbiConnectionKey, nbiReachProblem, parseBufferMinutes,
-  parseConnectionKey, readApiKey, saveConnection, saveConnectionIfUnchanged, sealApiKey, UNREADABLE_KEY_MESSAGE, usingLocalTestServer, type NbiMode, type NbiStatus,
+  apiKeyContext, canReachNbi, clientFor, connectionKind, describeFailure, describeWebhooks, getConnectionRow, nbiConnectionKey, nbiReachProblem, parseBufferMinutes,
+  parseConnectionKey, posReachProblem, readApiKey, saveConnection, saveConnectionIfUnchanged, sealApiKey, UNREADABLE_KEY_MESSAGE, usingLocalPosServer, usingLocalTestServer,
+  type NbiMode, type NbiStatus,
 } from "./connection";
+import { effectiveStatusMap, POS_STATUS_KEYS } from "./posPlan";
+import { posEventPanel, posExistingEvents, posRefreshAreas, posTestConnection, savePosMappings, setEventNbi, setPosStatusMap } from "./posRouter";
 
 export const NBI_OWNER_ONLY = "Only the venue owner can set up the Now Book It connection.";
 export const LIVE_NEEDS_CONFIRM = "Confirm that VenueFlow may add, move and cancel bookings in your Now Book It diary.";
@@ -94,7 +97,16 @@ function connectionView(row: NbiConnection | null) {
   const catalog = readCatalog(row?.catalog);
   const unreadable = keyUnreadable(row);
   const status: NbiStatus = unreadable ? "key_unreadable" : ((row?.status as NbiStatus) ?? "not_set");
+  const kind = connectionKind(row);
+  const reachProblem = kind === "pos" ? posReachProblem() : nbiReachProblem();
   return {
+    /** "platform" (venue ID + key from Organisation settings) or "pos" (the
+     *  Function Tracker way: a key from Dashboard → Integrations). */
+    kind,
+    /** pos: the Now Book It status for each VenueFlow event status. */
+    statusMap: kind === "pos" ? effectiveStatusMap(row?.statusMap, catalog.posStatuses ?? []) : null,
+    /** pos: Now Book It's booking statuses, by name. */
+    posStatuses: catalog.posStatuses ?? [],
     mode: ((row?.mode as NbiMode) ?? "off"),
     env: (row?.env === "uat" ? "uat" : "production") as "production" | "uat",
     venueId: row?.venueId ?? null,
@@ -117,13 +129,13 @@ function connectionView(row: NbiConnection | null) {
     tags: catalog.tags,
     catalogFetchedAt: row?.catalogFetchedAt ?? null,
     /** Requests go to a local test copy of Now Book It (NBI_PLATFORM_BASE_URL). */
-    localTestServer: usingLocalTestServer(),
+    localTestServer: kind === "pos" ? usingLocalPosServer() : usingLocalTestServer(),
     /** False on a copy of VenueFlow that may not contact Now Book It at all
      *  (not the hosted server, and no local test copy). */
-    canReachNbi: canReachNbi(),
-    /** Why not: "bad_override" (NBI_PLATFORM_BASE_URL set to an address
-     *  VenueFlow won't use) or "real_hosts_refused" (not the hosted server). */
-    reachProblem: nbiReachProblem(),
+    canReachNbi: kind === "pos" ? reachProblem === null : canReachNbi(),
+    /** Why not: "bad_override" (NBI_PLATFORM_BASE_URL / NBI_POS_BASE_URL set
+     *  to an address VenueFlow won't use) or "real_hosts_refused". */
+    reachProblem,
     /** False when APP_SECRETS_KEY is set but not valid. */
     canStoreKeys: canStoreKeys(),
   };
@@ -198,7 +210,7 @@ export async function requeueAfterSpaceChange(ownerId: number, names: (string | 
     const wanted = names.map(n => (n ?? "").trim().toLowerCase()).filter(Boolean);
     if (wanted.length) {
       const rows = await db.select({ id: bookings.id, spaceName: bookings.spaceName }).from(bookings)
-        .where(and(eq(bookings.ownerId, ownerId), eq(bookings.status, "confirmed"), gte(bookings.eventDate, new Date())));
+        .where(and(eq(bookings.ownerId, ownerId), row.kind === "pos" ? inArray(bookings.status, ["confirmed", "tentative"]) : eq(bookings.status, "confirmed"), gte(bookings.eventDate, new Date())));
       for (const r of rows) if (spaceList(r.spaceName).some(n => wanted.includes(n))) ids.add(r.id);
     }
     await enqueueBookings(ownerId, [...ids], "spaces");
@@ -246,9 +258,11 @@ export const nbiRouter = router({
 
   saveKey: ownerProcedure
     .input(z.object({
+      /** pos: the Function Tracker way (no venue ID: the key belongs to one venue). */
+      kind: z.enum(["platform", "pos"]).default("platform"),
       // Not "." or "..": in the address they would send the key to another endpoint.
-      venueId: z.string().trim().min(1, "Enter your Now Book It venue ID.").max(100, "That venue ID is too long.")
-        .regex(NBI_VENUE_ID_RE, "use the venue ID exactly as Now Book It shows it (letters and numbers, no spaces)"),
+      venueId: z.preprocess(blankToUndefined, z.string().trim().min(1, "Enter your Now Book It venue ID.").max(100, "That venue ID is too long.")
+        .regex(NBI_VENUE_ID_RE, "use the venue ID exactly as Now Book It shows it (letters and numbers, no spaces)").optional()),
       apiKey: z.preprocess(blankToUndefined, z.string().trim().max(500, "That key is too long.")
         .regex(/^[\x21-\x7e]{8,}$/, "paste the whole key exactly as Now Book It showed it, with no spaces").optional()),
       env: z.enum(["production", "uat"]),
@@ -256,11 +270,14 @@ export const nbiRouter = router({
     .mutation(async ({ ctx, input }) => {
       const ownerId = ctx.user.id;
       const row = await getConnectionRow(ownerId);
-      if (!input.apiKey && !row?.apiKeyEnc) {
+      const kindChanged = !!row && connectionKind(row) !== input.kind;
+      if (!input.apiKey && (!row?.apiKeyEnc || kindChanged)) {
         throw new TRPCError({ code: "BAD_REQUEST", message: "Paste your Now Book It API key." });
       }
-      const venueChanged = !row || row.venueId !== input.venueId || row.env !== input.env;
-      const patch: Parameters<typeof saveConnection>[1] = { venueId: input.venueId, env: input.env };
+      if (input.kind === "platform" && !input.venueId) throw new TRPCError({ code: "BAD_REQUEST", message: "Enter your Now Book It venue ID." });
+      const venueId = input.kind === "pos" ? null : input.venueId!;
+      const venueChanged = !row || kindChanged || row.venueId !== venueId || row.env !== input.env;
+      const patch: Parameters<typeof saveConnection>[1] = { kind: input.kind, venueId, env: input.env };
       if (input.apiKey) {
         try {
           patch.apiKeyEnc = sealApiKey(ownerId, input.apiKey);
@@ -286,6 +303,7 @@ export const nbiRouter = router({
         patch.catalogFetchedAt = null;
         patch.confirmedStatusId = null;
         patch.functionTagId = null;
+        patch.statusMap = null;
         patch.mode = "off";
         patch.horizonDays = null;
         patch.horizonCheckedAt = null;
@@ -325,6 +343,7 @@ export const nbiRouter = router({
 
   testConnection: ownerProcedure.mutation(async ({ ctx }) => {
     const ownerId = ctx.user.id;
+    if ((await getConnectionRow(ownerId))?.kind === "pos") return posTestConnection(ownerId, connectionView) as Promise<{ ok: boolean; status: NbiStatus; message: string; connection: NbiConnectionView }>;
     const ready = await readyConnection(ownerId);
     if (!ready.client) {
       await saveConnection(ownerId, { status: ready.failure!.status, statusMessage: ready.failure!.message, lastTestedAt: new Date() });
@@ -361,6 +380,7 @@ export const nbiRouter = router({
 
   refreshAreas: ownerProcedure.mutation(async ({ ctx }) => {
     const ownerId = ctx.user.id;
+    if ((await getConnectionRow(ownerId))?.kind === "pos") return posRefreshAreas(ownerId);
     const ready = await readyConnection(ownerId);
     if (!ready.client) {
       await saveConnection(ownerId, { status: ready.failure!.status, statusMessage: ready.failure!.message });
@@ -408,6 +428,7 @@ export const nbiRouter = router({
        *  saveMappings, so choices made for one venue are never saved for
        *  another that was connected meanwhile. */
       connectionKey: currentKey,
+      kind: connectionKind(row),
       spaces: spaces
         .map(s => ({ id: s.id, name: s.name, maxCapacity: s.maxCapacity ?? null }))
         .sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" })),
@@ -415,6 +436,9 @@ export const nbiRouter = router({
         spaceId: m.spaceId, spaceName: m.spaceName, sectionId: m.sectionId, sectionName: m.sectionName,
         serviceId: m.serviceId, serviceName: m.serviceName, keepClear: m.keepClear,
         setupMinutes: m.setupMinutes, packdownMinutes: m.packdownMinutes, includeDiaryOnlyTables: m.includeDiaryOnlyTables,
+        /** pos: the tables this space takes in the area (empty = every free one). */
+        tableIds: Array.isArray(m.tableIds) ? m.tableIds : [],
+        tableNames: Array.isArray(m.tableNames) ? m.tableNames : [],
         /** Chosen for a different Now Book It venue or system than the one
          *  connected now: shown for the owner to check, never sent. */
         stale: !!currentKey && m.connectionKey !== currentKey,
@@ -502,7 +526,7 @@ export const nbiRouter = router({
       }));
       await db.transaction(async (tx) => {
         // A venue change saved since the check above waits for this, or wins.
-        const [locked] = await tx.select({ env: nbiConnections.env, venueId: nbiConnections.venueId }).from(nbiConnections)
+        const [locked] = await tx.select({ env: nbiConnections.env, venueId: nbiConnections.venueId, kind: nbiConnections.kind }).from(nbiConnections)
           .where(eq(nbiConnections.ownerId, ownerId)).for("update");
         if (nbiConnectionKey(locked) !== connectionKey) throw new TRPCError({ code: "CONFLICT", message: AREAS_VENUE_CHANGED });
         await tx.delete(nbiAreaMappings).where(and(eq(nbiAreaMappings.ownerId, ownerId), inArray(nbiAreaMappings.spaceId, ids)));
@@ -560,7 +584,7 @@ export const nbiRouter = router({
         await clearQueue(ownerId);
         return connectionView(await saveConnection(ownerId, { mode: "off" }));
       }
-      if (!row?.apiKeyEnc || !row.venueId || keyUnreadable(row) || row.status !== "ok") {
+      if (!row?.apiKeyEnc || (!row.venueId && row.kind !== "pos") || keyUnreadable(row) || row.status !== "ok") {
         throw new TRPCError({ code: "PRECONDITION_FAILED", message: input.mode === "live"
           ? "Test the connection first: sending needs a working connection to Now Book It."
           : "Test the connection first: Preview only needs a working connection to Now Book It." });
@@ -573,7 +597,7 @@ export const nbiRouter = router({
         .where(and(eq(nbiAreaMappings.ownerId, ownerId), eq(nbiAreaMappings.connectionKey, key))).limit(1) : [];
       if (current.length === 0) throw new TRPCError({ code: "PRECONDITION_FAILED", message: LIVE_NEEDS_AREAS });
       const catalog = readCatalog(row.catalog);
-      if (confirmedStatusProblem(row.confirmedStatusId, catalog.statuses)) {
+      if (row.kind !== "pos" && confirmedStatusProblem(row.confirmedStatusId, catalog.statuses)) {
         throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Pick a status for confirmed events first: the one chosen isn't a confirmed status in Now Book It any more." });
       }
       const saved = await saveConnection(ownerId, { mode: "live", liveSince: row.mode === "live" ? row.liveSince : new Date() });
@@ -596,6 +620,7 @@ export const nbiRouter = router({
    *  takes bookings is sent later, by itself. */
   existingEvents: ownerProcedure.query(async ({ ctx }) => {
     const ownerId = ctx.user.id;
+    if ((await getConnectionRow(ownerId))?.kind === "pos") return posExistingEvents(ownerId);
     const ready = await loadContext(ownerId, { forcePreview: true });
     if (!("client" in ready)) return { ready: false as const, message: ready.message, mode: (await getConnectionRow(ownerId))?.mode ?? "off", events: [] };
     const db = (await getDb())!;
@@ -675,7 +700,16 @@ export const nbiRouter = router({
       const ownerId = ctx.user.id;
       const row = await getConnectionRow(ownerId);
       const mode = (row?.mode as NbiMode) ?? "off";
-      if (!row || mode === "off") return { mode: "off" as NbiMode, ready: false, message: null, plan: null, links: [], log: [] };
+      if (!row || mode === "off") return { mode: "off" as NbiMode, ready: false, message: null, plan: null, links: [], log: [], pos: null };
+      if (row.kind === "pos") {
+        const p = await posEventPanel(ownerId, input.bookingId);
+        const log = await bookingSyncLog(ownerId, input.bookingId, 8);
+        return {
+          mode, ready: p.plan !== null, message: p.plan ? null : "The connection to Now Book It isn't working right now. Check it in Settings → Integrations → Now Book It.",
+          plan: p.plan, links: p.links, pos: p.pos,
+          log: log.map(r => ({ id: r.id, at: r.at, outcome: r.outcome, preview: r.preview, summary: r.summary })),
+        };
+      }
       const ready = await loadContext(ownerId, { forcePreview: true });
       const links = await linksFor(ownerId, input.bookingId);
       const currentKey = nbiConnectionKey(row);
@@ -726,8 +760,38 @@ export const nbiRouter = router({
           };
         }),
         log: log.map(r => ({ id: r.id, at: r.at, outcome: r.outcome, preview: r.preview, summary: r.summary })),
+        pos: null,
       };
     }),
+
+  /** POS connection: which areas and tables each space takes. */
+  savePosMappings: ownerProcedure
+    .input(z.object({
+      expectedConnectionKey: z.string().max(250).nullable(),
+      rows: z.array(z.object({
+        spaceId: z.number().int().positive(),
+        areas: z.array(z.object({
+          sectionId: nbiId("Area ID"),
+          /** Empty: every table of the area that is free for the event. */
+          tableIds: z.array(nbiId("Table ID")).max(200).default([]),
+        })).max(20),
+      })).max(200),
+    }))
+    .mutation(async ({ ctx, input }) => savePosMappings(ctx.user.id, input.expectedConnectionKey, input.rows, AREAS_VENUE_CHANGED)),
+
+  /** POS connection: the Now Book It status for each VenueFlow event status. */
+  setStatusMap: ownerProcedure
+    .input(z.object(Object.fromEntries(POS_STATUS_KEYS.map(k => [k, z.string().trim().min(1).max(100).nullable().optional()])) as Record<(typeof POS_STATUS_KEYS)[number], z.ZodOptional<z.ZodNullable<z.ZodString>>>))
+    .mutation(async ({ ctx, input }) => connectionView(await setPosStatusMap(ctx.user.id, input))),
+
+  /** POS connection: an event's own Now Book It notes and tables. */
+  setEventNbi: ownerProcedure
+    .input(z.object({
+      bookingId: z.number().int().positive(),
+      notes: z.string().max(600, "Keep the Now Book It notes under 600 characters.").nullable().optional(),
+      tableIds: z.array(nbiId("Table ID")).max(200).nullable().optional(),
+    }))
+    .mutation(async ({ ctx, input }) => setEventNbi(ctx.user.id, input.bookingId, { notes: input.notes, tableIds: input.tableIds })),
 
   /** How this event stands in Now Book It, and what sending it would do.
    *  Reads only, in every mode: it never adds, changes or cancels anything in
