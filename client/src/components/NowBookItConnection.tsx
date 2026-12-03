@@ -27,6 +27,14 @@ const fmtWhen = (d: Date | string | null | undefined) =>
 
 type Mode = "off" | "preview" | "live";
 
+// Remove ?connect=nowbookit so a reload after deleting doesn't bring the card back.
+function dropConnectParam() {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("connect")) return;
+  url.searchParams.delete("connect");
+  window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+}
+
 export default function NowBookItConnection() {
   const utils = trpc.useUtils();
   const uid = useId();
@@ -47,6 +55,10 @@ export default function NowBookItConnection() {
   const testing = useRef(false);
   // The Areas card below has unsaved changes (a change of venue clears them).
   const [areasDirty, setAreasDirty] = useState(false);
+  // With nothing connected the card stays off the page. A fresh set-up starts
+  // from /dashboard?tab=settings&sub=integrations&connect=nowbookit.
+  const [setupWanted, setSetupWanted] = useState(
+    () => new URLSearchParams(window.location.search).get("connect") === "nowbookit");
 
   // Take the saved values once they arrive (and after each save).
   useEffect(() => {
@@ -105,7 +117,9 @@ export default function NowBookItConnection() {
     onSuccess: (v) => {
       setResult(null);
       setReplacing(false);
-      focusNext.current = "key";
+      // Deleted means gone: the card leaves the page.
+      setSetupWanted(false);
+      dropConnectParam();
       utils.nbi.getConnection.setData(undefined, v);
       utils.nbi.invalidate();
       refreshAll();
@@ -175,12 +189,15 @@ export default function NowBookItConnection() {
     setMode.mutate({ mode: value, ...(value === "live" ? { confirmLive: true } : {}) }, { onSettled: () => clearDraft("mode") });
   };
 
-  if (isLoading) {
-    return <div className="dante-card p-4 font-dm text-sm text-ink/60">Loading the Now Book It connection…</div>;
-  }
+  // Nothing shows while loading, so an unconnected venue never sees it flash.
+  if (isLoading) return null;
   if (isError || !conn) {
-    return <div className="dante-card p-4 font-dm text-sm text-red-700">Couldn't load the Now Book It connection. Reload the page to try again.</div>;
+    return setupWanted
+      ? <div className="dante-card p-4 font-dm text-sm text-red-700">Couldn't load the Now Book It connection. Reload the page to try again.</div>
+      : null;
   }
+  // Not connected and not being set up: no card at all.
+  if (!conn.keySaved && !conn.venueId && !setupWanted) return null;
 
   const showKeyInput = !conn.keySaved || replacing;
   const venueChanged = venueId.trim() !== (conn.venueId ?? "") || uat !== (conn.env === "uat");
@@ -384,6 +401,8 @@ export default function NowBookItConnection() {
           </details>
         </form>
 
+        {/* ── 2–4 wait until a key is saved, so a fresh set-up shows only the connection ── */}
+        {conn.keySaved && (<>
         {/* ── 2. Areas ── */}
         <NbiAreaMappings keySaved={conn.keySaved} onDirtyChange={setAreasDirty} />
 
@@ -482,6 +501,7 @@ export default function NowBookItConnection() {
           )}
         </fieldset>
         </div>
+        </>)}
 
         {/* ── 5. Events already confirmed, and what was sent ── */}
         {mode !== "off" && conn.keySaved && (
