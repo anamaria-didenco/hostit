@@ -203,10 +203,11 @@ d("Now Book It the Function Tracker way (POS key, DB + fake)", () => {
   it("Preview only sends nothing and logs what it would do", async () => {
     await connectLive();
     await owner.nbi.setMode({ mode: "preview" });
+    const from = fake.requests.length;
     const id = await event();
     await drain();
     expect(fake.bookings.size).toBe(0);
-    expect(fake.requests.some(r => r.method !== "GET")).toBe(false);
+    expect(fake.requests.slice(from).some(r => r.method !== "GET")).toBe(false);
     const log = await (await db()).select().from(nbiSyncLog).where(and(eq(nbiSyncLog.ownerId, OWNER), eq(nbiSyncLog.bookingId, id)));
     expect(log.some(l => l.outcome === "would" && l.summary.includes("Unconfirmed"))).toBe(true);
   });

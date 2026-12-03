@@ -756,6 +756,13 @@
       "when": 1793600000000,
       "tag": "0111_nbi_pos",
       "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1793700000000,
+      "tag": "0112_nbi_pos_two_way",
+      "breakpoints": true
     }
   ]
 }

@@ -1638,6 +1638,12 @@ export const nbiConnections = pgTable("nbi_connections", {
   // pos: the Now Book It status name for each VenueFlow event status
   // (server/nbi/posPlan.ts PosStatusMap).
   statusMap: jsonb("statusMap"),
+  // pos, two-way (0112): the token in the address Now Book It calls when a
+  // booking changes (sealed; its hash finds the owner), and when VenueFlow
+  // last asked Now Book It for changed bookings.
+  posHookTokenEnc: text("posHookTokenEnc"),
+  posHookTokenHash: varchar("posHookTokenHash", { length: 64 }),
+  posPolledAt: timestamp("posPolledAt"),
   // off | preview (works out what it would send, sends nothing) | live.
   mode: varchar("mode", { length: 10 }).default("off").notNull(),
   // production | uat (Now Book It's test system).

@@ -268,6 +268,9 @@ export type ReconcileOptions = ContextOptions & {
   /** "Send again" on this link, a booking cancelled in Now Book It: it is
    *  released, or followed if Now Book It moved it to another day. */
   sendAgain?: number;
+  /** POS connection: read the booking back from Now Book It first and, if it
+   *  was moved there, change the event to match (posTwoWay.ts). */
+  pullFromNbi?: boolean;
 };
 
 export type ReconcileResult = {

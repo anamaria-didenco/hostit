@@ -49,6 +49,7 @@ import {
 } from "./connection";
 import { effectiveStatusMap, POS_STATUS_KEYS } from "./posPlan";
 import { posEventPanel, posExistingEvents, posRefreshAreas, posTestConnection, savePosMappings, setEventNbi, setPosStatusMap } from "./posRouter";
+import { ensurePosWebhook, HOOK_OFF_MESSAGE, HOOK_ON_MESSAGE } from "./posTwoWay";
 
 export const NBI_OWNER_ONLY = "Only the venue owner can set up the Now Book It connection.";
 export const LIVE_NEEDS_CONFIRM = "Confirm that VenueFlow may add, move and cancel bookings in your Now Book It diary.";
@@ -117,7 +118,9 @@ function connectionView(row: NbiConnection | null) {
     statusMessage: unreadable ? UNREADABLE_KEY_MESSAGE : (row?.statusMessage ?? null),
     lastTestedAt: row?.lastTestedAt ?? null,
     webhooksStatus: row?.webhooksStatus ?? null,
-    webhooksMessage: describeWebhooks(row?.webhooksStatus),
+    webhooksMessage: kind === "pos"
+      ? (row?.mode === "live" ? (row?.webhooksStatus === "on" ? HOOK_ON_MESSAGE : HOOK_OFF_MESSAGE) : null)
+      : describeWebhooks(row?.webhooksStatus),
     confirmedStatusId: row?.confirmedStatusId ?? null,
     /** "missing": the chosen status isn't in Now Book It's latest list;
      *  "not_confirmed": it no longer means confirmed (code C). Either way
@@ -606,7 +609,11 @@ export const nbiRouter = router({
       if (row.kind !== "pos" && confirmedStatusProblem(row.confirmedStatusId, catalog.statuses)) {
         throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Pick a status for confirmed events first: the one chosen isn't a confirmed status in Now Book It any more." });
       }
-      const saved = await saveConnection(ownerId, { mode: "live", liveSince: row.mode === "live" ? row.liveSince : new Date() });
+      const saved0 = await saveConnection(ownerId, { mode: "live", liveSince: row.mode === "live" ? row.liveSince : new Date() });
+      // POS connection: ask Now Book It to call VenueFlow when a booking is
+      // moved there (the 10-minute check covers it if that fails).
+      if (row.kind === "pos") await ensurePosWebhook(ownerId);
+      const saved = row.kind === "pos" ? (await getConnectionRow(ownerId)) ?? saved0 : saved0;
       // Back to sending for real: what changed meanwhile (a cancel, a new
       // day) reaches Now Book It now, not only through the daily sweep,
       // which looks 90 days ahead. Queued once the mode is saved.
