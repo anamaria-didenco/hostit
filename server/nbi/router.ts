@@ -136,6 +136,12 @@ function connectionView(row: NbiConnection | null) {
     /** Why not: "bad_override" (NBI_PLATFORM_BASE_URL / NBI_POS_BASE_URL set
      *  to an address VenueFlow won't use) or "real_hosts_refused". */
     reachProblem,
+    /** The same three for each kind of key, so a set-up can show the one
+     *  for the key being chosen. */
+    reach: {
+      platform: { localTestServer: usingLocalTestServer(), canReachNbi: canReachNbi(), reachProblem: nbiReachProblem() },
+      pos: { localTestServer: usingLocalPosServer(), canReachNbi: posReachProblem() === null, reachProblem: posReachProblem() },
+    },
     /** False when APP_SECRETS_KEY is set but not valid. */
     canStoreKeys: canStoreKeys(),
   };

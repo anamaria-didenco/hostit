@@ -52,7 +52,7 @@ export default function NbiExistingEvents({ live }: { live: boolean }) {
       </summary>
       <div className="px-3 pb-3 space-y-3">
         <p id={`${uid}-help`} className="font-dm text-[12px] text-ink/75 max-w-prose">
-          Confirmed events still to come. Events confirmed before sending was turned on aren't sent by themselves: tick the ones to send.
+          Events still to come that go to Now Book It. Ones from before sending was turned on aren't sent by themselves: tick the ones to send.
           One further ahead than Now Book It takes bookings waits, and is sent when Now Book It takes it.
           "Check with Now Book It" asks whether there's room and sends nothing.{live ? "" : " To send them, turn on \"Send for real\" above."} Up to {MAX} at a time.
         </p>
@@ -63,7 +63,7 @@ export default function NbiExistingEvents({ live }: { live: boolean }) {
         ) : data && !data.ready ? (
           <p className="font-dm text-[13px] text-amber-950">{data.message}</p>
         ) : events.length === 0 ? (
-          <p className="font-dm text-[13px] text-ink/70">No confirmed events still to come.</p>
+          <p className="font-dm text-[13px] text-ink/70">No events still to come to send.</p>
         ) : (
           <>
             <div className="flex flex-wrap gap-2">
