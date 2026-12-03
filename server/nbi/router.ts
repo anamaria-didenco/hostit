@@ -23,10 +23,10 @@
  */
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, like, sql } from "drizzle-orm";
 import { protectedProcedure, router, isAccountManager } from "../_core/trpc";
 import { getDb, getEventSpaces, getVenueSettings } from "../db";
-import { bookings, eventSpaces, nbiAreaMappings, nbiConnections, type NbiConnection } from "../../drizzle/schema";
+import { bookings, eventSpaces, nbiAreaMappings, nbiConnections, nbiQueue, nbiSyncLog, venueNotifications, type NbiConnection } from "../../drizzle/schema";
 import { isImportedBooking } from "@shared/conversion";
 import { isHeld, loadBookingData, loadContext, linksFor, bookingIdsForAreaChange, bookingIdsWithActiveLinks, planFor, type StoredSent } from "./reconcile";
 import { reconcileLocked } from "./jobs";
@@ -301,6 +301,26 @@ export const nbiRouter = router({
       apiKeyEnc: null, apiKeyLast4: null, apiKeySetAt: null, mode: "off",
       status: "not_set", statusMessage: null, lastTestedAt: null, webhooksStatus: null,
     }));
+  }),
+
+  /** Delete the whole connection: key, venue, system, area choices, the
+   *  statuses/tags list, the sync log and anything waiting to send; Now Book
+   *  It alerts are marked read. The record of which events VenueFlow put in
+   *  the diary (nbi_links) is kept, so connecting again (same venue) never
+   *  adds them twice. With no connection row nothing is queued or sent. */
+  deleteConnection: ownerProcedure.mutation(async ({ ctx }) => {
+    const ownerId = ctx.user.id;
+    const db = await getDb();
+    if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Couldn't reach the database. Try again." });
+    await db.transaction(async (tx) => {
+      await tx.delete(nbiConnections).where(eq(nbiConnections.ownerId, ownerId));
+      await tx.delete(nbiAreaMappings).where(eq(nbiAreaMappings.ownerId, ownerId));
+      await tx.delete(nbiQueue).where(eq(nbiQueue.ownerId, ownerId));
+      await tx.delete(nbiSyncLog).where(eq(nbiSyncLog.ownerId, ownerId));
+      await tx.update(venueNotifications).set({ readAt: new Date() })
+        .where(and(eq(venueNotifications.ownerId, ownerId), like(venueNotifications.kind, "nbi\\_%"), isNull(venueNotifications.readAt)));
+    });
+    return connectionView(null);
   }),
 
   testConnection: ownerProcedure.mutation(async ({ ctx }) => {

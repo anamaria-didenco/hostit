@@ -10329,6 +10329,22 @@ Return ONLY valid JSON.`;
           .where(and(eq(apiTokens.id, input.id), eq(apiTokens.ownerId, ctx.user.id)));
         return { success: true };
       }),
+    /** Delete a token for good (active or revoked). An active one stops
+     *  working at once: the MCP endpoint looks every token up. */
+    delete: protectedProcedure
+      .input(z.object({ id: z.number() }))
+      .mutation(async ({ ctx, input }) => {
+        { const { assertAccountManager } = await import('./_core/trpc'); assertAccountManager(ctx); }
+        const { getDb } = await import('./db');
+        const { apiTokens } = await import('../drizzle/schema');
+        const { and, eq } = await import('drizzle-orm');
+        const db = await getDb();
+        if (!db) throw new Error('DB not available');
+        const gone = await db.delete(apiTokens)
+          .where(and(eq(apiTokens.id, input.id), eq(apiTokens.ownerId, ctx.user.id)))
+          .returning({ id: apiTokens.id });
+        return { success: gone.length > 0 };
+      }),
   }),
   // ─── Staff Email Distribution List ───────────────────────────────────────
   // Stored as JSON on venueSettings.staffEmails. Used by the runsheet email

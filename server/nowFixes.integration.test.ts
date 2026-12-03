@@ -86,7 +86,25 @@ d("audit launch fixes (DB)", () => {
     await expect(teamLink.team.create({ name: "Mallory", role: "admin" })).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(teamLink.accountLogins.create({ email: "m@example.com", name: "M", password: "password123" })).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(teamLink.apiTokens.create({ name: "x" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(teamLink.apiTokens.delete({ id: 1 })).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(teamLink.waitlist.list()).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  it("the owner can delete an API token, active or revoked, and a deleted token stops working", async () => {
+    const made = await owner.apiTokens.create({ name: "Delete me" });
+    expect((await owner.apiTokens.list()).some((t: any) => t.id === made.id)).toBe(true);
+    expect(await owner.apiTokens.delete({ id: made.id })).toEqual({ success: true });
+    expect((await owner.apiTokens.list()).some((t: any) => t.id === made.id)).toBe(false);
+    // The MCP endpoint looks the token up by its hash: with the row gone it no longer exists.
+    const { getDb } = await import("./db");
+    const { apiTokens } = await import("../drizzle/schema");
+    const { eq } = await import("drizzle-orm");
+    expect(await (await getDb())!.select().from(apiTokens).where(eq(apiTokens.id, made.id))).toEqual([]);
+    // A revoked one can be deleted too; deleting twice does nothing.
+    const old = await owner.apiTokens.create({ name: "Old" });
+    await owner.apiTokens.revoke({ id: old.id });
+    expect(await owner.apiTokens.delete({ id: old.id })).toEqual({ success: true });
+    expect(await owner.apiTokens.delete({ id: old.id })).toEqual({ success: false });
   });
 
   it("keeps team links, API tokens, client portals and secrets away from staff", async () => {

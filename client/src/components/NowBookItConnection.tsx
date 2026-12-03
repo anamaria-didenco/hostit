@@ -101,6 +101,25 @@ export default function NowBookItConnection() {
     },
     onError: (e) => toast.error(e.message || "Couldn't remove the key. Try again."),
   });
+  const deleteConnection = trpc.nbi.deleteConnection.useMutation({
+    onSuccess: (v) => {
+      setResult(null);
+      setReplacing(false);
+      focusNext.current = "key";
+      utils.nbi.getConnection.setData(undefined, v);
+      utils.nbi.invalidate();
+      refreshAll();
+      toast.success("Now Book It connection deleted.");
+    },
+    onError: (e) => toast.error(e.message || "Couldn't delete the connection. Try again."),
+  });
+  const confirmDelete = () => {
+    if (confirm(
+      "Delete the Now Book It connection?\n\n"
+      + "This deletes the saved key, the venue ID, your area choices, the sync log and anything waiting to be sent. VenueFlow stops sending to Now Book It.\n\n"
+      + "Bookings already in your Now Book It diary stay there (delete them in Now Book It if you need to). VenueFlow keeps a note of which events it put there, so if you connect the same venue again it won't add them twice.",
+    )) deleteConnection.mutate();
+  };
   // Choices show at once (held here until the server answers); a refusal
   // puts the saved value back.
   const [draft, setDraft] = useState<{ mode?: Mode; confirmedStatusId?: string | null; functionTagId?: string | null }>({});
@@ -472,6 +491,20 @@ export default function NowBookItConnection() {
           </section>
         )}
         {mode !== "off" && conn.keySaved && <NbiSyncLog />}
+
+        {/* ── 6. Delete everything ── */}
+        {(conn.keySaved || conn.venueId) && (
+          <section aria-labelledby={`${uid}-delete`} className="border-t border-gold/20 pt-5 space-y-2">
+            <h3 id={`${uid}-delete`} className="font-cormorant text-lg font-semibold text-ink">Delete this connection</h3>
+            <p className="font-dm text-[12px] text-ink/70 max-w-prose">
+              Removes the key, venue ID, area choices and sync log from VenueFlow. Bookings already in your Now Book It diary stay there.
+            </p>
+            <button type="button" onClick={confirmDelete} disabled={deleteConnection.isPending}
+              className={`${BTN} border border-red-300 text-red-800 hover:bg-red-50`}>
+              {deleteConnection.isPending ? "Deleting…" : "Delete connection"}
+            </button>
+          </section>
+        )}
       </div>
     </section>
   );

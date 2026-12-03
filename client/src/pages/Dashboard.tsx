@@ -345,6 +345,10 @@ function ApiTokensSection() {
   const revokeMutation = trpc.apiTokens.revoke.useMutation({
     onSuccess: () => { toast.success("Token revoked"); refetch(); },
   });
+  const deleteMutation = trpc.apiTokens.delete.useMutation({
+    onSuccess: () => { toast.success("Token deleted"); refetch(); },
+    onError: (e: any) => toast.error(e?.message || "Couldn't delete the token. Try again."),
+  });
   const mcpUrl = `${typeof window !== 'undefined' ? window.location.origin : 'https://venueflowhq.com'}/mcp`;
 
   return (
@@ -396,7 +400,7 @@ function ApiTokensSection() {
         </div>
 
         <div className="border-t border-gold/20 pt-4">
-          <div className="font-bebas text-xs tracking-widest text-forest mb-2">ACTIVE TOKENS</div>
+          <div className="font-bebas text-xs tracking-widest text-forest mb-2">TOKENS</div>
           {(!tokens || tokens.length === 0) ? (
             <div className="font-dm text-xs text-ink/70 italic">No tokens yet.</div>
           ) : (
@@ -407,10 +411,16 @@ function ApiTokensSection() {
                     <div className="font-dm text-sm text-ink truncate">{t.name} {t.revokedAt ? <span className="text-red-600 text-xs">(revoked)</span> : null}</div>
                     <div className="font-mono text-[12px] text-ink/60">{t.prefix}…{t.lastUsedAt ? ` · last used ${new Date(t.lastUsedAt).toLocaleDateString()}` : ''}</div>
                   </div>
-                  {!t.revokedAt && (
-                    <button onClick={() => { if (confirm(`Revoke "${t.name}"?`)) revokeMutation.mutate({ id: t.id }); }}
-                      className="font-bebas tracking-widest text-xs px-3 py-1.5 border border-red-300 text-red-700 hover:bg-red-50">REVOKE</button>
-                  )}
+                  <div className="flex flex-wrap items-center justify-end gap-2 flex-shrink-0">
+                    {!t.revokedAt && (
+                      <button onClick={() => { if (confirm(`Revoke "${t.name}"? It stops working but stays in this list.`)) revokeMutation.mutate({ id: t.id }); }}
+                        className="min-h-[44px] font-bebas tracking-widest text-xs px-3 py-1.5 border border-red-300 text-red-700 hover:bg-red-50">REVOKE</button>
+                    )}
+                    <button disabled={deleteMutation.isPending}
+                      onClick={() => { if (confirm(t.revokedAt ? `Delete "${t.name}" from this list?` : `Delete "${t.name}"? It stops working straight away and is removed from this list.`)) deleteMutation.mutate({ id: t.id }); }}
+                      aria-label={`Delete token ${t.name}`}
+                      className="min-h-[44px] font-bebas tracking-widest text-xs px-3 py-1.5 border border-red-300 text-red-700 hover:bg-red-50 disabled:opacity-50">DELETE</button>
+                  </div>
                 </div>
               ))}
             </div>
