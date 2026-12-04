@@ -32,7 +32,7 @@ import { isHeld, loadBookingData, loadContext, linksFor, bookingIdsForAreaChange
 import { reconcileLocked } from "./jobs";
 import { clearQueue, enqueueBookings } from "./queue";
 import { bookingSyncLog, recentSyncLog } from "./syncLog";
-import { dayLabel, localStamp, rangeLabel, timeLabel } from "./plan";
+import { dayLabel, localStamp, MAX_HOLD_TABLES, rangeLabel, readAreaHolds, timeLabel } from "./plan";
 import { isDateOnly } from "@shared/eventDate";
 import { areaOpenWhatToDo } from "./blockoutCheck";
 import { spaceList } from "../availability";
@@ -320,6 +320,7 @@ export const nbiRouter = router({
         patch.horizonDays = null;
         patch.horizonCheckedAt = null;
         patch.liveSince = null;
+        patch.areaHolds = null;
       }
       return connectionView(await saveConnection(ownerId, patch));
     }),
@@ -431,7 +432,8 @@ export const nbiRouter = router({
     const ownerId = ctx.user.id;
     const db = await getDb();
     const [row, spaces, vs] = await Promise.all([getConnectionRow(ownerId), getEventSpaces(ownerId), getVenueSettings(ownerId)]);
-    const mappings = db ? await db.select().from(nbiAreaMappings).where(eq(nbiAreaMappings.ownerId, ownerId)) : [];
+    // In the order chosen: a space's first area is its main one.
+    const mappings = db ? await db.select().from(nbiAreaMappings).where(eq(nbiAreaMappings.ownerId, ownerId)).orderBy(asc(nbiAreaMappings.id)) : [];
     const catalog = readCatalog(row?.catalog);
     const active = new Set(spaces.map(s => s.id));
     const currentKey = nbiConnectionKey(row);
@@ -458,6 +460,8 @@ export const nbiRouter = router({
       })),
       sections: catalog.sections,
       services: catalog.services,
+      /** Organisation key: areas held whole (one booking per table), by area id. */
+      areaHolds: readAreaHolds(row?.areaHolds),
       catalogFetchedAt: row?.catalogFetchedAt ?? null,
       scannedFrom: catalog.scannedFrom ?? null,
       scannedTo: catalog.scannedTo ?? null,
@@ -481,6 +485,9 @@ export const nbiRouter = router({
         setupMinutes: z.number().int().min(0).max(480).default(0),
         packdownMinutes: z.number().int().min(0).max(480).default(0),
         includeDiaryOnlyTables: z.boolean().default(true),
+        /** More areas the space's events also take (Restaurant also takes
+         *  La Saletta), with the same settings and any service. */
+        alsoSectionIds: z.array(nbiId("Area ID")).max(10).default([]),
       })).max(200),
     }))
     .mutation(async ({ ctx, input }) => {
@@ -520,22 +527,25 @@ export const nbiRouter = router({
       const serviceName = (spaceId: number, id: string | null | undefined) => (id ? catalog.services.find(s => s.serviceId === id)?.serviceName
         ?? before.find(m => m.spaceId === spaceId && m.serviceId === id)?.serviceName
         ?? before.find(m => m.connectionKey === connectionKey && m.serviceId === id)?.serviceName ?? null : null);
-      const toInsert = input.rows.filter(r => r.sectionId).map(r => ({
-        ownerId,
-        spaceId: r.spaceId,
-        spaceName: names.get(r.spaceId)!,
-        connectionKey,
-        sectionId: r.sectionId!,
-        sectionName: sectionName(r.spaceId, r.sectionId!),
-        serviceId: r.serviceId ?? null,
-        serviceName: serviceName(r.spaceId, r.serviceId),
-        keepClear: r.keepClear,
-        // Extra time only widens the keep-clear check, so it means nothing
-        // without it.
-        setupMinutes: r.keepClear ? r.setupMinutes : 0,
-        packdownMinutes: r.keepClear ? r.packdownMinutes : 0,
-        includeDiaryOnlyTables: r.includeDiaryOnlyTables,
-      }));
+      const toInsert = input.rows.filter(r => r.sectionId).flatMap(r => [r.sectionId!, ...r.alsoSectionIds]
+        .filter((id, i, all) => all.indexOf(id) === i)
+        .map((sectionId, i) => ({
+          ownerId,
+          spaceId: r.spaceId,
+          spaceName: names.get(r.spaceId)!,
+          connectionKey,
+          sectionId,
+          sectionName: sectionName(r.spaceId, sectionId),
+          // The main area keeps the chosen service; the others take any.
+          serviceId: i === 0 ? r.serviceId ?? null : null,
+          serviceName: i === 0 ? serviceName(r.spaceId, r.serviceId) : null,
+          keepClear: r.keepClear,
+          // Extra time only widens the keep-clear check, so it means nothing
+          // without it.
+          setupMinutes: r.keepClear ? r.setupMinutes : 0,
+          packdownMinutes: r.keepClear ? r.packdownMinutes : 0,
+          includeDiaryOnlyTables: r.includeDiaryOnlyTables,
+        })));
       await db.transaction(async (tx) => {
         // A venue change saved since the check above waits for this, or wins.
         const [locked] = await tx.select({ env: nbiConnections.env, venueId: nbiConnections.venueId, kind: nbiConnections.kind }).from(nbiConnections)
@@ -548,6 +558,40 @@ export const nbiRouter = router({
       // events it refused are looked at again with the new choice.
       await enqueueBookings(ownerId, await bookingIdsForAreaChange(ownerId, connectionKey), "areas");
       return { saved: toInsert.length };
+    }),
+
+  /** Organisation key: the areas held whole, with the seats at each table.
+   *  An event then takes one booking per table there (plan.ts). What Now
+   *  Book It's booking length was learned to be is kept. */
+  saveAreaHolds: ownerProcedure
+    .input(z.object({
+      expectedConnectionKey: z.string().max(250).nullable(),
+      holds: z.array(z.object({
+        sectionId: nbiId("Area ID"),
+        seats: z.array(z.number().int().min(1, "A table seats at least 1.").max(100, "A table seats at most 100.")).min(1, "Enter the seats at each table.").max(MAX_HOLD_TABLES, `At most ${MAX_HOLD_TABLES} tables in an area.`),
+      })).max(50),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const ownerId = ctx.user.id;
+      const db = await getDb();
+      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database unavailable" });
+      const conn = await getConnectionRow(ownerId);
+      const connectionKey = nbiConnectionKey(conn);
+      if (!conn || !connectionKey || connectionKind(conn) !== "platform") {
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Save your Now Book It venue ID and API key first." });
+      }
+      if (input.expectedConnectionKey !== connectionKey) throw new TRPCError({ code: "CONFLICT", message: AREAS_VENUE_CHANGED });
+      const before = readAreaHolds(conn.areaHolds);
+      const next: Record<string, { seats: number[]; minutes: number | null }> = {};
+      for (const h of input.holds) next[h.sectionId] = { seats: h.seats, minutes: before[h.sectionId]?.minutes ?? null };
+      await db.transaction(async (tx) => {
+        const [locked] = await tx.select({ env: nbiConnections.env, venueId: nbiConnections.venueId, kind: nbiConnections.kind }).from(nbiConnections)
+          .where(eq(nbiConnections.ownerId, ownerId)).for("update");
+        if (nbiConnectionKey(locked) !== connectionKey) throw new TRPCError({ code: "CONFLICT", message: AREAS_VENUE_CHANGED });
+        await tx.update(nbiConnections).set({ areaHolds: Object.keys(next).length ? next : null, updatedAt: new Date() }).where(eq(nbiConnections.ownerId, ownerId));
+      });
+      await enqueueBookings(ownerId, await bookingIdsForAreaChange(ownerId, connectionKey), "areas");
+      return { saved: Object.keys(next).length, areaHolds: next };
     }),
 
   setOptions: ownerProcedure
@@ -744,6 +788,8 @@ export const nbiRouter = router({
           held: isHeld(p, links.filter(l => l.connectionKey === ready.connectionKey && (l.state === "pending" || l.state === "live"))),
           areas: p.reservations.map(d => ({
             linkKey: d.linkKey, sectionName: d.sectionName, partySize: d.partySize, day: dayLabel(d.date), time: timeLabel(d.startTime),
+            /** An area held whole: which table this booking holds. */
+            holdLabel: d.hold ? `table ${d.hold.table} of ${d.hold.of} (${d.partySize} seats)${d.hold.rounds > 1 ? `, round ${d.hold.round} of ${d.hold.rounds}` : ""}` : null,
             keepClear: d.keepClear, sendFrom: d.sendFrom ? dayLabel(d.sendFrom) : null,
             /** The keep-clear window in words ("5–11 pm"), and what to do
              *  when online guests can still book it. */
@@ -760,7 +806,8 @@ export const nbiRouter = router({
         ready: "client" in ready,
         message: "client" in ready ? null : ready.message,
         plan,
-        links: links.filter(l => l.state !== "cancelled" || l.connectionKey === currentKey).slice(-12).map(l => {
+        // Enough for an area held whole (a booking per table, per round).
+        links: links.filter(l => l.state !== "cancelled" || l.connectionKey === currentKey).slice(-80).map(l => {
           const sent = l.sent as StoredSent | null;
           const observed = l.observed as { status?: string | null } | null;
           return {

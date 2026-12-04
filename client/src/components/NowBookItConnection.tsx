@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { AlertTriangle, CheckCircle2, ChevronDown, Info, KeyRound } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import NbiAreaMappings from "@/components/NbiAreaMappings";
+import NbiAreaHolds from "@/components/NbiAreaHolds";
 import NbiPosAreas from "@/components/NbiPosAreas";
 import NbiExistingEvents from "@/components/NbiExistingEvents";
 import NbiSyncLog from "@/components/NbiSyncLog";
@@ -325,7 +326,7 @@ export default function NowBookItConnection() {
             <legend className={LABEL}>Which Now Book It key do you have?</legend>
             {([
               ["pos", "From the Now Book It Dashboard → Integrations (the Function Tracker way)", "Recommended. Each event holds its tables for its whole length, with its own status (tentative ones go in as Unconfirmed)."],
-              ["platform", "From Organisation settings → API Keys", "Needs your venue ID too. Each confirmed event goes in for the service's usual length, and can't hold a whole area."],
+              ["platform", "From Organisation settings → API Keys", "Needs your venue ID too. Confirmed events only. To hold a whole area, VenueFlow books each of its tables (set under \"Hold whole areas\")."],
             ] as [Kind, string, string][]).map(([value, label, help]) => (
               <label key={value} htmlFor={`${uid}-kind-${value}`} className="flex items-start gap-3 min-h-[44px] py-1 cursor-pointer">
                 <input id={`${uid}-kind-${value}`} type="radio" name={`${uid}-kind`} checked={kind === value} onChange={() => { setKind(value); setErrors({}); }}
@@ -470,7 +471,7 @@ export default function NowBookItConnection() {
         {/* ── 2. Areas ── */}
         {conn.kind === "pos"
           ? <NbiPosAreas onDirtyChange={setAreasDirty} />
-          : <NbiAreaMappings keySaved={conn.keySaved} onDirtyChange={setAreasDirty} />}
+          : <><NbiAreaMappings keySaved={conn.keySaved} onDirtyChange={setAreasDirty} /><NbiAreaHolds /></>}
 
         {/* ── 3. How function bookings look in Now Book It ── */}
         {conn.kind === "pos" ? (

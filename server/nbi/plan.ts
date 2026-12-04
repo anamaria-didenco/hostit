@@ -24,6 +24,11 @@
  *   else 4 hours, with a warning. Now Book It sets a booking's length itself,
  *   so the end only shapes the notes and the keep-clear check.
  * - One Now Book It booking per area, guests split by the spaces' capacity.
+ *   Or, for an area set to "hold every table" (areaHolds: the seats at each
+ *   of its tables), one booking per table, largest first, so Now Book It
+ *   seats each on a table of its size and the whole area is the function's.
+ *   An event longer than Now Book It's booking length there (learned from
+ *   the first booking) gets more rounds, each starting as the last ends.
  * - Beyond how far ahead Now Book It takes bookings: "will be sent from
  *   <date>", not a conflict.
  * - Notes at most 1000 characters, and the "VF#" reference always fits.
@@ -47,6 +52,9 @@ export const AREA_CHECK_LEAD_MINUTES = 90;
 export const NOTES_MAX = 1000;
 /** Now Book It's own limit on one booking. */
 export const MAX_PARTY = 1000;
+/** "Hold every table": at most this many rounds, and tables per area. */
+export const MAX_HOLD_ROUNDS = 4;
+export const MAX_HOLD_TABLES = 60;
 const DAY_MS = 86_400_000;
 export const BEFORE_LIVE_MESSAGE = "Confirmed before sending to Now Book It was turned on, so VenueFlow doesn't send it by itself. If it isn't in Now Book It yet, press \"Send now\", or send it from \"Send existing events\" in Settings → Integrations → Now Book It.";
 
@@ -86,6 +94,24 @@ export type PlanMapping = {
   current: boolean;
 };
 
+/** An area set to "hold every table": the seats at each of its tables, and
+ *  how long Now Book It makes a booking there (learned), if known. */
+export type AreaHold = { seats: number[]; minutes: number | null };
+
+/** connection.areaHolds as stored, cleaned: only areas with tables. */
+export function readAreaHolds(raw: unknown): Record<string, AreaHold> {
+  const out: Record<string, AreaHold> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [id, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!v || typeof v !== "object") continue;
+    const h = v as { seats?: unknown; minutes?: unknown };
+    const seats = Array.isArray(h.seats) ? h.seats.filter((n): n is number => Number.isInteger(n) && (n as number) > 0 && (n as number) <= MAX_PARTY).slice(0, MAX_HOLD_TABLES) : [];
+    if (!seats.length) continue;
+    out[id] = { seats, minutes: Number.isInteger(h.minutes) && (h.minutes as number) > 0 ? h.minutes as number : null };
+  }
+  return out;
+}
+
 export type PlanInput = {
   bookingId: number;
   /** null: the event was deleted. */
@@ -118,6 +144,8 @@ export type PlanInput = {
   liveSince?: Date | string | null;
   /** The owner chose this event ("Send existing events", "Send now"). */
   explicitSend?: boolean;
+  /** Areas set to "hold every table", by area id. */
+  areaHolds?: Record<string, AreaHold>;
 };
 
 // ─── Output ──────────────────────────────────────────────────────────────────
@@ -170,6 +198,8 @@ export type DesiredReservation = {
   hash: string;
   /** Venue-local date from which Now Book It takes it; null when it already does. */
   sendFrom: string | null;
+  /** One table of an area held whole: which, and in which round. */
+  hold?: { table: number; of: number; round: number; rounds: number; seats: number };
 };
 
 export type PlanProblemCode =
@@ -632,65 +662,114 @@ export function planNbi(input: PlanInput): NbiPlan {
   const lastBookable = input.horizonDays !== null && input.horizonDays >= 0 ? addDaysYmd(today, input.horizonDays) : null;
 
   const eventLabel = (clean(b.eventType, 80) ?? "Function");
-  const reservations: DesiredReservation[] = sections.map((s, i) => {
+  const holds = input.areaHolds ?? {};
+  const eventMinutes = Math.round((end.getTime() - start.getTime()) / 60_000);
+  let heldSeats = 0;
+  const reservations: DesiredReservation[] = sections.flatMap((s, i) => {
     const clearFromD = new Date(start.getTime() - s.setupMinutes * 60_000);
     const clearToD = new Date(end!.getTime() + s.packdownMinutes * 60_000);
     const checkFromD = new Date(clearFromD.getTime() - AREA_CHECK_LEAD_MINUTES * 60_000);
-    const notesBody = [
-      "VenueFlow function",
-      eventLabel,
-      `${parts[i]} guest${parts[i] === 1 ? "" : "s"}`,
-      `${rangeLabel(startLocal, endLocal)}`,
-      sections.length > 1 ? `${s.sectionName} (${i + 1} of ${sections.length} areas)` : s.sectionName,
-      "Please make changes in VenueFlow",
-    ].join(" · ");
-    const fields: SentFields = {
-      date,
-      startTime,
-      partySize: parts[i],
-      sectionId: s.sectionId,
-      serviceId: s.serviceId,
-      includeDiaryOnlyTables: s.includeDiaryOnlyTables,
-      firstName,
-      lastName,
-      email,
-      mobileNumber,
-      notesBody,
-      tagIds: input.functionTagId ? [input.functionTagId] : [],
-      statusId: input.statusId,
+    const one = (o: { linkKey: string; partySize: number; at: Date; notesBody: string; keepClear: boolean; hold?: DesiredReservation["hold"] }): DesiredReservation => {
+      const atLocal = o.at.getTime() === start.getTime() ? startLocal : localStamp(o.at, tz);
+      const atDate = atLocal.slice(0, 10);
+      const fields: SentFields = {
+        date: atDate,
+        startTime: atLocal.slice(11),
+        partySize: o.partySize,
+        sectionId: s.sectionId,
+        serviceId: s.serviceId,
+        includeDiaryOnlyTables: s.includeDiaryOnlyTables,
+        firstName,
+        lastName,
+        email,
+        mobileNumber,
+        notesBody: o.notesBody,
+        tagIds: input.functionTagId ? [input.functionTagId] : [],
+        statusId: input.statusId,
+      };
+      const exempt = !!s.serviceId && input.eventServiceIds.includes(s.serviceId);
+      const sendFrom = lastBookable && !exempt && atDate > lastBookable && input.horizonDays !== null ? addDaysYmd(atDate, -input.horizonDays) : null;
+      return {
+        linkKey: o.linkKey,
+        sectionId: s.sectionId,
+        sectionName: s.sectionName,
+        serviceId: s.serviceId,
+        serviceName: s.serviceName,
+        includeDiaryOnlyTables: s.includeDiaryOnlyTables,
+        keepClear: o.keepClear,
+        setupMinutes: s.setupMinutes,
+        packdownMinutes: s.packdownMinutes,
+        spaceNames: s.spaceNames,
+        spaceIds: s.spaceIds,
+        date: atDate,
+        startTime: fields.startTime,
+        startLocal: atLocal,
+        endLocal,
+        clearFrom: localStamp(clearFromD, tz),
+        clearTo: localStamp(clearToD, tz),
+        checkFrom: localStamp(checkFromD, tz),
+        partySize: o.partySize,
+        fields,
+        hash: hashFields(fields),
+        sendFrom,
+        ...(o.hold ? { hold: o.hold } : {}),
+      };
     };
-    const exempt = !!s.serviceId && input.eventServiceIds.includes(s.serviceId);
-    const sendFrom = lastBookable && !exempt && date > lastBookable && input.horizonDays !== null ? addDaysYmd(date, -input.horizonDays) : null;
-    return {
-      linkKey: `section:${s.sectionId}`,
-      sectionId: s.sectionId,
-      sectionName: s.sectionName,
-      serviceId: s.serviceId,
-      serviceName: s.serviceName,
-      includeDiaryOnlyTables: s.includeDiaryOnlyTables,
-      keepClear: s.keepClear,
-      setupMinutes: s.setupMinutes,
-      packdownMinutes: s.packdownMinutes,
-      spaceNames: s.spaceNames,
-      spaceIds: s.spaceIds,
-      date,
-      startTime,
-      startLocal,
-      endLocal,
-      clearFrom: localStamp(clearFromD, tz),
-      clearTo: localStamp(clearToD, tz),
-      checkFrom: localStamp(checkFromD, tz),
-      partySize: parts[i],
-      fields,
-      hash: hashFields(fields),
-      sendFrom,
-    };
+    const seats = (holds[s.sectionId]?.seats ?? [])
+      .filter(n => Number.isInteger(n) && n > 0).map(n => Math.min(n, MAX_PARTY))
+      .sort((a, b2) => b2 - a).slice(0, MAX_HOLD_TABLES);
+    if (seats.length === 0) {
+      const notesBody = [
+        "VenueFlow function",
+        eventLabel,
+        `${parts[i]} guest${parts[i] === 1 ? "" : "s"}`,
+        `${rangeLabel(startLocal, endLocal)}`,
+        sections.length > 1 ? `${s.sectionName} (${i + 1} of ${sections.length} areas)` : s.sectionName,
+        "Please make changes in VenueFlow",
+      ].join(" · ");
+      return [one({ linkKey: `section:${s.sectionId}`, partySize: parts[i], at: start, notesBody, keepClear: s.keepClear })];
+    }
+    // Every table: one booking each, largest first, so Now Book It puts each
+    // on a table of its size. Longer than a booking there: more rounds.
+    heldSeats += seats.reduce((n, x) => n + x, 0);
+    const minutes = holds[s.sectionId]?.minutes ?? null;
+    const rounds = minutes && minutes > 0 && eventMinutes > minutes ? Math.min(MAX_HOLD_ROUNDS, Math.ceil(eventMinutes / minutes)) : 1;
+    const out: DesiredReservation[] = [];
+    for (let r = 0; r < rounds; r++) {
+      const at = new Date(start.getTime() + r * (minutes ?? 0) * 60_000);
+      seats.forEach((n, k) => {
+        const notesBody = [
+          "VenueFlow function",
+          eventLabel,
+          `${total} guest${total === 1 ? "" : "s"}`,
+          `${rangeLabel(startLocal, endLocal)}`,
+          `${s.sectionName} held for the function: table ${k + 1} of ${seats.length}${rounds > 1 ? `, round ${r + 1} of ${rounds}` : ""}`,
+          "Please make changes in VenueFlow",
+        ].join(" · ");
+        out.push(one({
+          linkKey: `section:${s.sectionId}#${r}.${k}`, partySize: n, at, notesBody,
+          // One keep-clear check covers the area.
+          keepClear: s.keepClear && r === 0 && k === 0,
+          hold: { table: k + 1, of: seats.length, round: r + 1, rounds, seats: n },
+        }));
+      });
+    }
+    return out;
   });
+  const holdAreas = sections.filter(s => (holds[s.sectionId]?.seats ?? []).some(n => Number.isInteger(n) && n > 0));
+  if (holdAreas.length === sections.length && heldSeats > 0 && heldSeats < total) {
+    warnings.push(`The tables held seat ${heldSeats} in all, fewer than the ${total} guests.`);
+  }
   if (!input.statusId) warnings.push("Now Book It shows no status that means confirmed, so these bookings stay Unconfirmed there.");
   const deferred = reservations.filter(r => r.sendFrom);
   const message = deferred.length === reservations.length
     ? `Now Book It doesn't take bookings that far ahead yet. VenueFlow will send it from ${dayLabel(deferred[0].sendFrom!)}.`
-    : `${reservations.length === 1 ? "One booking" : `${reservations.length} bookings`} in Now Book It: ${reservations.map(r => `${r.partySize} in ${r.sectionName}`).join(", ")}, ${dayLabel(date)} from ${timeLabel(startTime)}.`;
+    : holdAreas.length
+      ? `${reservations.length === 1 ? "One booking" : `${reservations.length} bookings`} in Now Book It, ${dayLabel(date)} from ${timeLabel(startTime)}: ${sections.map(s => {
+        const mine = reservations.filter(r => r.sectionId === s.sectionId);
+        return mine[0]?.hold ? `every table of ${s.sectionName} (${mine.length} booking${mine.length === 1 ? "" : "s"})` : `${mine[0]?.partySize ?? 0} in ${s.sectionName}`;
+      }).join(", ")}.`
+      : `${reservations.length === 1 ? "One booking" : `${reservations.length} bookings`} in Now Book It: ${reservations.map(r => `${r.partySize} in ${r.sectionName}`).join(", ")}, ${dayLabel(date)} from ${timeLabel(startTime)}.`;
   // To-dos only matter when something is being held back.
   return {
     bookingId, kind: "send", reason: "ok", message, reservations, freeze, problems, warnings, guests,

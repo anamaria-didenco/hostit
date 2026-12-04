@@ -1644,6 +1644,9 @@ export const nbiConnections = pgTable("nbi_connections", {
   posHookTokenEnc: text("posHookTokenEnc"),
   posHookTokenHash: varchar("posHookTokenHash", { length: 64 }),
   posPolledAt: timestamp("posPolledAt"),
+  // platform (0114): areas set to "hold every table", by area id:
+  // { seats: number[], minutes: number | null } (plan.ts AreaHold).
+  areaHolds: jsonb("areaHolds"),
   // off | preview (works out what it would send, sends nothing) | live.
   mode: varchar("mode", { length: 10 }).default("off").notNull(),
   // production | uat (Now Book It's test system).

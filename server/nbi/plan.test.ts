@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   chooseSlot, dayLabel, hashFields, internationalPhone, localStamp, makeRefToken, notesWithRef, NOTES_MAX, openTimesInWindow,
-  pickSlot, planNbi, rangeLabel, REF_TOKEN_RE, splitGuests, timeLabel, usableEmail, type PlanInput, type PlanBooking, type PlanMapping,
+  pickSlot, planNbi, rangeLabel, readAreaHolds, REF_TOKEN_RE, splitGuests, timeLabel, usableEmail, type PlanInput, type PlanBooking, type PlanMapping,
 } from "./plan";
 import { zonedWallTimeToDate } from "@shared/eventDate";
 import type { AvailabilityDay } from "./types";
@@ -452,5 +452,59 @@ describe("words", () => {
     expect(rangeLabel("2027-03-12T17:00:00", "2027-03-12T23:00:00")).toBe("5–11 pm");
     expect(rangeLabel("2027-03-12T11:00:00", "2027-03-12T14:30:00")).toBe("11 am–2:30 pm");
     expect(localStamp(new Date("2027-03-12T05:00:00Z"), TZ)).toBe("2027-03-12T18:00:00");
+  });
+});
+
+describe("planNbi: areas held whole (one booking per table)", () => {
+  const holds = { section_courtyard: { seats: [4, 2, 8, 6], minutes: null } };
+
+  it("one booking per table, biggest first, each sized to its table; the event's guests in the notes", () => {
+    const p = planNbi(input({ areaHolds: holds }));
+    expect(p.reservations.map(r => [r.linkKey, r.partySize])).toEqual([
+      ["section:section_courtyard#0.0", 8], ["section:section_courtyard#0.1", 6], ["section:section_courtyard#0.2", 4], ["section:section_courtyard#0.3", 2],
+    ]);
+    expect(p.reservations.every(r => r.startTime === "18:00:00" && r.date === "2027-03-12")).toBe(true);
+    expect(p.reservations[1].hold).toEqual({ table: 2, of: 4, round: 1, rounds: 1, seats: 6 });
+    expect(p.reservations[1].fields.notesBody).toContain("40 guests");
+    expect(p.reservations[1].fields.notesBody).toContain("Courtyard held for the function: table 2 of 4");
+    expect(p.message).toContain("every table of Courtyard (4 bookings)");
+    expect(p.warnings).toContain("The tables held seat 20 in all, fewer than the 40 guests.");
+  });
+
+  it("only the first booking of an area carries the keep-clear check, for the whole event", () => {
+    const p = planNbi(input({ areaHolds: holds, mappings: [map(1, "section_courtyard", { keepClear: true, setupMinutes: 30 })] }));
+    expect(p.reservations.map(r => r.keepClear)).toEqual([true, false, false, false]);
+    expect(p.reservations[0]).toMatchObject({ clearFrom: "2027-03-12T17:30:00", clearTo: "2027-03-12T23:00:00" });
+  });
+
+  it("an event longer than a booking there gets more rounds, each starting as the last ends (at most 4)", () => {
+    const p = planNbi(input({ areaHolds: { section_courtyard: { seats: [6, 2], minutes: 120 } } }));
+    // 6–11 pm is 300 minutes: three rounds of two hours.
+    expect(p.reservations.map(r => [r.linkKey, r.startTime])).toEqual([
+      ["section:section_courtyard#0.0", "18:00:00"], ["section:section_courtyard#0.1", "18:00:00"],
+      ["section:section_courtyard#1.0", "20:00:00"], ["section:section_courtyard#1.1", "20:00:00"],
+      ["section:section_courtyard#2.0", "22:00:00"], ["section:section_courtyard#2.1", "22:00:00"],
+    ]);
+    expect(p.reservations[4].fields.notesBody).toContain("round 3 of 3");
+    const long = planNbi(input({ areaHolds: { section_courtyard: { seats: [2], minutes: 30 } } }));
+    expect(long.reservations).toHaveLength(4);
+  });
+
+  it("an area not held whole is planned exactly as before, beside one that is", () => {
+    const before = planNbi(input({ booking: booking({ spaceName: "Courtyard, Bar" }) }));
+    const after = planNbi(input({ booking: booking({ spaceName: "Courtyard, Bar" }), areaHolds: holds }));
+    const bar = (p: typeof before) => p.reservations.find(r => r.sectionId === "section_main")!;
+    expect(bar(after)).toEqual(bar(before));
+    expect(after.reservations.filter(r => r.sectionId === "section_courtyard")).toHaveLength(4);
+  });
+
+  it("a space can take more than one area (Restaurant also takes La Saletta)", () => {
+    const p = planNbi(input({ mappings: [map(1, "section_courtyard"), map(1, "section_private")] }));
+    expect(p.reservations.map(r => [r.sectionName, r.partySize])).toEqual([["Courtyard", 20], ["Private Room", 20]]);
+  });
+
+  it("held areas are read back safely from what's stored", () => {
+    expect(readAreaHolds(null)).toEqual({});
+    expect(readAreaHolds({ a: { seats: [2, "x", 0, 4], minutes: "90" }, b: { seats: [] }, c: "nope" })).toEqual({ a: { seats: [2, 4], minutes: null } });
   });
 });

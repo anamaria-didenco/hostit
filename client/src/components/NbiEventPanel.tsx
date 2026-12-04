@@ -149,7 +149,10 @@ export default function NbiEventPanel({ bookingId }: { bookingId: number }) {
             const l = current(area.linkKey);
             return (
               <li key={area.linkKey} className="font-sans">
-                <div className="text-[14px] font-semibold text-foreground">{area.sectionName}</div>
+                <div className="text-[14px] font-semibold text-foreground">
+                  {area.sectionName}
+                  {"holdLabel" in area && area.holdLabel ? <span className="font-normal text-muted-foreground"> · {area.holdLabel}</span> : null}
+                </div>
                 <Signal tone={st.tone} className="!whitespace-normal !font-semibold !text-[13px]">{st.text}</Signal>
                 {data.pos && l?.areaNote && (l.state === "live" || l.state === "pending") && (
                   <p className="text-[12.5px] mt-1 text-muted-foreground">{l.areaNote}</p>

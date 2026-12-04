@@ -770,6 +770,13 @@
       "when": 1793800000000,
       "tag": "0113_nbi_links_per_connection",
       "breakpoints": true
+    },
+    {
+      "idx": 114,
+      "version": "7",
+      "when": 1793900000000,
+      "tag": "0114_nbi_area_holds",
+      "breakpoints": true
     }
   ]
 }
