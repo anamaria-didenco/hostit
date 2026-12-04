@@ -145,6 +145,43 @@ d("Now Book It two-way (POS key, DB + fake)", () => {
     expect((await linkOf(id)).driftNote).toBeNull();
   });
 
+  it("a move followed from Now Book It isn't written back, so notes changed there with it stay", async () => {
+    const { id, nbiId } = await sentEvent();
+    const notes = `${fake.bookings.get(nbiId)!.notes}\nStaff: needs the long table`;
+    fake.staffChange(nbiId, { time: `${NEXT} 19:30`, people: 34, notes });
+    const before = fake.requests.length;
+    await pullFromNbi(OWNER, id);
+    await drain();
+    const writes = fake.requests.slice(before).filter(q => q.method !== "GET");
+    expect(writes).toEqual([]);
+    expect(fake.bookings.get(nbiId)!.notes).toBe(notes);
+    // A change made in VenueFlow afterwards is still sent.
+    await (await db()).update(bookings).set({ guestCount: 36 }).where(eq(bookings.id, id));
+    await drain();
+    expect(fake.bookings.get(nbiId)!.people).toBe(36);
+  });
+
+  it("the 10-minute check doesn't move on past a booking it couldn't read back", async () => {
+    const { id, nbiId } = await sentEvent();
+    const polledAt = new Date(Date.now() - 10 * 60_000);
+    const polled = async () => (await (await db()).select().from(nbiConnections).where(eq(nbiConnections.ownerId, OWNER)))[0].posPolledAt!.getTime();
+    await (await db()).update(nbiConnections).set({ posPolledAt: polledAt }).where(eq(nbiConnections.ownerId, OWNER));
+    fake.staffChange(nbiId, { time: `${DAY} 17:00` });
+    // Another server held the event: not read, so the check stays put.
+    await pollPosChanges(async () => ({ outcome: "retry", busy: true }), new Date(Date.now() + 1000));
+    expect(await polled()).toBe(polledAt.getTime());
+    // Now Book It failed to answer for the booking: the same.
+    fake.faults.push({ path: `/Bookings/${nbiId}`, method: "GET", kind: "500" });
+    await pollPosChanges(pullFromNbi, new Date(Date.now() + 1000));
+    expect(await polled()).toBe(polledAt.getTime());
+    expect((await eventRow(id)).eventDate.getTime()).toBe(at(DAY, "18:00").getTime());
+    // The next check finds it, follows it and moves on.
+    const now = new Date(Date.now() + 2000);
+    await pollPosChanges(pullFromNbi, now);
+    expect((await eventRow(id)).eventDate.getTime()).toBe(at(DAY, "17:00").getTime());
+    expect(await polled()).toBe(now.getTime());
+  });
+
   it("tables moved in Now Book It are kept, not put back", async () => {
     const { id, nbiId } = await sentEvent();
     fake.staffChange(nbiId, { tables: ["tbl_r1", "tbl_r2"] });

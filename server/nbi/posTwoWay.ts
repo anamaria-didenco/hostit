@@ -187,20 +187,21 @@ function when(date: string, startTime: string): string {
 /**
  * Read the event's booking back from Now Book It and, when it was moved
  * there, change the event to match. Called inside the event's run (its lock
- * held), before the plan is worked out. Lines are added to `lines`.
+ * held), before the plan is worked out. Lines are added to `lines`. Returns
+ * the link whose booking was followed (the event was changed), else null.
  */
 export async function followNbi(args: {
   ownerId: number; bookingId: number; client: PosClient; connectionKey: string; tz: string; statusMap: PosStatusMap; lines: SyncLine[];
-}): Promise<void> {
+}): Promise<number | null> {
   const { ownerId, bookingId, client, tz, lines } = args;
   const db = (await getDb())!;
   const links = await db.select().from(nbiLinks).where(and(eq(nbiLinks.ownerId, ownerId), eq(nbiLinks.bookingId, bookingId), eq(nbiLinks.connectionKey, args.connectionKey), eq(nbiLinks.linkKey, "event"), eq(nbiLinks.state, "live"), isNotNull(nbiLinks.nbiReservationId)));
   const link = links.sort((a, b) => b.id - a.id)[0];
   const sent = link ? posSentOf(link) : null;
-  if (!link || !sent) return;
+  if (!link || !sent) return null;
   const r = await client.getBooking(link.nbiReservationId!);
   const seen = seenOf(r, args.statusMap);
-  if (!seen) return;
+  if (!seen) return null;
   const [ev] = await db.select({ status: bookings.status, firstName: bookings.firstName, eventDate: bookings.eventDate, finalGuestCount: bookings.finalGuestCount })
     .from(bookings).where(and(eq(bookings.id, bookingId), eq(bookings.ownerId, ownerId))).limit(1);
   const who = eventName(ev?.firstName);
@@ -218,7 +219,7 @@ export async function followNbi(args: {
         bookingId, dedupe: [bookingId, link.nbiReservationId, "pos_cancelled"],
       });
     }
-    return;
+    return null;
   }
 
   const moved = seen.date !== sent.date || seen.startTime !== sent.startTime;
@@ -232,9 +233,9 @@ export async function followNbi(args: {
       const next: PosStoredSent = { ...sent, tables: seen.tables, tableNames: seen.tableNames };
       await db.update(nbiLinks).set({ sent: next, sentHash: link.sentHash === hashPosFields(sent) ? hashPosFields(next) : link.sentHash, observed, updatedAt: new Date() }).where(eq(nbiLinks.id, link.id));
     }
-    return;
+    return null;
   }
-  if (!ev || ev.status === "cancelled" || ev.status === "finished") return;
+  if (!ev || ev.status === "cancelled" || ev.status === "finished") return null;
 
   const [y, mo, d] = seen.date.split("-").map(Number);
   const [h, mi] = seen.startTime.split(":").map(Number);
@@ -274,14 +275,25 @@ export async function followNbi(args: {
     body: `${words}.\n\nVenueFlow changed the event to match. Check its run sheet, staff and anything already sent to the client.`,
     bookingId, dedupe: [bookingId, link.nbiReservationId, seen.date, seen.startTime, seen.durationMinutes, seen.partySize],
   });
+  return link.id;
 }
 
 export const CANCELLED_NOTE = "Cancelled in Now Book It.";
 
 // ─── The 10-minute check ─────────────────────────────────────────────────────
 
+/** Whether a pull really read the booking back: not when another server held
+ *  the event, the read failed, or the key was refused. */
+export function pullWorked(r: unknown): boolean {
+  if (!r || typeof r !== "object") return true;
+  const x = r as { outcome?: string; busy?: boolean; pullFailed?: boolean };
+  return !(x.pullFailed || x.outcome === "paused" || (x.outcome === "retry" && x.busy));
+}
+
 /** Bookings changed in Now Book It since the last check, for every owner on
- *  the POS connection sending for real. `pull` runs one event. */
+ *  the POS connection sending for real. `pull` runs one event. The check
+ *  only moves on once every changed booking was read back, so one that
+ *  couldn't be is asked about again next time. */
 export async function pollPosChanges(pull: (ownerId: number, bookingId: number) => Promise<unknown>, now = new Date()): Promise<number> {
   const db = await getDb();
   if (!db) return 0;
@@ -301,8 +313,17 @@ export async function pollPosChanges(pull: (ownerId: number, bookingId: number) 
       const links: Pick<NbiLink, "bookingId">[] = ids.length && key2 ? await db.selectDistinct({ bookingId: nbiLinks.bookingId }).from(nbiLinks).where(and(
         eq(nbiLinks.ownerId, row.ownerId), eq(nbiLinks.connectionKey, key2), eq(nbiLinks.state, "live"), inArray(nbiLinks.nbiReservationId, ids),
       )) : [];
-      for (const l of links) { await pull(row.ownerId, l.bookingId); pulled++; }
-      await db.update(nbiConnections).set({ posPolledAt: now }).where(eq(nbiConnections.id, row.id));
+      let all = true;
+      for (const l of links) {
+        try {
+          if (!pullWorked(await pull(row.ownerId, l.bookingId))) all = false;
+        } catch (err) {
+          all = false;
+          console.error(`[nbi] couldn't follow event ${l.bookingId}'s booking for owner ${row.ownerId} (tried again at the next check):`, err);
+        }
+        pulled++;
+      }
+      if (all) await db.update(nbiConnections).set({ posPolledAt: now }).where(eq(nbiConnections.id, row.id));
     } catch (err) {
       console.error(`[nbi] the 10-minute Now Book It check for owner ${row.ownerId} failed (non-fatal):`, err);
     }

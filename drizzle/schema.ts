@@ -1783,7 +1783,8 @@ export const nbiLinks = pgTable("nbi_links", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().notNull(),
 }, (t) => ({
-  activeUnique: uniqueIndex("nbi_links_active_uq").on(t.ownerId, t.bookingId, t.linkKey)
+  // One active link per event, link key and connection (0113).
+  activeUnique: uniqueIndex("nbi_links_active_uq").on(t.ownerId, t.bookingId, t.connectionKey, t.linkKey)
     .where(sql`${t.state} IN ('pending', 'live')`),
   bookingIdx: index("nbi_links_booking_idx").on(t.ownerId, t.bookingId),
   reservationIdx: index("nbi_links_reservation_idx").on(t.ownerId, t.nbiReservationId),

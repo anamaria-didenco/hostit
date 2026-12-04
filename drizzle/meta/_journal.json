@@ -763,6 +763,13 @@
       "when": 1793700000000,
       "tag": "0112_nbi_pos_two_way",
       "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1793800000000,
+      "tag": "0113_nbi_links_per_connection",
+      "breakpoints": true
     }
   ]
 }

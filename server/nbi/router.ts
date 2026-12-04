@@ -110,7 +110,8 @@ function connectionView(row: NbiConnection | null) {
     posStatuses: catalog.posStatuses ?? [],
     mode: ((row?.mode as NbiMode) ?? "off"),
     env: (row?.env === "uat" ? "uat" : "production") as "production" | "uat",
-    venueId: row?.venueId ?? null,
+    // pos: venueId holds VenueFlow's own tag for the venue, not Now Book It's.
+    venueId: kind === "pos" ? null : row?.venueId ?? null,
     keySaved: !!row?.apiKeyEnc,
     apiKeyLast4: row?.apiKeyLast4 ?? null,
     apiKeySetAt: row?.apiKeySetAt ?? null,
@@ -284,7 +285,9 @@ export const nbiRouter = router({
         throw new TRPCError({ code: "BAD_REQUEST", message: "Paste your Now Book It API key." });
       }
       if (input.kind === "platform" && !input.venueId) throw new TRPCError({ code: "BAD_REQUEST", message: "Enter your Now Book It venue ID." });
-      const venueId = input.kind === "pos" ? null : input.venueId!;
+      // pos: a new key may be for another venue. That is found out when it is
+      // tested (posVenueCheck); until then nothing is sent ("untested").
+      const venueId = input.kind === "pos" ? (row && !kindChanged && row.env === input.env ? row.venueId : null) : input.venueId!;
       const venueChanged = !row || kindChanged || row.venueId !== venueId || row.env !== input.env;
       const patch: Parameters<typeof saveConnection>[1] = { kind: input.kind, venueId, env: input.env };
       if (input.apiKey) {
