@@ -234,6 +234,36 @@ d("Now Book It the Function Tracker way (POS key, DB + fake)", () => {
     expect(r.events.map(e => e.bookingId).sort()).toEqual([a, b].sort());
   });
 
+  it("warns when an area isn't all held (a diner already has a table), and Send now adds the table once it's free", async () => {
+    await connectLive();
+    const diner = fake.addDinerBooking(`${DAY} 19:00`, ["tbl_s1"]);
+    const id = await event({ status: "confirmed" });
+    await drain();
+    let [link] = await linksOf(id);
+    expect([...posBooking(link.nbiReservationId)!.tables].sort()).toEqual(["tbl_r1", "tbl_r2", "tbl_r3", "tbl_r4", "tbl_s2"]);
+    expect(link.areaOpen).toBe(true);
+    expect(link.areaNote).toContain("La Saletta: S1");
+    const alertsFor = async () => (await (await db()).select().from(venueNotifications)
+      .where(and(eq(venueNotifications.ownerId, OWNER), eq(venueNotifications.kind, "nbi_area_open"))));
+    let alerts = await alertsFor();
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].title).toContain("La Saletta isn't all held");
+    expect(alerts[0].body).toContain("La Saletta: S1");
+    expect(alerts[0].readAt).toBeNull();
+    // The event panel says so too.
+    const panel = await owner.nbi.eventStatus({ bookingId: id });
+    expect(JSON.stringify(panel)).toContain("Not held, already booked: La Saletta: S1");
+    // The diner is moved off S1 in Now Book It; Send now adds it.
+    fake.staffChange(diner.bookingId, { status: "Cancelled" });
+    expect((await owner.nbi.sendNow({ bookingId: id })).ok).toBe(true);
+    [link] = await linksOf(id);
+    expect([...posBooking(link.nbiReservationId)!.tables].sort()).toEqual(["tbl_r1", "tbl_r2", "tbl_r3", "tbl_r4", "tbl_s1", "tbl_s2"]);
+    expect(link.areaOpen).toBe(false);
+    alerts = await alertsFor();
+    expect(alerts[0].readAt).not.toBeNull();
+    expect(fake.bookings.size).toBe(2);
+  });
+
   it("moving an event to another space on the same day lets go of the tables of the area it left", async () => {
     await connectLive();
     const areas = await owner.nbi.listAreas();

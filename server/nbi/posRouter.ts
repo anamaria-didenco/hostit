@@ -326,7 +326,8 @@ export async function posEventPanel(ownerId: number, bookingId: number) {
         id: l.id, linkKey: l.linkKey, state: l.state, sectionName: l.sectionName ?? l.sectionId, otherConnection: l.connectionKey !== nbiConnectionKey(row),
         bookingRef: l.nbiReservationId, status: s?.status ?? null, partySize: s?.partySize ?? null,
         time: s ? timeLabel(s.startTime) : null, day: s ? dayLabel(s.date) : null, sendFrom: null,
-        areaOpen: null, areaNote: s ? `${durationLabel(s.durationMinutes)}${s.tables.length ? ` · ${s.tableNames?.length && s.tableNames.length <= 8 ? `tables ${s.tableNames.join(", ")}` : `${s.tables.length} tables`}` : ""}` : null,
+        areaOpen: null,
+        areaNote: s ? `${durationLabel(s.durationMinutes)}${s.tables.length ? ` · ${s.tableNames?.length && s.tableNames.length <= 8 ? `tables ${s.tableNames.join(", ")}` : `${s.tables.length} tables`}` : ""}${l.areaOpen === true && l.areaNote ? ` · ${l.areaNote}` : ""}` : null,
         areaCheckedAt: null, driftNote: l.driftNote, lastError: l.lastError, waitingForAnswer: !!l.pendingRefToken,
         refused: l.state === "live" && !!l.refusedHash,
       };
