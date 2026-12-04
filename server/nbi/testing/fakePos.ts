@@ -82,6 +82,8 @@ export function createFakePos(opts: FakePosOptions = {}) {
   let seq = 5000;
   /** Faults for the next matching request. */
   const faults: { path: string; kind: "500_after_save" | "500" | "refuse"; message?: string }[] = [];
+  /** Webhook subscriptions by event. */
+  const webhooks = new Map<string, { webhookUrl: string; securityToken: string | null }>();
 
   function instantOf(local: string): number {
     const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(local);
@@ -236,10 +238,36 @@ export function createFakePos(opts: FakePosOptions = {}) {
       return json(200, { bookingId: b.bookingId, bookingRef: b.bookingId, amountSpent: 0, status: b.status, pax: b.people });
     }
 
+    if (method === "GET" && path === "/Webhooks") {
+      return json(200, [...webhooks.entries()].map(([event, w]) => ({ event, webhookUrl: w.webhookUrl, locationId: "LOC-FAKE", authenticationEnabled: !!w.securityToken })));
+    }
+    if (method === "POST" && path === "/Webhooks") {
+      const b = (body ?? {}) as { event?: string; webhookUrl?: string; securityToken?: string };
+      if (!b.event || !b.webhookUrl || !/^https:\/\//.test(b.webhookUrl)) return text(400, "request does not contain a valid Event and/or webhook Url");
+      webhooks.set(b.event, { webhookUrl: b.webhookUrl, securityToken: b.securityToken ?? null });
+      return json(200, { event: b.event, webhookUrl: b.webhookUrl, locationId: "LOC-FAKE", errorMessage: null });
+    }
+    const wh = /^\/Webhooks\/([A-Z_]+)$/.exec(path);
+    if (method === "PUT" && wh) {
+      const b = (body ?? {}) as { webhookUrl?: string; securityToken?: string };
+      if (!webhooks.has(wh[1])) return json(404, { title: "Not Found" });
+      if (!b.webhookUrl) return text(400, "request does not contain a valid Event and/or webhook Url");
+      webhooks.set(wh[1], { webhookUrl: b.webhookUrl, securityToken: b.securityToken ?? null });
+      return json(200, { event: wh[1], webhookUrl: b.webhookUrl, locationId: "LOC-FAKE", errorMessage: null });
+    }
+
     return json(404, { title: "Not Found" });
   }
 
   return {
+    webhooks,
+    /** Staff change a booking in Now Book It's own diary. */
+    staffChange(bookingId: string, change: Partial<Pick<FakePosBooking, "time" | "duration" | "people" | "tables" | "status">>): FakePosBooking {
+      const b = bookings.get(bookingId);
+      if (!b) throw new Error(`no booking ${bookingId}`);
+      Object.assign(b, change, { lastModified: now().toISOString() });
+      return b;
+    },
     sections,
     bookings,
     requests,

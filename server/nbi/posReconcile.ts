@@ -32,6 +32,7 @@ import { eventName, NBI_ALERT_KINDS, raiseNbiAlert, settleBookingAlerts } from "
 import { writeSyncLines, type SyncLine } from "./syncLog";
 import { loadBookingData, SETTINGS_LINK, type NotReady, type ReconcileOptions, type ReconcileResult } from "./reconcile";
 import { publicBaseUrl } from "../publicUrl";
+import { followNbi } from "./posTwoWay";
 import type { PlanSpace } from "./plan";
 
 const ACTIVE = ["pending", "live"];
@@ -371,7 +372,10 @@ function changeWords(before: PosStoredSent, d: PosDesired): string {
 
 async function update(run: Run, link: NbiLink, d: PosDesired): Promise<void> {
   const before = posSentOf(link);
-  if (link.sentHash === d.hash) return;
+  // "Send now" on a booking changed or cancelled in Now Book It puts
+  // VenueFlow's version back, although nothing changed in VenueFlow.
+  const putBack = !!run.opts.retryRefused && !!link.driftNote;
+  if (link.sentHash === d.hash && !putBack) return;
   if (link.refusedHash === d.hash && !run.opts.retryRefused) return;
   const timeChanged = !before || before.date !== d.fields.date || before.startTime !== d.fields.startTime || before.durationMinutes !== d.fields.durationMinutes;
   let tables: { ids: string[]; names: string[] };
@@ -400,10 +404,10 @@ async function update(run: Run, link: NbiLink, d: PosDesired): Promise<void> {
   }
   const sent: PosStoredSent = { ...d.fields, tables: tables.ids, tableNames: tables.names };
   await setLink(run, link.id, {
-    sent, sentHash: d.hash, refusedHash: null, lastError: null, lastErrorKind: null, requestId: null, attempts: 0,
+    sent, sentHash: d.hash, refusedHash: null, lastError: null, lastErrorKind: null, requestId: null, attempts: 0, driftNote: null,
     sectionId: d.sectionId, sectionName: d.sectionName, spaceIds: d.spaceIds, spaceNames: d.spaceNames,
   });
-  run.lines.push({ action: before && before.date !== d.fields.date ? "move" : "update", outcome: "ok", linkId: link.id, summary: `${where(d)} · changed: ${before ? changeWords(before, d) : "details"}` });
+  run.lines.push({ action: before && before.date !== d.fields.date ? "move" : "update", outcome: "ok", linkId: link.id, summary: putBack && link.sentHash === d.hash ? `${where(d)} · put back as VenueFlow has it, ${d.status}` : `${where(d)} · changed: ${before ? changeWords(before, d) : "details"}` });
 }
 
 async function setStatus(run: Run, link: NbiLink, status: string, cancel: boolean): Promise<void> {
@@ -507,9 +511,23 @@ async function settleAfter(run: Run) {
 export async function reconcilePosBooking(ownerId: number, bookingId: number, opts: ReconcileOptions = {}): Promise<ReconcileResult> {
   const ctx = await loadPosContext(ownerId, opts);
   if (!("client" in ctx)) return { outcome: ctx.outcome, message: ctx.message, lines: [], plan: null, preview: true };
+  // Two-way: a booking moved in Now Book It moves the event first, so the
+  // plan below is worked out from the event as it now is.
+  const pulled: SyncLine[] = [];
+  if (opts.pullFromNbi && ctx.row.mode === "live" && !opts.forcePreview) {
+    try {
+      await followNbi({ ownerId, bookingId, client: ctx.client, connectionKey: ctx.connectionKey, tz: ctx.tz, statusMap: ctx.statusMap, lines: pulled });
+    } catch (e) {
+      if (isNbiError(e) && isKeyProblem(e)) {
+        await pauseForAuth(ctx, e);
+        return { outcome: "paused", message: describePosFailure(e).message, lines: [], plan: null, preview: ctx.preview };
+      }
+      console.warn(`[nbi] couldn't read event ${bookingId}'s booking back from Now Book It (the 10-minute check tries again): ${(e as Error)?.message ?? e}`);
+    }
+  }
   const { data, plan, mine } = await planPosFor(ctx, bookingId, { explicitSend: opts.explicitSend });
   const link = mine.filter(l => l.linkKey === LINK_KEY && (ACTIVE.includes(l.state) || l.state === "failed")).sort((a, b) => b.id - a.id)[0] ?? null;
-  const run: Run = { ctx, plan, opts, lines: [], link, who: data.booking ? eventName(data.booking.firstName) : "A deleted function" };
+  const run: Run = { ctx, plan, opts, lines: pulled, link, who: data.booking ? eventName(data.booking.firstName) : "A deleted function" };
   const writesPaused = ctx.writesPaused && ctx.row.mode === "live" && !opts.forcePreview;
   const nbiPlan = asNbiPlan(plan);
   const whereNow = (() => {

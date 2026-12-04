@@ -130,6 +130,9 @@ const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
 
 export type PosClient = ReturnType<typeof createPosClient>;
 
+/** GET /Webhooks item. */
+export interface PosWebhook { authenticationEnabled?: boolean; event?: string | null; locationId?: string | null; webhookUrl?: string | null }
+
 export function createPosClient(opts: PosClientOptions) {
   const apiKey = (opts.apiKey ?? "").trim();
   if (!apiKey || !/^[\x21-\x7e]+$/.test(apiKey)) throw new NbiError("config", "The API key is missing or has characters a key can't contain.");
@@ -149,7 +152,7 @@ export function createPosClient(opts: PosClientOptions) {
     return s ? `${origin}${path}?${s}` : `${origin}${path}`;
   }
 
-  async function send<T>(method: "GET" | "POST" | "PATCH", path: string, opt: { query?: Record<string, string | number | boolean | undefined>; body?: unknown } = {}): Promise<T> {
+  async function send<T>(method: "GET" | "POST" | "PATCH" | "PUT", path: string, opt: { query?: Record<string, string | number | boolean | undefined>; body?: unknown } = {}): Promise<T> {
     const url = urlFor(path, opt.query);
     if (!isAllowedPosUrl(url)) throw new NbiError("config", "That Now Book It address isn't allowed.");
     if (method !== "GET" && readOnly) {
@@ -267,6 +270,23 @@ export function createPosClient(opts: PosClientOptions) {
     async updateBooking(body: PosBookingRequest & { bookingId: string }): Promise<PosCreateResponse> {
       if (!body.bookingId) throw new NbiError("config", "No booking id.");
       return checkSuccess(await send<PosCreateResponse>("POST", "/Bookings/UpdateBookingAsync", { body }), "changed the booking");
+    },
+
+    /** GET /Webhooks: this key's subscriptions. */
+    async listWebhooks(): Promise<PosWebhook[]> {
+      const r = await send<unknown>("GET", "/Webhooks");
+      return Array.isArray(r) ? (r as PosWebhook[]) : [];
+    },
+
+    /** POST /Webhooks, or PUT /Webhooks/{event} when one exists: Now Book It
+     *  calls `webhookUrl` when the event happens. It first checks the address
+     *  with GET ?challenge=…&verify_token=<securityToken>. */
+    async subscribe(event: "BOOKING_UPDATED" | "BOOKING_CREATED", webhookUrl: string, securityToken: string, exists: boolean): Promise<void> {
+      if (!/^https:\/\//.test(webhookUrl)) throw new NbiError("config", "Now Book It can only call an https address.");
+      const r = exists
+        ? await send<{ errorMessage?: string | null }>("PUT", `/Webhooks/${event}`, { body: { webhookUrl, securityToken } })
+        : await send<{ errorMessage?: string | null }>("POST", "/Webhooks", { body: { event, webhookUrl, securityToken } });
+      if (r && typeof r === "object" && r.errorMessage) throw new NbiError("validation", `Now Book It refused the request: ${scrub(String(r.errorMessage), apiKey).slice(0, 300)}`, { status: 200, detail: String(r.errorMessage).slice(0, 300) });
     },
 
     /** PATCH /Bookings/{id}/updatestatus (a status name). */

@@ -26,6 +26,7 @@ import { nbiConnectionKey } from "./connection";
 import { pruneSyncLog } from "./syncLog";
 import { eventName, NBI_ALERT_KINDS, raiseNbiAlert, settleNbiAlert } from "./alerts";
 import { dayLabel, localStamp, safeTz } from "./plan";
+import { pollPosChanges, POLL_EVERY_MS } from "./posTwoWay";
 import { getVenueSettings } from "../db";
 
 export const MAX_QUEUE_ATTEMPTS = 6;
@@ -290,4 +291,12 @@ export function registerNbiJobs() {
   registerJob("nbi-queue", 60_000, async () => { await processNbiQueue(); }, 30_000);
   registerJob("nbi-area-check", 60 * 60_000, async () => { await nbiAreaCheckSoon(); }, 10 * 60_000);
   registerJob("nbi-daily-sweep", 24 * 60 * 60_000, async () => { await nbiDailySweep(); }, 15 * 60_000);
+  // POS connection, two-way: bookings moved in Now Book It (a safety net for
+  // the calls Now Book It makes, which can be lost or switched off).
+  registerJob("nbi-pos-poll", POLL_EVERY_MS, async () => { await pollPosChanges(pullFromNbi); }, 5 * 60_000);
+}
+
+/** One event's run that first reads its booking back from Now Book It. */
+export function pullFromNbi(ownerId: number, bookingId: number): Promise<ReconcileResult> {
+  return reconcileLocked(ownerId, bookingId, { pullFromNbi: true });
 }

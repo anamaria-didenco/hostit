@@ -22,6 +22,7 @@ import { bookingIdsForAreaChange, bookingIdsWithActiveLinks } from "./reconcile"
 import { enqueueBookings } from "./queue";
 import { zonedWallTimeToDate } from "@shared/eventDate";
 import type { PosClient } from "./posClient";
+import { ensurePosWebhook } from "./posTwoWay";
 
 export const CHANGED_WHILE_CHECKING_POS = "The key changed while VenueFlow was asking Now Book It, so nothing was saved. Try again.";
 
@@ -102,7 +103,9 @@ export async function posTestConnection(ownerId: number, view: (row: Awaited<Ret
     ...(row.statusMap ? {} : { statusMap: defaultStatusMap(statuses) }),
   });
   if (!saved) return { ok: false, status: (await getConnectionRow(ownerId))?.status ?? "untested", message: CHANGED_WHILE_CHECKING_POS, connection: view(await getConnectionRow(ownerId)) };
-  return { ok: true, status: "ok" as NbiStatus, message, connection: view(saved) };
+  // Sending for real: (re)ask Now Book It to call VenueFlow when a booking moves.
+  if (saved.mode === "live") await ensurePosWebhook(ownerId, client);
+  return { ok: true, status: "ok" as NbiStatus, message, connection: view(await getConnectionRow(ownerId)) };
 }
 
 export async function posRefreshAreas(ownerId: number) {
