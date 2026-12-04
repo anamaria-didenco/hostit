@@ -39,7 +39,7 @@ export default function NbiSyncLog() {
       ) : isError ? (
         <p className="font-dm text-[13px] text-red-700">Couldn't load the log. Try Refresh.</p>
       ) : !data || data.length === 0 ? (
-        <p className="font-dm text-[13px] text-ink/70">Nothing yet. Lines appear here when a confirmed event changes, or when you check or send events.</p>
+        <p className="font-dm text-[13px] text-ink/70">Nothing yet. Lines appear here when an event that goes to Now Book It changes, or when you check or send events.</p>
       ) : (
         <ol className="m-0 p-0 list-none divide-y divide-gold/20 border border-gold/30 rounded bg-white/60" aria-label="Latest Now Book It activity, newest first">
           {data.map(r => {
