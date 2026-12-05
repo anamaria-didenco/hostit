@@ -13,7 +13,8 @@ import { areasLoadAction, canRestoreDraft, describeVenue, saveAnswer } from "@/l
  *
  * Now Book It can't block out an area or make a booking longer than its
  * service allows, so "Keep clear" and the extra time only steer VenueFlow's
- * own check; nothing here holds time in Now Book It.
+ * own check. Holding a whole area (a booking per table) is set below, in
+ * NbiAreaHolds. A space can also take more areas ("Its events also take").
  */
 
 const HAND = "__hand__";
@@ -31,6 +32,8 @@ type Row = {
   keepClear: boolean;
   setup: string;
   packdown: string;
+  /** More areas its events also take (Restaurant also takes La Saletta). */
+  also: string[];
   /** Chosen for a different Now Book It venue or system. Not sent, and left
    *  as it is on save, until the owner changes it or keeps it. */
   stale: boolean;
@@ -72,7 +75,9 @@ export default function NbiAreaMappings({ keySaved, onDirtyChange }: { keySaved:
   const fromData = useMemo<Row[]>(() => {
     if (!data) return [];
     return data.spaces.map(s => {
-      const m = data.mappings.find(x => x.spaceId === s.id);
+      // The first area chosen is the space's own; any others it also takes.
+      const all = data.mappings.filter(x => x.spaceId === s.id);
+      const m = all[0];
       // An area chosen from a list keeps its saved name even when the latest
       // look didn't find it; only an id typed by hand shows as typed.
       const listed = m ? sectionIds.has(m.sectionId) || !!m.sectionName : false;
@@ -85,6 +90,7 @@ export default function NbiAreaMappings({ keySaved, onDirtyChange }: { keySaved:
         keepClear: m?.keepClear ?? false,
         setup: String(m?.keepClear ? m.setupMinutes : 0),
         packdown: String(m?.keepClear ? m.packdownMinutes : 0),
+        also: all.slice(1).map(x => x.sectionId),
         stale: !!m?.stale,
       };
     });
@@ -192,8 +198,8 @@ export default function NbiAreaMappings({ keySaved, onDirtyChange }: { keySaved:
   };
 
   const chooseArea = (r: Row, choice: string) => {
-    const patch: Partial<Row> = { choice };
-    if (!choice) Object.assign(patch, { serviceId: "", keepClear: false, setup: "0", packdown: "0" });
+    const patch: Partial<Row> = { choice, also: r.also.filter(a => a !== choice) };
+    if (!choice) Object.assign(patch, { serviceId: "", keepClear: false, setup: "0", packdown: "0", also: [] });
     update(r.spaceId, patch);
   };
   const setKeepClear = (r: Row, on: boolean) => {
@@ -242,6 +248,7 @@ export default function NbiAreaMappings({ keySaved, onDirtyChange }: { keySaved:
           setupMinutes: clear ? Number(r.setup || 0) : 0,
           packdownMinutes: clear ? Number(r.packdown || 0) : 0,
           includeDiaryOnlyTables: true,
+          alsoSectionIds: sectionId ? r.also.filter(a => a !== sectionId) : [],
         };
       }),
     });
@@ -409,6 +416,20 @@ export default function NbiAreaMappings({ keySaved, onDirtyChange }: { keySaved:
                   </div>
                 </div>
               </div>
+              {sectionId && sections.some(s => s.sectionId !== sectionId) && (
+                <fieldset className="mt-3 min-w-0">
+                  <legend className={LABEL}>Its events also take</legend>
+                  <div className="flex flex-wrap gap-x-4">
+                    {sections.filter(s => s.sectionId !== sectionId).map(s => (
+                      <label key={s.sectionId} className="inline-flex items-center gap-2 min-h-[44px] font-dm text-sm text-ink cursor-pointer">
+                        <input type="checkbox" checked={r.also.includes(s.sectionId)} className="w-5 h-5 accent-[#2f5488]"
+                          onChange={e => update(r.spaceId, { also: e.target.checked ? [...r.also, s.sectionId] : r.also.filter(a => a !== s.sectionId) })} />
+                        {s.sectionName}
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+              )}
             </fieldset>
           );
         })}

@@ -27,14 +27,14 @@
  *   the event changes or the owner presses "Send now".
  * - 401/403 from the reservation API pauses the connection with one alert.
  */
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb, getVenueSettings } from "../db";
 import {
-  bookings, contacts, eventSpaces, leads, nbiAreaMappings, nbiLinks, runsheets,
+  bookings, contacts, eventSpaces, leads, nbiAreaMappings, nbiConnections, nbiLinks, runsheets,
   type NbiConnection, type NbiLink,
 } from "../../drizzle/schema";
 import {
-  addDaysYmd, chooseSlot, dayLabel, hashFields, localStamp, makeRefToken, notesWithRef, NOTES_MAX, planNbi, rangeLabel, safeTz, timeLabel,
+  addDaysYmd, chooseSlot, dayLabel, hashFields, localStamp, makeRefToken, notesWithRef, NOTES_MAX, planNbi, rangeLabel, readAreaHolds, safeTz, timeLabel,
   type ChosenSlot, type DesiredReservation, type NbiPlan, type PlanBooking, type PlanMapping, type PlanSpace, type SentFields,
 } from "./plan";
 import { isNbiError, nbiWritesDisabled, WRITES_PAUSED_MESSAGE, type NbiError, type PlatformClient } from "./platformClient";
@@ -244,6 +244,7 @@ export function planFor(ctx: NbiContext, data: BookingData, bookingId: number, o
     // Only while sending for real: Preview only shows every confirmed event.
     liveSince: ctx.row.mode === "live" ? ctx.row.liveSince ?? null : null,
     explicitSend: !!opts.explicitSend,
+    areaHolds: readAreaHolds(ctx.row.areaHolds),
   });
 }
 
@@ -490,6 +491,17 @@ async function deferredFrom(run: Run, d: DesiredReservation): Promise<string | n
 async function alertRefused(run: Run, d: DesiredReservation, r: Refusal, doing: string) {
   if (run.ctx.preview) return;
   const b = run.data.booking;
+  if (d.hold) {
+    // An area held whole: one alert for the area, not one per table.
+    await raiseNbiAlert(run.ctx.ownerId, {
+      kind: NBI_ALERT_KINDS.conflict,
+      title: `Now Book It couldn't hold all of ${d.sectionName} for ${midSentence(run.who)} (${dayLabel(run.plan.reservations[0]?.date ?? d.date)})`,
+      body: `${r.text}\n\nEvery table of ${d.sectionName} that Now Book It would take is held. What to do: in Now Book It, move the bookings on the other tables (or check they're meant to be there), then open the event in VenueFlow and press "Send now".`,
+      bookingId: b?.id ?? null,
+      dedupe: [run.plan.bookingId, d.sectionId, "hold", doing],
+    }, { refresh: true });
+    return;
+  }
   await raiseNbiAlert(run.ctx.ownerId, {
     kind: NBI_ALERT_KINDS.conflict,
     title: `Now Book It couldn't ${doing} ${midSentence(run.who)} in ${d.sectionName} (${dayLabel(d.date)})`,
@@ -823,9 +835,32 @@ async function create(run: Run, d: DesiredReservation, existing: NbiLink | null)
   });
   run.touched.add(d.linkKey);
   const off = slot.time !== d.startTime ? ` (Now Book It's nearest time to ${timeLabel(d.startTime)})` : "";
-  run.lines.push({ action: "create", outcome: "ok", linkId: link.id, summary: `${say(d)} · added ${d.partySize} guests at ${timeLabel(slot.time)}${off} (ref ${res.bookingRef ?? res.id})` });
+  run.lines.push({ action: "create", outcome: "ok", linkId: link.id, summary: d.hold
+    ? `${say(d)} · held table ${d.hold.table} of ${d.hold.of} (${d.partySize} seats) at ${timeLabel(slot.time)}${off} (ref ${res.bookingRef ?? res.id})`
+    : `${say(d)} · added ${d.partySize} guests at ${timeLabel(slot.time)}${off} (ref ${res.bookingRef ?? res.id})` });
+  if (d.hold && res.durationMinutes) await learnHoldMinutes(run, d.sectionId, res.durationMinutes);
   await settleNbiAlert(ctx.ownerId, NBI_ALERT_KINDS.conflict, run.plan.bookingId, d.sectionId, d.hash, "add");
   await patchStatus(run, link, d);
+}
+
+/** An area held whole: how long Now Book It makes a booking there (the
+ *  shortest seen). Learned or shortened, every event holding that area is
+ *  worked out again, so one longer than a booking gets its later rounds. */
+async function learnHoldMinutes(run: Run, sectionId: string, minutes: number) {
+  if (!Number.isInteger(minutes) || minutes <= 0 || minutes > 24 * 60) return;
+  const db = (await getDb())!;
+  const changed = await db.update(nbiConnections)
+    .set({ areaHolds: sql`jsonb_set(${nbiConnections.areaHolds}, ARRAY[${sectionId}, 'minutes']::text[], to_jsonb(${minutes}::int))` })
+    .where(and(
+      eq(nbiConnections.ownerId, run.ctx.ownerId),
+      sql`${nbiConnections.areaHolds} ? ${sectionId}`,
+      sql`(${nbiConnections.areaHolds} -> ${sectionId} ->> 'minutes' IS NULL OR (${nbiConnections.areaHolds} -> ${sectionId} ->> 'minutes')::int > ${minutes})`,
+    ))
+    .returning({ id: nbiConnections.id });
+  if (!changed.length) return;
+  run.lines.push({ action: "check", outcome: "info", summary: `Now Book It makes a booking ${minutes} minutes long in this area: longer functions get more rounds of bookings` });
+  const { enqueueBookings } = await import("./queue");
+  await enqueueBookings(run.ctx.ownerId, [run.plan.bookingId, ...(await bookingIdsWithActiveLinks(run.ctx.ownerId, run.ctx.connectionKey))], "options");
 }
 
 /** Not sent yet: Now Book It doesn't take bookings that far ahead. */
@@ -1491,7 +1526,7 @@ async function checkArea(run: Run, d: DesiredReservation, link: NbiLink | null) 
   if (link) await updateLinkRow(run, link.id, { areaOpen: result.open, areaCheckedAt: new Date(), areaNote: result.open ? title.slice(0, 300) : null });
   if (result.open) {
     run.lines.push({ action: "check", outcome: "info", linkId: link?.id ?? null, summary: `${say(d)} · can still be booked online ${rangeLabel(d.clearFrom, d.clearTo)}: block it out in Now Book It` });
-    if (raisesAlerts(run) && link) {
+    if (raisesAlerts(run)) {
       // One alert per event, area and day: kept up to date with the event's
       // times, and unread again if the area was closed and is open again.
       await raiseNbiAlert(run.ctx.ownerId, {
@@ -1684,10 +1719,16 @@ async function liveRun(run: Run) {
   await raiseProblems(run, held ? active() : null);
 
   // Keep-clear areas: check after anything was sent or moved, or when asked.
+  // When Now Book It wouldn't take the booking, the area is checked too: it
+  // may well still be open online.
   for (const d of plan.reservations.filter(x => x.keepClear)) {
     const link = active().find(l => l.linkKey === d.linkKey && l.state === "live");
-    if (!link) continue;
-    if (run.touched.has(d.linkKey) || run.opts.checkAreas) await checkArea(run, d, link);
+    if (link) {
+      if (run.touched.has(d.linkKey) || run.opts.checkAreas) await checkArea(run, d, link);
+      continue;
+    }
+    const refused = [...run.links.values()].some(l => l.connectionKey === ctx.connectionKey && l.linkKey === d.linkKey && l.state === "failed");
+    if (refused) await checkArea(run, d, null);
   }
   await settleAfterRun(run);
 }
@@ -1825,16 +1866,20 @@ async function previewRun(run: Run) {
     } catch (e) {
       if (failureKind(e) !== "refused") rethrow(e, run);
       run.lines.push({ action: "refused", outcome: "would", summary: `${say(d)} · wouldn't be added: ${refusal(e as NbiError, d).text}` });
+      if (d.keepClear) await checkArea(run, d, null);
       continue;
     }
     if (!found.slot) {
       const from = await deferredFrom(run, d);
       if (from && from > run.today) { would(`${say(d)} · would send it from ${dayLabel(from)} (Now Book It doesn't take bookings that far ahead yet)`, "wait"); continue; }
       run.lines.push({ action: "refused", outcome: "would", summary: `${say(d)} · wouldn't fit: Now Book It has no table free for ${d.partySize} within an hour of ${timeLabel(d.startTime)}` });
+      if (d.keepClear) await checkArea(run, d, null);
       continue;
     }
     const off = found.slot.time !== d.startTime ? ` (Now Book It's nearest time to ${timeLabel(d.startTime)})` : "";
-    would(`${say(d)} · would add ${d.partySize} guests at ${timeLabel(found.slot.time)}${off}${d.fields.statusId ? ", confirmed" : ""}`);
+    would(d.hold
+      ? `${say(d)} · would hold table ${d.hold.table} of ${d.hold.of} (${d.partySize} seats) at ${timeLabel(found.slot.time)}${off}${d.fields.statusId ? ", confirmed" : ""}`
+      : `${say(d)} · would add ${d.partySize} guests at ${timeLabel(found.slot.time)}${off}${d.fields.statusId ? ", confirmed" : ""}`);
     if (d.keepClear) await checkArea(run, d, null);
   }
   for (const l of active.filter(x => !plan.reservations.some(d => d.linkKey === x.linkKey))) {

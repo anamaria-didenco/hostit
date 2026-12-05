@@ -757,6 +757,22 @@ export function createFakeNbi(opts: FakeNbiOptions = {}) {
       const r = resvOf(venueId).get(id);
       if (r) { r.diner = { ...(r.diner ?? {}), ...diner }; r.updatedAt = now().toISOString(); }
     },
+    /** A guest's own booking made in Now Book It (online or by phone) on
+     *  these tables: not a request through the API. */
+    seatDiner(stamp: string, tableIds: string[], durationMinutes = 120, venueId = DEMO_VENUE_ID): string {
+      const v = venues.get(venueId)!;
+      const sec = v.sections.find(x => x.tables.some(t => t.id === tableIds[0]))!;
+      const id = `booking_${stamp.slice(0, 10)}_DINER${String(++seq).padStart(9, "0")}`;
+      const ts = now().toISOString();
+      resvOf(venueId).set(id, {
+        id, bookingRef: String(90000000 + seq), status: "C", statusId: "status_confirmed", reservationType: "Booking",
+        bookingDateTime: stamp, durationMinutes, partySize: 2, service: { id: "service_dinner", name: "Dinner" },
+        diner: { id: `customer_fake${seq}`, firstName: "Diner" }, tableIds, tagIds: [], optionsSelected: [],
+        paymentDetails: { paymentType: "NoPayment", total: 0, paid: 0, state: "None" }, source: "online", subscribed: false,
+        createdAt: ts, updatedAt: ts, _sectionId: sec.id, _serviceId: "service_dinner", _comms: false, _hasPayment: false,
+      });
+      return id;
+    },
     reset() { reservations.clear(); requests.length = 0; faults.length = 0; },
   };
 }
