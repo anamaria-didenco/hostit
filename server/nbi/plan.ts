@@ -665,6 +665,7 @@ export function planNbi(input: PlanInput): NbiPlan {
   const holds = input.areaHolds ?? {};
   const eventMinutes = Math.round((end.getTime() - start.getTime()) / 60_000);
   let heldSeats = 0;
+  const notHeldAfter: string[] = [];
   const reservations: DesiredReservation[] = sections.flatMap((s, i) => {
     const clearFromD = new Date(start.getTime() - s.setupMinutes * 60_000);
     const clearToD = new Date(end!.getTime() + s.packdownMinutes * 60_000);
@@ -734,6 +735,12 @@ export function planNbi(input: PlanInput): NbiPlan {
     heldSeats += seats.reduce((n, x) => n + x, 0);
     const minutes = holds[s.sectionId]?.minutes ?? null;
     const rounds = minutes && minutes > 0 && eventMinutes > minutes ? Math.min(MAX_HOLD_ROUNDS, Math.ceil(eventMinutes / minutes)) : 1;
+    if (minutes && minutes > 0 && eventMinutes > minutes * MAX_HOLD_ROUNDS) {
+      // Longer than the rounds VenueFlow books: the rest must be blocked by hand.
+      const hhmm = localStamp(new Date(start.getTime() + minutes * MAX_HOLD_ROUNDS * 60_000), tz).slice(11, 16);
+      const until = `${shortTime(hhmm)} ${Number(hhmm.slice(0, 2)) < 12 ? "am" : "pm"}`;
+      notHeldAfter.push(`${s.sectionName} is held only until ${until}: Now Book It's bookings there last ${minutes} minutes, and VenueFlow books at most ${MAX_HOLD_ROUNDS} rounds. Block out ${s.sectionName} in Now Book It from ${until} until the function ends.`);
+    }
     const out: DesiredReservation[] = [];
     for (let r = 0; r < rounds; r++) {
       const at = new Date(start.getTime() + r * (minutes ?? 0) * 60_000);
@@ -757,6 +764,7 @@ export function planNbi(input: PlanInput): NbiPlan {
     return out;
   });
   const holdAreas = sections.filter(s => (holds[s.sectionId]?.seats ?? []).some(n => Number.isInteger(n) && n > 0));
+  warnings.push(...notHeldAfter);
   if (holdAreas.length === sections.length && heldSeats > 0 && heldSeats < total) {
     warnings.push(`The tables held seat ${heldSeats} in all, fewer than the ${total} guests.`);
   }
