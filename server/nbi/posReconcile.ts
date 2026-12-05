@@ -28,7 +28,7 @@ import { isKeyProblem, type PosClient } from "./posClient";
 import type { PosBookingRequest } from "./posTypes";
 import { describePosFailure, getConnectionRow, nbiConnectionKey, posClientFor, readApiKey, saveConnection, UNREADABLE_KEY_MESSAGE } from "./connection";
 import { readCatalog } from "./catalog";
-import { eventName, NBI_ALERT_KINDS, raiseNbiAlert, settleBookingAlerts } from "./alerts";
+import { eventName, NBI_ALERT_KINDS, raiseNbiAlert, settleBookingAlerts, settleNbiAlert } from "./alerts";
 import { writeSyncLines, type SyncLine } from "./syncLog";
 import { loadBookingData, SETTINGS_LINK, type NotReady, type ReconcileOptions, type ReconcileResult } from "./reconcile";
 import { publicBaseUrl } from "../publicUrl";
@@ -193,9 +193,17 @@ function tablesWords(names: string[] | undefined, count: number): string {
 
 /** The table ids to ask for: the event's own choice, the tables chosen per
  *  area, and every free table of the areas where none are chosen. `keep`:
- *  the booking's own tables, which count as free for it. */
-async function resolveTables(run: Run, d: PosDesired, keep: string[]): Promise<{ ids: string[]; names: string[] }> {
-  if (d.eventTableIds) return { ids: d.eventTableIds, names: [] };
+ *  the booking's own tables, which count as free for it. When the event's
+ *  areas changed (`sameAreas` false), only those of the whole areas it still
+ *  takes are kept: an area it left is let go. */
+type Resolved = { ids: string[]; names: string[]; missing: NotHeld[] };
+/** Tables of a whole area that another booking already has during the
+ *  function, so the area isn't all the function's. */
+type NotHeld = { sectionName: string; names: string[] };
+
+async function resolveTables(run: Run, d: PosDesired, keep: string[], sameAreas = true): Promise<Resolved> {
+  if (d.eventTableIds) return { ids: d.eventTableIds, names: [], missing: [] };
+  const missing: NotHeld[] = [];
   const ids = new Map<string, string>();
   for (const a of d.areas) a.tableIds.forEach((id, i) => ids.set(id, a.tableNames[i] ?? id));
   const whole = d.areas.filter(a => a.tableIds.length === 0);
@@ -208,10 +216,57 @@ async function resolveTables(run: Run, d: PosDesired, keep: string[]): Promise<{
       for (const t of sec?.tables ?? []) if (t?._id && !t.walkinOnly) ids.set(t._id, t.name ?? t._id);
     }
     // Its own tables in those areas (Now Book It lists them as taken).
+    const sectionOf = new Map<string, string>();
+    for (const s of readCatalog(run.ctx.row.catalog).sections) for (const t of s.tables ?? []) sectionOf.set(t.id, s.sectionId);
+    for (const sec of free) for (const t of sec.tables ?? []) if (t?._id && sec.sectionId) sectionOf.set(t._id, sec.sectionId);
+    const wholeIds = new Set(whole.map(a => a.sectionId));
     const prev = posSentOf(run.link ?? { sent: null });
-    keep.forEach((id, i) => { if (!ids.has(id)) ids.set(id, prev?.tableNames?.[i] ?? known.get(id) ?? id); });
+    keep.forEach((id, i) => {
+      if (ids.has(id)) return;
+      const section = sectionOf.get(id);
+      if (!sameAreas && !(section && wholeIds.has(section))) return;
+      ids.set(id, prev?.tableNames?.[i] ?? known.get(id) ?? id);
+    });
+    // Any other table of those areas (as last read from Now Book It) is
+    // booked by someone else then: say so, so the owner can move it.
+    const catalog = readCatalog(run.ctx.row.catalog);
+    for (const a of whole) {
+      const sec = free.find(s => s.sectionId === a.sectionId);
+      const freeHere = new Set((sec?.tables ?? []).map(t => t?._id).filter(Boolean));
+      const taken = (catalog.sections.find(s => s.sectionId === a.sectionId)?.tables ?? [])
+        .filter(t => !t.walkinOnly && !freeHere.has(t.id) && !ids.has(t.id));
+      if (taken.length) missing.push({ sectionName: a.sectionName, names: taken.map(t => t.name) });
+    }
   }
-  return { ids: [...ids.keys()], names: [...ids.values()] };
+  return { ids: [...ids.keys()], names: [...ids.values()], missing };
+}
+
+function notHeldWords(missing: NotHeld[]): string {
+  return missing.map(m => `${m.sectionName}: ${m.names.length <= 6 ? m.names.join(", ") : `${m.names.length} tables`}`).join("; ");
+}
+
+/** After the booking's tables were worked out: whether its whole areas are
+ *  all the function's. Not: a note on the link, a line and one alert per
+ *  event and day (kept up to date). All of them again: the alert is read. */
+async function noteHeld(run: Run, d: PosDesired, link: NbiLink, missing: NotHeld[]): Promise<void> {
+  if (missing.length) {
+    const words = notHeldWords(missing);
+    const areas = missing.map(m => m.sectionName).join(" and ");
+    await setLink(run, link.id, { areaOpen: true, areaCheckedAt: new Date(), areaNote: `Not held, already booked: ${words}`.slice(0, 300) });
+    run.lines.push({ action: "check", outcome: "info", linkId: link.id, summary: `${where(d)} · not all of it is held: another booking already has ${words}` });
+    if (!run.ctx.preview) {
+      await raiseNbiAlert(run.ctx.ownerId, {
+        kind: NBI_ALERT_KINDS.areaOpen,
+        title: `${areas} isn't all held for ${run.who} (${dayLabel(d.date)})`,
+        body: `Now Book It already has another booking on ${words} during the function, so VenueFlow couldn't put the function on ${missing.reduce((n, m) => n + m.names.length, 0) === 1 ? "that table" : "those tables"}. Every other table is held.\n\nWhat to do: in Now Book It, move that booking to another table (or check it's meant to be there). Then open the event in VenueFlow and press "Send now": VenueFlow adds the tables that are free.`,
+        bookingId: run.plan.bookingId,
+        dedupe: [run.plan.bookingId, "pos_not_held", d.date],
+      }, { refresh: true });
+    }
+  } else if (link.areaOpen) {
+    await setLink(run, link.id, { areaOpen: false, areaCheckedAt: new Date(), areaNote: null });
+    if (!run.ctx.preview) await settleNbiAlert(run.ctx.ownerId, NBI_ALERT_KINDS.areaOpen, run.plan.bookingId, "pos_not_held", d.date);
+  }
 }
 
 function bookingBody(d: PosDesired, ref: string, tables: string[]): PosBookingRequest {
@@ -298,7 +353,7 @@ async function resolvePending(run: Run, link: NbiLink): Promise<NbiLink | null> 
 async function create(run: Run, d: PosDesired): Promise<void> {
   const { ctx } = run;
   const ref = makeRefToken(run.plan.bookingId);
-  let tables: { ids: string[]; names: string[] };
+  let tables: Resolved;
   try {
     tables = await resolveTables(run, d, []);
   } catch (e) {
@@ -349,11 +404,12 @@ async function create(run: Run, d: PosDesired): Promise<void> {
   }
   const names = Array.isArray(res.tableNames) && res.tableNames.length ? res.tableNames : tables.names;
   const sent: PosStoredSent = { ...attempt, tableNames: names };
-  await setLink(run, link.id, {
+  const made = await setLink(run, link.id, {
     nbiReservationId: res.bookingId, state: "live", pendingRefToken: null, pendingRefDate: null, pendingSent: null,
     sent, sentHash: d.hash, refusedHash: null, attempts: 0, lastError: null, lastErrorKind: null, requestId: null,
   });
   run.lines.push({ action: "create", outcome: "ok", linkId: link.id, summary: `${where(d)} · added ${d.partySize} guests for ${durationLabel(d.durationMinutes)} on ${tablesWords(names, tables.ids.length)}, ${d.status}` });
+  await noteHeld(run, d, made, tables.missing);
 }
 
 function changeWords(before: PosStoredSent, d: PosDesired): string {
@@ -375,24 +431,29 @@ async function update(run: Run, link: NbiLink, d: PosDesired): Promise<void> {
   // "Send now" on a booking changed or cancelled in Now Book It puts
   // VenueFlow's version back, although nothing changed in VenueFlow.
   const putBack = !!run.opts.retryRefused && !!link.driftNote;
-  if (link.sentHash === d.hash && !putBack) return;
+  // "Send now" on a booking whose areas weren't all held: the tables that are
+  // free now are added.
+  const refill = !!run.opts.retryRefused && link.areaOpen === true;
+  if (link.sentHash === d.hash && !putBack && !refill) return;
   if (link.refusedHash === d.hash && !run.opts.retryRefused) return;
   const timeChanged = !before || before.date !== d.fields.date || before.startTime !== d.fields.startTime || before.durationMinutes !== d.fields.durationMinutes;
-  let tables: { ids: string[]; names: string[] };
-  if (before && !timeChanged && before.tableSpec === d.fields.tableSpec) {
-    tables = { ids: before.tables, names: before.tableNames ?? [] };
+  let tables: Resolved | null;
+  if (before && !timeChanged && before.tableSpec === d.fields.tableSpec && !refill) {
+    tables = null;
   } else {
     try {
       // Its own tables still count as free when the new time overlaps the old.
       const keep = before && before.date === d.fields.date ? before.tables : [];
-      tables = await resolveTables(run, d, keep);
+      tables = await resolveTables(run, d, keep, !!before && before.tableSpec === d.fields.tableSpec);
     } catch (e) {
       rethrow(e, run);
     }
   }
+  const ids = tables ? tables.ids : before!.tables;
+  const names = tables ? tables.names : before!.tableNames ?? [];
   const ref = link.refToken;
   try {
-    await run.ctx.client.updateBooking({ ...bookingBody(d, ref, tables.ids), bookingId: link.nbiReservationId! });
+    await run.ctx.client.updateBooking({ ...bookingBody(d, ref, ids), bookingId: link.nbiReservationId! });
   } catch (e) {
     const k = failureKind(e);
     if (k !== "refused") rethrow(e, run);
@@ -402,12 +463,19 @@ async function update(run: Run, link: NbiLink, d: PosDesired): Promise<void> {
     await alertRefused(run, d, err, "change");
     return;
   }
-  const sent: PosStoredSent = { ...d.fields, tables: tables.ids, tableNames: tables.names };
-  await setLink(run, link.id, {
+  const sent: PosStoredSent = { ...d.fields, tables: ids, tableNames: names };
+  const saved = await setLink(run, link.id, {
     sent, sentHash: d.hash, refusedHash: null, lastError: null, lastErrorKind: null, requestId: null, attempts: 0, driftNote: null,
     sectionId: d.sectionId, sectionName: d.sectionName, spaceIds: d.spaceIds, spaceNames: d.spaceNames,
   });
-  run.lines.push({ action: before && before.date !== d.fields.date ? "move" : "update", outcome: "ok", linkId: link.id, summary: putBack && link.sentHash === d.hash ? `${where(d)} · put back as VenueFlow has it, ${d.status}` : `${where(d)} · changed: ${before ? changeWords(before, d) : "details"}` });
+  const same = link.sentHash === d.hash;
+  run.lines.push({
+    action: before && before.date !== d.fields.date ? "move" : "update", outcome: "ok", linkId: link.id,
+    summary: putBack && same ? `${where(d)} · put back as VenueFlow has it, ${d.status}`
+      : refill && same ? `${where(d)} · tables checked again: on ${tablesWords(names, ids.length)}`
+      : `${where(d)} · changed: ${before ? changeWords(before, d) : "details"}`,
+  });
+  if (tables) await noteHeld(run, d, saved, tables.missing);
 }
 
 async function setStatus(run: Run, link: NbiLink, status: string, cancel: boolean): Promise<void> {
@@ -507,6 +575,22 @@ async function settleAfter(run: Run) {
   if (kinds.length) await settleBookingAlerts(run.ctx.ownerId, plan.bookingId, kinds);
 }
 
+/** "Send now" on an event made before sending for real was turned on, when
+ *  Now Book It failed (or writes are paused) before anything of it was
+ *  recorded: a waiting link keeps the owner's choice, so the queue sends it
+ *  (reconcile.ts keepForLater does the same for the platform connection). */
+async function keepForLater(run: Run): Promise<void> {
+  const d = run.plan.desired;
+  if (run.plan.kind !== "send" || !d || run.link) return;
+  const db = (await getDb())!;
+  const [row] = await db.insert(nbiLinks).values({
+    ownerId: run.ctx.ownerId, bookingId: run.plan.bookingId, linkKey: LINK_KEY, connectionKey: run.ctx.connectionKey,
+    sectionId: d.sectionId, sectionName: d.sectionName, refToken: makeRefToken(run.plan.bookingId), spaceIds: d.spaceIds, spaceNames: d.spaceNames,
+    state: "pending",
+  }).onConflictDoNothing().returning();
+  if (row) run.link = row;
+}
+
 /** reconcile.ts reconcileBooking for an owner on the POS connection. */
 export async function reconcilePosBooking(ownerId: number, bookingId: number, opts: ReconcileOptions = {}): Promise<ReconcileResult> {
   const ctx = await loadPosContext(ownerId, opts);
@@ -514,19 +598,42 @@ export async function reconcilePosBooking(ownerId: number, bookingId: number, op
   // Two-way: a booking moved in Now Book It moves the event first, so the
   // plan below is worked out from the event as it now is.
   const pulled: SyncLine[] = [];
+  let pullFailed = false;
+  let adopted: { linkId: number; inSync: boolean } | null = null;
   if (opts.pullFromNbi && ctx.row.mode === "live" && !opts.forcePreview) {
     try {
-      await followNbi({ ownerId, bookingId, client: ctx.client, connectionKey: ctx.connectionKey, tz: ctx.tz, statusMap: ctx.statusMap, lines: pulled });
+      // Was the booking as VenueFlow wants it (apart from what Now Book It
+      // changed)? Then what VenueFlow works out from the moved event (its
+      // notes say the new time and guests) counts as sent too.
+      const pre = await planPosFor(ctx, bookingId, { explicitSend: opts.explicitSend });
+      const preLink = eventLinkOf(pre.mine);
+      const inSync = !!preLink && pre.plan.kind === "send" && !!pre.plan.desired && preLink.sentHash === pre.plan.desired.hash;
+      const linkId = await followNbi({ ownerId, bookingId, client: ctx.client, connectionKey: ctx.connectionKey, tz: ctx.tz, statusMap: ctx.statusMap, lines: pulled });
+      if (linkId) adopted = { linkId, inSync };
     } catch (e) {
       if (isNbiError(e) && isKeyProblem(e)) {
         await pauseForAuth(ctx, e);
-        return { outcome: "paused", message: describePosFailure(e).message, lines: [], plan: null, preview: ctx.preview };
+        return { outcome: "paused", message: describePosFailure(e).message, lines: [], plan: null, preview: ctx.preview, pullFailed: true };
       }
+      pullFailed = true;
       console.warn(`[nbi] couldn't read event ${bookingId}'s booking back from Now Book It (the 10-minute check tries again): ${(e as Error)?.message ?? e}`);
     }
   }
   const { data, plan, mine } = await planPosFor(ctx, bookingId, { explicitSend: opts.explicitSend });
-  const link = mine.filter(l => l.linkKey === LINK_KEY && (ACTIVE.includes(l.state) || l.state === "failed")).sort((a, b) => b.id - a.id)[0] ?? null;
+  if (adopted?.inSync && plan.kind === "send" && plan.desired) {
+    const i = mine.findIndex(l => l.id === adopted!.linkId);
+    const s = i >= 0 ? posSentOf(mine[i]) : null;
+    const f = plan.desired.fields;
+    // Only when VenueFlow now asks for what Now Book It has (day, time,
+    // length, guests, areas): then nothing is sent back.
+    if (s && s.date === f.date && s.startTime === f.startTime && s.durationMinutes === f.durationMinutes && s.partySize === f.partySize && s.tableSpec === f.tableSpec) {
+      const next: PosStoredSent = { ...f, tables: s.tables, tableNames: s.tableNames };
+      const db = (await getDb())!;
+      const [row] = await db.update(nbiLinks).set({ sent: next, sentHash: plan.desired.hash, updatedAt: new Date() }).where(eq(nbiLinks.id, mine[i].id)).returning();
+      if (row) mine[i] = row;
+    }
+  }
+  const link = eventLinkOf(mine);
   const run: Run = { ctx, plan, opts, lines: pulled, link, who: data.booking ? eventName(data.booking.firstName) : "A deleted function" };
   const writesPaused = ctx.writesPaused && ctx.row.mode === "live" && !opts.forcePreview;
   const nbiPlan = asNbiPlan(plan);
@@ -534,9 +641,10 @@ export async function reconcilePosBooking(ownerId: number, bookingId: number, op
     const s = link ? posSentOf(link) : null;
     return s && link?.state === "live" ? `${dayLabel(s.date)} at ${timeLabel(s.startTime)}` : null;
   })();
-  let result: ReconcileResult = { outcome: "done", lines: run.lines, plan: nbiPlan, preview: ctx.preview, writesPaused, who: run.who, where: whereNow };
+  let result: ReconcileResult = { outcome: "done", lines: run.lines, plan: nbiPlan, preview: ctx.preview, writesPaused, who: run.who, where: whereNow, ...(pullFailed ? { pullFailed } : {}) };
   try {
     if (ctx.preview) previewRun(run); else await liveRun(run);
+    if (writesPaused && opts.explicitSend) await keepForLater(run);
     if (plan.freeze && plan.kind === "send" && run.link) result = { ...result, held: true, message: plan.problems[0]?.message ?? plan.message };
   } catch (e) {
     if (e instanceof AuthStop) {
@@ -544,7 +652,8 @@ export async function reconcilePosBooking(ownerId: number, bookingId: number, op
       run.lines.push({ action: "error", outcome: "failed", summary: "Now Book It refused the key, so sending is paused until a new key is tested", httpStatus: e.err.status, requestId: e.err.requestId });
       result = { outcome: "paused", message: describePosFailure(e.err).message, lines: run.lines, plan: nbiPlan, preview: ctx.preview, who: run.who, where: whereNow };
     } else if (e instanceof RetryLater) {
-      result = { outcome: "retry", retryAt: e.at, message: e.why, lines: run.lines, plan: nbiPlan, preview: ctx.preview, who: run.who, where: whereNow };
+      if (opts.explicitSend && !ctx.preview) await keepForLater(run);
+      result = { outcome: "retry", retryAt: e.at, message: e.why, lines: run.lines, plan: nbiPlan, preview: ctx.preview, who: run.who, where: whereNow, ...(pullFailed ? { pullFailed } : {}) };
     } else {
       throw e;
     }
@@ -556,6 +665,11 @@ export async function reconcilePosBooking(ownerId: number, bookingId: number, op
     }
   }
   return result;
+}
+
+/** The event's booking link over this connection (the newest). */
+function eventLinkOf(mine: NbiLink[]): NbiLink | null {
+  return mine.filter(l => l.linkKey === LINK_KEY && (ACTIVE.includes(l.state) || l.state === "failed")).sort((a, b) => b.id - a.id)[0] ?? null;
 }
 
 /** Events with a booking (or one being sent) over this connection. */

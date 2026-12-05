@@ -38,6 +38,8 @@ export interface CatalogTable {
   id: string;
   name: string;
   capacity: number | null;
+  /** Walk-in only: never booked, so never held for a function. */
+  walkinOnly?: boolean;
 }
 
 /** POS connection: a booking status, by the name the POS API takes. */
@@ -267,7 +269,7 @@ export function posSectionsFrom(answers: PosSectionTables[][], previous: Catalog
       for (const t of sec.tables ?? []) {
         const tid = typeof t?._id === "string" ? t._id.trim() : "";
         if (!tid) continue;
-        tables.set(tid, { id: tid, name: (typeof t.name === "string" && t.name.trim() ? t.name.trim() : tid).slice(0, 100), capacity: typeof t.capacity === "number" ? t.capacity : null });
+        tables.set(tid, { id: tid, name: (typeof t.name === "string" && t.name.trim() ? t.name.trim() : tid).slice(0, 100), capacity: typeof t.capacity === "number" ? t.capacity : null, ...(t.walkinOnly ? { walkinOnly: true } : {}) });
       }
       cur.tables = [...tables.values()].sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true, sensitivity: "base" }));
       byId.set(id, cur);

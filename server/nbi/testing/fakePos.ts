@@ -18,6 +18,8 @@ import type { PosBooking, PosBookingRequest, PosStatus } from "../posTypes";
 
 export const DEMO_POS_KEY = "test_key_pos_demo_venue_e5f6";
 export const DEMO_POS_KEY_UNLINKED = "test_key_pos_unlinked_g7h8";
+/** A key for a second, different venue (its own areas and tables). */
+export const DEMO_POS_KEY_OTHER_VENUE = "test_key_pos_other_venue_j9k0";
 
 export interface FakePosTable { id: string; name: string; capacity: number; walkinOnly?: boolean }
 export interface FakePosSection { id: string; name: string; tables: FakePosTable[] }
@@ -41,7 +43,7 @@ export interface FakePosBooking {
 
 export interface FakePosRequest { method: string; path: string; body: unknown; at: string }
 
-export type FakePosOptions = { timezone?: string; now?: () => Date };
+export type FakePosOptions = { timezone?: string; now?: () => Date; key?: string; sections?: FakePosSection[]; locationId?: string };
 
 export function demoPosSections(): FakePosSection[] {
   return [
@@ -56,6 +58,16 @@ export function demoPosSections(): FakePosSection[] {
       { id: "tbl_b1", name: "B1", capacity: 2 }, { id: "tbl_b2", name: "B2", capacity: 2 },
       { id: "tbl_bw", name: "BW", capacity: 4, walkinOnly: true },
     ] },
+  ];
+}
+
+/** The second venue's areas: ids of its own, as Now Book It gives every venue. */
+export function otherVenuePosSections(): FakePosSection[] {
+  return [
+    { id: "sec_other_dining", name: "Dining Room", tables: [
+      { id: "tbl_o1", name: "1", capacity: 4 }, { id: "tbl_o2", name: "2", capacity: 4 }, { id: "tbl_o3", name: "3", capacity: 8 },
+    ] },
+    { id: "sec_other_terrace", name: "Terrace", tables: [{ id: "tbl_ot1", name: "T1", capacity: 6 }] },
   ];
 }
 
@@ -75,13 +87,15 @@ export type FakePos = ReturnType<typeof createFakePos>;
 export function createFakePos(opts: FakePosOptions = {}) {
   const tz = opts.timezone ?? "Pacific/Auckland";
   const now = opts.now ?? (() => new Date());
-  const sections = demoPosSections();
+  const sections = opts.sections ?? demoPosSections();
+  const venueKey = opts.key ?? DEMO_POS_KEY;
+  const locationId = opts.locationId ?? "LOC-FAKE";
   const statuses = demoPosStatuses();
   const bookings = new Map<string, FakePosBooking>();
   const requests: FakePosRequest[] = [];
   let seq = 5000;
-  /** Faults for the next matching request. */
-  const faults: { path: string; kind: "500_after_save" | "500" | "refuse"; message?: string }[] = [];
+  /** Faults for the next matching request (POST unless `method` says). */
+  const faults: { path: string; method?: string; kind: "500_after_save" | "500" | "refuse"; message?: string }[] = [];
   /** Webhook subscriptions by event. */
   const webhooks = new Map<string, { webhookUrl: string; securityToken: string | null }>();
 
@@ -107,7 +121,7 @@ export function createFakePos(opts: FakePosOptions = {}) {
       return { tableId: id, tableName: t?.name ?? id, sectionId: sec?.id ?? null, sectionName: sec?.name ?? null };
     });
     return {
-      bookingId: b.bookingId, locationId: "LOC-FAKE", method: b.method, bookedAt: b.lastModified,
+      bookingId: b.bookingId, locationId, method: b.method, bookedAt: b.lastModified,
       bookingTime: b.time.replace(" ", "T") + ":00", duration: b.duration, people: b.people,
       customer: b.customer ?? null, tables: tableInfo, status: { statusType: "standard", code: b.status.toUpperCase(), name: b.status },
       notes: b.notes, lastModifiedDate: b.lastModified,
@@ -116,8 +130,8 @@ export function createFakePos(opts: FakePosOptions = {}) {
   const json = (status: number, body: unknown) => new Response(body === undefined ? "" : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const text = (status: number, body: string) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-  function takeFault(path: string) {
-    const i = faults.findIndex(f => f.path === path);
+  function takeFault(path: string, method = "POST") {
+    const i = faults.findIndex(f => f.path === path && (f.method ?? "POST") === method);
     return i >= 0 ? faults.splice(i, 1)[0] : null;
   }
 
@@ -155,8 +169,9 @@ export function createFakePos(opts: FakePosOptions = {}) {
     const key = headers.get("x-api-key");
     if (!key) return json(401, { title: "Unauthorized" });
     if (key === DEMO_POS_KEY_UNLINKED) return text(400, "No Venue Subscribed to your App.");
-    if (key !== DEMO_POS_KEY) return json(401, { title: "Unauthorized" });
+    if (key !== venueKey) return json(401, { title: "Unauthorized" });
     const path = url.pathname;
+    if (method === "GET" && takeFault(path, "GET")) return json(500, { title: "An error occurred." });
 
     if (method === "GET" && path === "/Resources/booking-statuses") return json(200, statuses);
 
@@ -239,13 +254,13 @@ export function createFakePos(opts: FakePosOptions = {}) {
     }
 
     if (method === "GET" && path === "/Webhooks") {
-      return json(200, [...webhooks.entries()].map(([event, w]) => ({ event, webhookUrl: w.webhookUrl, locationId: "LOC-FAKE", authenticationEnabled: !!w.securityToken })));
+      return json(200, [...webhooks.entries()].map(([event, w]) => ({ event, webhookUrl: w.webhookUrl, locationId, authenticationEnabled: !!w.securityToken })));
     }
     if (method === "POST" && path === "/Webhooks") {
       const b = (body ?? {}) as { event?: string; webhookUrl?: string; securityToken?: string };
       if (!b.event || !b.webhookUrl || !/^https:\/\//.test(b.webhookUrl)) return text(400, "request does not contain a valid Event and/or webhook Url");
       webhooks.set(b.event, { webhookUrl: b.webhookUrl, securityToken: b.securityToken ?? null });
-      return json(200, { event: b.event, webhookUrl: b.webhookUrl, locationId: "LOC-FAKE", errorMessage: null });
+      return json(200, { event: b.event, webhookUrl: b.webhookUrl, locationId, errorMessage: null });
     }
     const wh = /^\/Webhooks\/([A-Z_]+)$/.exec(path);
     if (method === "PUT" && wh) {
@@ -253,7 +268,7 @@ export function createFakePos(opts: FakePosOptions = {}) {
       if (!webhooks.has(wh[1])) return json(404, { title: "Not Found" });
       if (!b.webhookUrl) return text(400, "request does not contain a valid Event and/or webhook Url");
       webhooks.set(wh[1], { webhookUrl: b.webhookUrl, securityToken: b.securityToken ?? null });
-      return json(200, { event: wh[1], webhookUrl: b.webhookUrl, locationId: "LOC-FAKE", errorMessage: null });
+      return json(200, { event: wh[1], webhookUrl: b.webhookUrl, locationId, errorMessage: null });
     }
 
     return json(404, { title: "Not Found" });
@@ -262,7 +277,7 @@ export function createFakePos(opts: FakePosOptions = {}) {
   return {
     webhooks,
     /** Staff change a booking in Now Book It's own diary. */
-    staffChange(bookingId: string, change: Partial<Pick<FakePosBooking, "time" | "duration" | "people" | "tables" | "status">>): FakePosBooking {
+    staffChange(bookingId: string, change: Partial<Pick<FakePosBooking, "time" | "duration" | "people" | "tables" | "status" | "notes">>): FakePosBooking {
       const b = bookings.get(bookingId);
       if (!b) throw new Error(`no booking ${bookingId}`);
       Object.assign(b, change, { lastModified: now().toISOString() });

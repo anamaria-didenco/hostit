@@ -6,7 +6,7 @@ import { getDb } from "../db";
 import { bookings, eventSpaces, nbiAreaMappings, nbiConnections, nbiLinks, nbiQueue, nbiSyncLog, venueNotifications, venueSettings } from "../../drizzle/schema";
 import { zonedWallTimeToDate } from "@shared/eventDate";
 import { __setNbiLimiterForTests, __setPosTransportForTests } from "./connection";
-import { createFakePos, DEMO_POS_KEY, DEMO_POS_KEY_UNLINKED, type FakePos } from "./testing/fakePos";
+import { createFakePos, DEMO_POS_KEY, DEMO_POS_KEY_OTHER_VENUE, DEMO_POS_KEY_UNLINKED, otherVenuePosSections, type FakePos } from "./testing/fakePos";
 import { processNbiQueue } from "./jobs";
 
 /**
@@ -232,5 +232,132 @@ d("Now Book It the Function Tracker way (POS key, DB + fake)", () => {
     const r = await owner.nbi.existingEvents();
     expect(r.ready).toBe(true);
     expect(r.events.map(e => e.bookingId).sort()).toEqual([a, b].sort());
+  });
+
+  it("warns when an area isn't all held (a diner already has a table), and Send now adds the table once it's free", async () => {
+    await connectLive();
+    const diner = fake.addDinerBooking(`${DAY} 19:00`, ["tbl_s1"]);
+    const id = await event({ status: "confirmed" });
+    await drain();
+    let [link] = await linksOf(id);
+    expect([...posBooking(link.nbiReservationId)!.tables].sort()).toEqual(["tbl_r1", "tbl_r2", "tbl_r3", "tbl_r4", "tbl_s2"]);
+    expect(link.areaOpen).toBe(true);
+    expect(link.areaNote).toContain("La Saletta: S1");
+    const alertsFor = async () => (await (await db()).select().from(venueNotifications)
+      .where(and(eq(venueNotifications.ownerId, OWNER), eq(venueNotifications.kind, "nbi_area_open"))));
+    let alerts = await alertsFor();
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].title).toContain("La Saletta isn't all held");
+    expect(alerts[0].body).toContain("La Saletta: S1");
+    expect(alerts[0].readAt).toBeNull();
+    // The event panel says so too.
+    const panel = await owner.nbi.eventStatus({ bookingId: id });
+    expect(JSON.stringify(panel)).toContain("Not held, already booked: La Saletta: S1");
+    // The diner is moved off S1 in Now Book It; Send now adds it.
+    fake.staffChange(diner.bookingId, { status: "Cancelled" });
+    expect((await owner.nbi.sendNow({ bookingId: id })).ok).toBe(true);
+    [link] = await linksOf(id);
+    expect([...posBooking(link.nbiReservationId)!.tables].sort()).toEqual(["tbl_r1", "tbl_r2", "tbl_r3", "tbl_r4", "tbl_s1", "tbl_s2"]);
+    expect(link.areaOpen).toBe(false);
+    alerts = await alertsFor();
+    expect(alerts[0].readAt).not.toBeNull();
+    expect(fake.bookings.size).toBe(2);
+  });
+
+  it("moving an event to another space on the same day lets go of the tables of the area it left", async () => {
+    await connectLive();
+    const areas = await owner.nbi.listAreas();
+    await owner.nbi.savePosMappings({
+      expectedConnectionKey: areas.connectionKey,
+      rows: [{ spaceId: space.Bar, areas: [{ sectionId: "sec_bar", tableIds: [] }] }],
+    });
+    const id = await event({ status: "confirmed" });
+    await drain();
+    const [link] = await linksOf(id);
+    expect([...posBooking(link.nbiReservationId)!.tables].sort()).toEqual(["tbl_r1", "tbl_r2", "tbl_r3", "tbl_r4", "tbl_s1", "tbl_s2"]);
+    await (await db()).update(bookings).set({ spaceName: "Bar" }).where(eq(bookings.id, id));
+    await drain();
+    // Only the Bar's tables (B1, B2; BW is walk-in only): Restaurant and La Saletta are free again.
+    expect([...posBooking(link.nbiReservationId)!.tables].sort()).toEqual(["tbl_b1", "tbl_b2"]);
+    expect(fake.bookings.size).toBe(1);
+  });
+
+  it("Send now on an older event isn't forgotten when Now Book It can't list free tables: the retry sends it", async () => {
+    const id = await event();
+    await (await db()).update(bookings).set({ createdAt: new Date(Date.now() - 7 * 86_400_000) }).where(eq(bookings.id, id));
+    await connectLive();
+    fake.faults.push({ path: "/Bookings/tables", method: "GET", kind: "500" });
+    const r = await owner.nbi.sendNow({ bookingId: id });
+    expect(r.ok).toBe(false);
+    expect(fake.bookings.size).toBe(0);
+    // The owner's choice is kept, so the queued retry sends it although the
+    // event was made before sending for real.
+    expect((await linksOf(id)).map(l => l.state)).toEqual(["pending"]);
+    await processNbiQueue({ ownerId: OWNER, now: new Date(Date.now() + 10 * 60_000) });
+    const [link] = await linksOf(id);
+    expect(link.state).toBe("live");
+    expect(fake.bookings.size).toBe(1);
+  });
+
+  it("a key for another venue starts afresh there; the first venue's key uses its bookings again; a new key for the same venue carries on", async () => {
+    await connectLive();
+    const id = await event({ status: "confirmed" });
+    await drain();
+    const [first] = await linksOf(id);
+    const firstKey = first.connectionKey;
+    expect(fake.bookings.size).toBe(1);
+
+    // Same venue, a new key (pasted again): nothing changes.
+    await owner.nbi.saveKey({ kind: "pos", apiKey: DEMO_POS_KEY, env: "uat" });
+    let t = await owner.nbi.testConnection();
+    expect(t.ok).toBe(true);
+    expect(t.connection.mode).toBe("live");
+    expect((await owner.nbi.listAreas()).connectionKey).toBe(firstKey);
+
+    // Another venue's key: its own areas, nothing of the first venue's used.
+    const other = createFakePos({ key: DEMO_POS_KEY_OTHER_VENUE, sections: otherVenuePosSections(), locationId: "LOC-OTHER" });
+    __setPosTransportForTests(other.fetch);
+    await owner.nbi.saveKey({ kind: "pos", apiKey: DEMO_POS_KEY_OTHER_VENUE, env: "uat" });
+    // Its areas aren't mixed into the first venue's list.
+    const refreshed = await owner.nbi.refreshAreas();
+    expect(refreshed.ok).toBe(false);
+    expect(refreshed.message).toContain("Test connection");
+    t = await owner.nbi.testConnection();
+    expect(t.ok).toBe(true);
+    expect(t.message).toContain("different Now Book It venue");
+    expect(t.connection.mode).toBe("off");
+    expect(t.connection.venueId).toBeNull();
+    let areas = await owner.nbi.listAreas();
+    expect(areas.connectionKey).not.toBe(firstKey);
+    expect(areas.sections.map(s => s.sectionId).sort()).toEqual(["sec_other_dining", "sec_other_terrace"]);
+    expect(areas.mappings.every(m => m.stale)).toBe(true);
+    await owner.nbi.savePosMappings({ expectedConnectionKey: areas.connectionKey, rows: [{ spaceId: space.Restaurant, areas: [{ sectionId: "sec_other_dining", tableIds: [] }] }] });
+    await owner.nbi.setMode({ mode: "live", confirmLive: true });
+    await (await db()).update(bookings).set({ guestCount: 32 }).where(eq(bookings.id, id));
+    const r = await owner.nbi.sendNow({ bookingId: id });
+    expect(r.ok).toBe(true);
+    // A new booking in the other venue; the first venue's booking id is never sent there.
+    expect(other.bookings.size).toBe(1);
+    expect([...other.bookings.values()][0].tables.sort()).toEqual(["tbl_o1", "tbl_o2", "tbl_o3"]);
+    expect(other.requests.some(q => JSON.stringify(q.body ?? "").includes(first.nbiReservationId!))).toBe(false);
+    expect(posBooking(first.nbiReservationId)!.people).toBe(30);
+
+    // Back to the first venue: the booking VenueFlow made there is used again.
+    __setPosTransportForTests(fake.fetch);
+    await owner.nbi.saveKey({ kind: "pos", apiKey: DEMO_POS_KEY, env: "uat" });
+    t = await owner.nbi.testConnection();
+    expect(t.ok).toBe(true);
+    expect(t.message).toContain("connected to before");
+    expect(t.connection.mode).toBe("off");
+    areas = await owner.nbi.listAreas();
+    expect(areas.connectionKey).toBe(firstKey);
+    // The Bar's choice for this venue is still there; Restaurant's was replaced in the other venue.
+    expect(areas.mappings.filter(m => !m.stale).map(m => m.sectionId).sort()).toEqual(["sec_bar"]);
+    await owner.nbi.savePosMappings({ expectedConnectionKey: areas.connectionKey, rows: [{ spaceId: space.Restaurant, areas: [{ sectionId: "sec_restaurant", tableIds: [] }, { sectionId: "sec_saletta", tableIds: [] }] }] });
+    await owner.nbi.setMode({ mode: "live", confirmLive: true });
+    expect((await owner.nbi.sendNow({ bookingId: id })).ok).toBe(true);
+    // The first venue's own booking was changed, not a second one added.
+    expect(fake.bookings.size).toBe(1);
+    expect(posBooking(first.nbiReservationId)!.people).toBe(32);
   });
 });

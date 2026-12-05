@@ -4,16 +4,17 @@
  * tables and statuses, saving which areas and tables each space takes, the
  * status for each VenueFlow status, and an event's own notes and tables.
  */
+import { randomBytes } from "node:crypto";
 import { TRPCError } from "@trpc/server";
-import { and, asc, eq, gte, inArray } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, like, or } from "drizzle-orm";
 import { getDb, getVenueSettings } from "../db";
-import { bookings, eventSpaces, nbiAreaMappings, nbiConnections, nbiLinks } from "../../drizzle/schema";
+import { bookings, eventSpaces, nbiAreaMappings, nbiConnections, nbiLinks, type NbiConnection } from "../../drizzle/schema";
 import { isImportedBooking } from "@shared/conversion";
 import { isDateOnly } from "@shared/eventDate";
-import { catalogPosStatuses, posSectionsFrom, readCatalog, venueToday, type NbiCatalog } from "./catalog";
+import { catalogPosStatuses, posSectionsFrom, readCatalog, venueToday, type CatalogSection, type NbiCatalog } from "./catalog";
 import {
-  describePosFailure, getConnectionRow, nbiConnectionKey, posClientFor, readApiKey, saveConnection, saveConnectionIfUnchanged,
-  UNREADABLE_KEY_MESSAGE, type NbiStatus,
+  describePosFailure, getConnectionRow, nbiConnectionKey, posClientFor, posConnectionKey, posVenueTagOf, readApiKey, saveConnection,
+  saveConnectionIfUnchanged, UNREADABLE_KEY_MESSAGE, type NbiStatus,
 } from "./connection";
 import { addDaysYmd, dayLabel, localStamp, timeLabel } from "./plan";
 import { defaultStatusMap, durationLabel, effectiveStatusMap, POS_STATUS_KEYS, type PosStatusKey } from "./posPlan";
@@ -71,7 +72,50 @@ async function scanPos(client: PosClient, tz: string, previous: NbiCatalog) {
       skipped++;
     }
   }
-  return { sections: posSectionsFrom(answers, previous.sections, new Date().toISOString()), skipped };
+  const seenAt = new Date().toISOString();
+  // The areas Now Book It showed this time (not the ones remembered).
+  const seen = new Set(answers.flatMap(a => (a ?? []).map(s => (typeof s?.sectionId === "string" ? s.sectionId.trim() : "")).filter(Boolean)));
+  return { sections: posSectionsFrom(answers, previous.sections, seenAt), fresh: posSectionsFrom(answers, [], seenAt), seen, skipped };
+}
+
+export const POS_NEW_VENUE_MESSAGE = "This key is for a different Now Book It venue from before, so VenueFlow started afresh for it: choose the areas for each space again, then turn sending back on. Bookings VenueFlow made in the other venue were left there.";
+export const POS_KNOWN_VENUE_MESSAGE = "This key is for a Now Book It venue VenueFlow was connected to before, so the bookings VenueFlow made there are kept up to date again (none is added twice). Check the areas for each space, then turn sending back on.";
+export const POS_VENUE_REFRESH_MESSAGE = "This key looks like it's for a different Now Book It venue from before. Press \"Test connection\" to check it.";
+
+/**
+ * Which Now Book It venue the areas just read belong to. A POS key doesn't
+ * say, but a venue's area ids are its own, so they are compared with the
+ * areas, area choices and bookings of each venue used before on this system.
+ * same: carry on. Otherwise switch to `tag` ("" for the first venue): a
+ * venue used before (`known`), or a new one. Each venue's bookings and area
+ * choices are kept apart by the connection key.
+ */
+export async function posVenueCheck(ownerId: number, row: NbiConnection, previous: CatalogSection[], seen: Set<string>): Promise<{ same: true } | { same: false; tag: string; known: boolean }> {
+  if (seen.size === 0) return { same: true };
+  const current = nbiConnectionKey(row)!;
+  const base = posConnectionKey(row.env, null);
+  const db = (await getDb())!;
+  const [links, maps] = await Promise.all([
+    db.selectDistinct({ key: nbiLinks.connectionKey, sectionId: nbiLinks.sectionId }).from(nbiLinks)
+      .where(and(eq(nbiLinks.ownerId, ownerId), or(eq(nbiLinks.connectionKey, base), like(nbiLinks.connectionKey, `${base}:%`)))),
+    db.selectDistinct({ key: nbiAreaMappings.connectionKey, sectionId: nbiAreaMappings.sectionId }).from(nbiAreaMappings)
+      .where(and(eq(nbiAreaMappings.ownerId, ownerId), or(eq(nbiAreaMappings.connectionKey, base), like(nbiAreaMappings.connectionKey, `${base}:%`)))),
+  ]);
+  const byKey = new Map<string, Set<string>>();
+  const add = (key: string | null, sectionId: string | null) => {
+    if (!key || !sectionId) return;
+    if (!byKey.has(key)) byKey.set(key, new Set());
+    byKey.get(key)!.add(sectionId);
+  };
+  for (const s of previous) add(current, s.sectionId);
+  for (const r of [...links, ...maps]) add(r.key, r.sectionId);
+  const overlaps = (key: string) => [...(byKey.get(key) ?? [])].some(id => seen.has(id));
+  if (overlaps(current)) return { same: true };
+  const other = [...byKey.keys()].filter(k => k !== current && overlaps(k)).map(k => posVenueTagOf(k, row.env)).find(t => t !== null);
+  if (other !== undefined && other !== null) return { same: false, tag: other, known: true };
+  // Nothing to compare with yet: this is the venue.
+  if (!byKey.get(current)?.size) return { same: true };
+  return { same: false, tag: `v${randomBytes(4).toString("hex")}`, known: false };
 }
 
 export async function posTestConnection(ownerId: number, view: (row: Awaited<ReturnType<typeof getConnectionRow>>) => unknown) {
@@ -93,14 +137,23 @@ export async function posTestConnection(ownerId: number, view: (row: Awaited<Ret
     if (!saved) return { ok: false, status: (await getConnectionRow(ownerId))?.status ?? "untested", message: CHANGED_WHILE_CHECKING_POS, connection: view(await getConnectionRow(ownerId)) };
     return { ok: false, ...f, connection: view(saved) };
   }
-  const tables = scanned.sections.reduce((n, s) => n + (s.tables?.length ?? 0), 0);
+  // Another venue's key: start afresh for that venue (nothing of the other
+  // venue's is used or sent), or go back to a venue used before.
+  const venue = await posVenueCheck(ownerId, row, previous.sections, scanned.seen);
+  const sections = venue.same ? scanned.sections : scanned.fresh;
+  const tables = sections.reduce((n, s) => n + (s.tables?.length ?? 0), 0);
   const where = client.isLocal ? " (a local test copy)" : row.env === "uat" ? " (test system)" : "";
-  const message = `Connected to Now Book It${where} with the POS key. Found ${scanned.sections.length} area${scanned.sections.length === 1 ? "" : "s"}, ${tables} table${tables === 1 ? "" : "s"} and ${statuses.length} booking statuses.`;
-  const catalog = { ...previous, posStatuses: statuses, sections: scanned.sections };
+  const found = `Connected to Now Book It${where} with the POS key. Found ${sections.length} area${sections.length === 1 ? "" : "s"}, ${tables} table${tables === 1 ? "" : "s"} and ${statuses.length} booking statuses.`;
+  const message = venue.same ? found : `${found} ${venue.known ? POS_KNOWN_VENUE_MESSAGE : POS_NEW_VENUE_MESSAGE}`;
+  const catalog = venue.same ? { ...previous, posStatuses: statuses, sections } : { ...readCatalog(null), posStatuses: statuses, sections };
   const saved = await saveConnectionIfUnchanged(row, {
     status: "ok", statusMessage: message, lastTestedAt: new Date(), catalog, catalogFetchedAt: new Date(),
     // First test: the usual status for each VenueFlow status.
-    ...(row.statusMap ? {} : { statusMap: defaultStatusMap(statuses) }),
+    ...(row.statusMap && venue.same ? {} : { statusMap: defaultStatusMap(statuses) }),
+    ...(venue.same ? {} : {
+      venueId: venue.tag || null, mode: "off", liveSince: null, horizonDays: null, horizonCheckedAt: null,
+      confirmedStatusId: null, functionTagId: null, posPolledAt: null, webhooksStatus: null,
+    }),
   });
   if (!saved) return { ok: false, status: (await getConnectionRow(ownerId))?.status ?? "untested", message: CHANGED_WHILE_CHECKING_POS, connection: view(await getConnectionRow(ownerId)) };
   // Sending for real: (re)ask Now Book It to call VenueFlow when a booking moves.
@@ -123,6 +176,10 @@ export async function posRefreshAreas(ownerId: number) {
     const f = describePosFailure(e);
     await saveConnectionIfUnchanged(row, { status: f.status, statusMessage: f.message, lastTestedAt: new Date() });
     return { ok: false, message: f.message, sectionCount: previous.sections.length, serviceCount: 0 };
+  }
+  // Another venue's areas are never mixed into this venue's list.
+  if (!(await posVenueCheck(ownerId, row, previous.sections, scanned.seen)).same) {
+    return { ok: false, message: POS_VENUE_REFRESH_MESSAGE, sectionCount: previous.sections.length, serviceCount: 0 };
   }
   const saved = await saveConnectionIfUnchanged(row, { catalog: { ...previous, sections: scanned.sections }, catalogFetchedAt: new Date() });
   if (!saved) return { ok: false, message: CHANGED_WHILE_CHECKING_POS, sectionCount: previous.sections.length, serviceCount: 0 };
@@ -269,7 +326,8 @@ export async function posEventPanel(ownerId: number, bookingId: number) {
         id: l.id, linkKey: l.linkKey, state: l.state, sectionName: l.sectionName ?? l.sectionId, otherConnection: l.connectionKey !== nbiConnectionKey(row),
         bookingRef: l.nbiReservationId, status: s?.status ?? null, partySize: s?.partySize ?? null,
         time: s ? timeLabel(s.startTime) : null, day: s ? dayLabel(s.date) : null, sendFrom: null,
-        areaOpen: null, areaNote: s ? `${durationLabel(s.durationMinutes)}${s.tables.length ? ` · ${s.tableNames?.length && s.tableNames.length <= 8 ? `tables ${s.tableNames.join(", ")}` : `${s.tables.length} tables`}` : ""}` : null,
+        areaOpen: null,
+        areaNote: s ? `${durationLabel(s.durationMinutes)}${s.tables.length ? ` · ${s.tableNames?.length && s.tableNames.length <= 8 ? `tables ${s.tableNames.join(", ")}` : `${s.tables.length} tables`}` : ""}${l.areaOpen === true && l.areaNote ? ` · ${l.areaNote}` : ""}` : null,
         areaCheckedAt: null, driftNote: l.driftNote, lastError: l.lastError, waitingForAnswer: !!l.pendingRefToken,
         refused: l.state === "live" && !!l.refusedHash,
       };

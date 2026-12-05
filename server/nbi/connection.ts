@@ -82,10 +82,26 @@ export async function saveConnectionIfUnchanged(
  *  Area choices are stamped with it (nbi_area_mappings.connectionKey); a
  *  choice made for another venue or system is never sent. */
 export function nbiConnectionKey(row: (Pick<NbiConnection, "env" | "venueId"> & { kind?: string | null }) | null | undefined): string | null {
-  // A POS key belongs to one venue: its system is all that tells it apart.
-  if (row?.kind === "pos") return `pos:${row.env === "uat" ? "uat" : "production"}`;
+  // A POS key belongs to one venue and Now Book It doesn't say which, so the
+  // venue is told apart by its areas (posRouter.ts posVenueCheck): a key for
+  // another venue gets a new tag (kept in venueId), and with it a new key.
+  if (row?.kind === "pos") return posConnectionKey(row.env, row.venueId);
   if (!row?.venueId) return null;
   return `${row.env === "uat" ? "uat" : "production"}:${row.venueId}`;
+}
+
+/** "pos:production" (the first venue) or "pos:production:<tag>". */
+export function posConnectionKey(env: string | null | undefined, tag: string | null | undefined): string {
+  const base = `pos:${env === "uat" ? "uat" : "production"}`;
+  return tag ? `${base}:${tag}` : base;
+}
+
+/** The venue tag in a POS connection key ("" for the first venue), or null
+ *  when the key is for another system or isn't a POS key. */
+export function posVenueTagOf(key: string, env: string | null | undefined): string | null {
+  const base = posConnectionKey(env, null);
+  if (key === base) return "";
+  return key.startsWith(`${base}:`) ? key.slice(base.length + 1) : null;
 }
 
 /** The venue and system a connection key names, for the owner to read. */

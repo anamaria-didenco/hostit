@@ -278,6 +278,9 @@ export type ReconcileResult = {
   retryAt?: Date;
   /** Retry only because another server was working on this event. */
   busy?: boolean;
+  /** POS two-way: the booking couldn't be read back from Now Book It, so a
+   *  change made there may not be followed yet (the 10-minute check keeps it). */
+  pullFailed?: boolean;
   message?: string;
   lines: SyncLine[];
   plan: NbiPlan | null;
