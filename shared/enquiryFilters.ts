@@ -1107,9 +1107,10 @@ export function describeFilters(f: EnquiryFilters, labels: ChipLabels = {}): str
 
 // ── Which view opens ───────────────────────────────────────────────────────
 
-/** Needs reply → Follow-up due → Open: the first with something in it. */
-export function defaultView(counts: Record<EnquiryView, number>): EnquiryView {
-  return counts.reply > 0 ? "reply" : counts.followup > 0 ? "followup" : "open";
+/** The list opens on All: every enquiry, most urgent first (Needs reply
+ *  and Follow-up due are one tab away). The counts are kept for callers. */
+export function defaultView(_counts?: Record<EnquiryView, number>): EnquiryView {
+  return DEFAULT_VIEW;
 }
 
 // ── URL ────────────────────────────────────────────────────────────────────
@@ -1118,7 +1119,7 @@ export function defaultView(counts: Record<EnquiryView, number>): EnquiryView {
 export const LIST_PARAM_KEYS = [
   "view", "q", "in", "status", "date", "space", "src", "owner", "needs", "type", "guests", "budget", "came", "lost", "client", "sort",
 ] as const;
-const DEFAULT_VIEW: EnquiryView = "reply";
+export const DEFAULT_VIEW: EnquiryView = "all";
 
 const joinList = (vals: readonly (string | number)[]) => vals.map(v => String(v).replace(/,/g, "%2C")).join(",");
 const splitList = (v: string) => Array.from(new Set(v.split(",").map(x => x.replace(/%2C/gi, ",").trim()).filter(Boolean)));
