@@ -488,6 +488,9 @@ describe("planNbi: areas held whole (one booking per table)", () => {
     expect(p.reservations[4].fields.notesBody).toContain("round 3 of 3");
     const long = planNbi(input({ areaHolds: { section_courtyard: { seats: [2], minutes: 30 } } }));
     expect(long.reservations).toHaveLength(4);
+    // Four rounds of 30 minutes cover 6–8 pm of a 6–11 pm function: said, not silent.
+    expect(long.warnings.some(w => w.startsWith("Courtyard is held only until 8 pm") && w.includes("Block out Courtyard in Now Book It from 8 pm"))).toBe(true);
+    expect(p.warnings.some(w => w.includes("held only until"))).toBe(false);
   });
 
   it("an area not held whole is planned exactly as before, beside one that is", () => {

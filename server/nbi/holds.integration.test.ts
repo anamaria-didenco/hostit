@@ -177,6 +177,33 @@ d("Now Book It, organisation key: holding whole areas (DB + fake)", () => {
     const alerts = await alertsOf("nbi_conflict");
     expect(alerts).toHaveLength(1);
     expect(alerts[0].title).toContain("couldn't hold all of Main Dining");
+    // Read, then the event changes and Now Book It refuses again: unread again.
+    await (await db()).update(venueNotifications).set({ readAt: new Date() }).where(eq(venueNotifications.id, alerts[0].id));
+    await (await db()).update(bookings).set({ guestCount: 32 }).where(eq(bookings.ownerId, OWNER));
+    await drain();
+    const again = await alertsOf("nbi_conflict");
+    expect(again).toHaveLength(1);
+    expect(again[0].readAt).toBeNull();
+  });
+
+  it("moved, and Now Book It's bookings there are now shorter: the shorter length is learned and a later round added", async () => {
+    await restaurantTakesBoth();
+    await (await db()).delete(nbiAreaMappings).where(and(eq(nbiAreaMappings.ownerId, OWNER), eq(nbiAreaMappings.sectionId, "section_courtyard")));
+    await owner.nbi.saveAreaHolds({ expectedConnectionKey: KEY, holds: [{ sectionId: "section_main", seats: [2, 2, 4, 4, 6, 8] }] });
+    const id = await event();
+    await drain();
+    await drain();
+    expect(heldAt("18:00")).toEqual(MAIN);
+    // The venue's dinner bookings are now 90 minutes; the event moves to 6:30.
+    fake.venue()!.services.find(s => s.id === "service_dinner")!.durationMinutes = 90;
+    await (await db()).update(bookings).set({ eventDate: at(DAY, "18:30"), eventEndDate: at(DAY, "20:30") }).where(eq(bookings.id, id));
+    await drain();
+    await drain();
+    const [row] = await (await db()).select().from(nbiConnections).where(eq(nbiConnections.ownerId, OWNER));
+    expect((row.areaHolds as any).section_main.minutes).toBe(90);
+    expect(heldAt("18:30")).toEqual(MAIN);
+    // The last half hour is held too.
+    expect(heldAt("20:00")).toEqual(MAIN);
   });
 
   it("Keep clear warns that the area can still be booked online even when Now Book It refused the booking", async () => {

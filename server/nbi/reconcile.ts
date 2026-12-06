@@ -499,7 +499,8 @@ async function alertRefused(run: Run, d: DesiredReservation, r: Refusal, doing: 
       body: `${r.text}\n\nEvery table of ${d.sectionName} that Now Book It would take is held. What to do: in Now Book It, move the bookings on the other tables (or check they're meant to be there), then open the event in VenueFlow and press "Send now".`,
       bookingId: b?.id ?? null,
       dedupe: [run.plan.bookingId, d.sectionId, "hold", doing],
-    }, { refresh: true });
+      // Unread again if it was put right and is back.
+    }, { refresh: true, reopen: true });
     return;
   }
   await raiseNbiAlert(run.ctx.ownerId, {
@@ -1221,6 +1222,8 @@ async function update(run: Run, link: NbiLink, d: DesiredReservation): Promise<v
   });
   if (reallocate) run.touched.add(d.linkKey);
   run.lines.push({ action: c.date || c.section ? "move" : "update", outcome: "ok", linkId: row.id, summary: `${say(d)} · ${what}${moved ? ` (Now Book It gave it a new reference: ${res.bookingRef ?? res.id})` : ""}` });
+  // Moved to a service with shorter bookings: later rounds are worked out again.
+  if (d.hold && res.durationMinutes) await learnHoldMinutes(run, d.sectionId, res.durationMinutes);
   await settleNbiAlert(run.ctx.ownerId, NBI_ALERT_KINDS.conflict, run.plan.bookingId, d.sectionId, d.hash, "change");
 }
 
