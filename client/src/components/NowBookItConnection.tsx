@@ -47,7 +47,14 @@ function dropConnectParam() {
   window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
 }
 
-export default function NowBookItConnection() {
+type Props = {
+  /** Goes up by one each time the page's "New API connection" button is pressed. */
+  openSignal?: number;
+  /** That button: focus goes back to it when the form closes or the connection is deleted. */
+  returnFocusRef?: React.RefObject<HTMLButtonElement | null>;
+};
+
+export default function NowBookItConnection({ openSignal = 0, returnFocusRef }: Props = {}) {
   const utils = trpc.useUtils();
   const uid = useId();
   const { data: conn, isLoading, isError } = trpc.nbi.getConnection.useQuery();
@@ -62,13 +69,15 @@ export default function NowBookItConnection() {
   const keyRef = useRef<HTMLInputElement>(null);
   const venueRef = useRef<HTMLInputElement>(null);
   const replaceRef = useRef<HTMLButtonElement>(null);
-  // Where focus goes once the key field / Replace button is back on screen.
-  const focusNext = useRef<"key" | "replace" | null>(null);
+  // Where focus goes once the key field / Replace button / key choice /
+  // the page's "New API connection" button is back on screen.
+  const focusNext = useRef<"key" | "replace" | "setup" | "connect" | null>(null);
   const testing = useRef(false);
   // The Areas card below has unsaved changes (a change of venue clears them).
   const [areasDirty, setAreasDirty] = useState(false);
-  // With nothing connected the card stays off the page. A fresh set-up starts
-  // from /dashboard?tab=settings&sub=integrations&connect=nowbookit.
+  // With nothing connected the card stays off the page. The page's "New API
+  // connection" button opens the set-up form, and so does
+  // /dashboard?tab=settings&sub=integrations&connect=nowbookit.
   const [setupWanted, setSetupWanted] = useState(
     () => new URLSearchParams(window.location.search).get("connect") === "nowbookit");
 
@@ -88,7 +97,22 @@ export default function NowBookItConnection() {
   useEffect(() => {
     if (focusNext.current === "replace" && replaceRef.current) { focusNext.current = null; replaceRef.current.focus(); }
     else if (focusNext.current === "key" && keyRef.current) { focusNext.current = null; keyRef.current.focus(); }
+    else if (focusNext.current === "setup") {
+      const first = document.getElementById(`${uid}-kind-${kind}`);
+      if (first) { focusNext.current = null; first.focus(); }
+    }
+    else if (focusNext.current === "connect") { focusNext.current = null; returnFocusRef?.current?.focus(); }
   });
+  // The page's "New API connection" button: open the set-up form and put the
+  // cursor on its first choice. Already connected: go to the card that's there.
+  useEffect(() => {
+    if (!openSignal) return;
+    setResult(null);
+    setErrors({});
+    setSetupWanted(true);
+    focusNext.current = "setup";
+    if (conn?.keySaved) toast.info("Now Book It is already connected. To use another key, press Replace.");
+  }, [openSignal]);
 
   const refreshAll = () => {
     utils.nbi.getConnection.invalidate();
@@ -121,6 +145,9 @@ export default function NowBookItConnection() {
       setResult(null);
       setReplacing(false);
       // The key field takes the Remove button's place: put the cursor there.
+      // The form stays open even when nothing else is saved (a Dashboard key
+      // has no venue ID), so the key can be pasted again.
+      setSetupWanted(true);
       focusNext.current = "key";
       utils.nbi.getConnection.setData(undefined, v);
       refreshAll();
@@ -132,9 +159,11 @@ export default function NowBookItConnection() {
     onSuccess: (v) => {
       setResult(null);
       setReplacing(false);
-      // Deleted means gone: the card leaves the page.
+      // Deleted means gone: the card leaves the page, and focus goes back to
+      // the page's "New API connection" button.
       setSetupWanted(false);
       dropConnectParam();
+      focusNext.current = "connect";
       utils.nbi.getConnection.setData(undefined, v);
       utils.nbi.invalidate();
       refreshAll();
@@ -217,8 +246,20 @@ export default function NowBookItConnection() {
       ? <div className="dante-card p-4 font-dm text-sm text-red-700">Couldn't load the Now Book It connection. Reload the page to try again.</div>
       : null;
   }
-  // Not connected and not being set up: no card at all.
+  // Not connected and not being set up: no card. The page's "New API
+  // connection" button opens the set-up form.
   if (!conn.keySaved && !conn.venueId && !setupWanted) return null;
+  // Being set up, nothing saved yet: Cancel closes the form again.
+  const canCancelSetup = !conn.keySaved && !conn.venueId;
+  const cancelSetup = () => {
+    setApiKey("");
+    setVenueId("");
+    setErrors({});
+    setResult(null);
+    dropConnectParam();
+    focusNext.current = "connect";
+    setSetupWanted(false);
+  };
 
   const isPos = kind === "pos";
   // Warnings for the kind of key being set up (or the one saved).
@@ -405,6 +446,12 @@ export default function NowBookItConnection() {
               className={`${BTN} border border-[#2f5488] text-[#2f5488] hover:bg-[#2f5488]/10`}>
               {test.isPending ? "Testing…" : "Test connection"}
             </button>
+            {canCancelSetup && (
+              <button type="button" onClick={cancelSetup} disabled={saveKey.isPending}
+                className={`${BTN} border border-gold/50 text-ink hover:bg-gold/10`}>
+                Cancel
+              </button>
+            )}
           </div>
 
           {/* Latest result, in plain words. */}

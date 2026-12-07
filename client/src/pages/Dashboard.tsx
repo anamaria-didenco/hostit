@@ -952,6 +952,9 @@ export default function Dashboard() {
     if (tab === "pipeline") setTab("enquiries");
   }, [tab]);
   const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>(_initSubTab);
+  // Integrations: the "New API connection" button opens the key set-up form.
+  const [newApiConnection, setNewApiConnection] = useState(0);
+  const newApiConnectionRef = useRef<HTMLButtonElement>(null);
   // A manager (or any non-account-manager) who lands on an owner-only sub-tab —
   // e.g. a bookmarked ?sub=integrations — is moved to Venue, so the sidebar and
   // the panel never disagree. The server refuses those calls regardless.
@@ -8135,7 +8138,15 @@ export default function Dashboard() {
               {/* ── MENU SUB-TAB (Menus & Floor Plans) ──────────── */}
               {settingsSubTab === "integrations" && canManageAccount && (
                 <div className="max-w-3xl mx-auto">
-                <h1 className="font-cormorant text-3xl font-semibold text-ink mb-2">Integrations</h1>
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+                  <h1 className="font-cormorant text-3xl font-semibold text-ink">Integrations</h1>
+                  {!isTeamMember && (
+                    <button type="button" ref={newApiConnectionRef} onClick={() => setNewApiConnection(n => n + 1)}
+                      className="btn-forest inline-flex items-center gap-1.5 min-h-[44px] px-4 font-bebas tracking-widest text-xs text-cream rounded">
+                      <Plus className="w-4 h-4" aria-hidden="true" />New API connection
+                    </button>
+                  )}
+                </div>
                 <p className="font-dm text-sm text-ink/70 mb-6">Connect VenueFlowHQ with your other tools. When a booking is confirmed, synced integrations update automatically.</p>
                 <div className="space-y-4">
 
@@ -8143,7 +8154,7 @@ export default function Dashboard() {
                   {!isTeamMember && <ApiTokensSection />}
 
                   {/* ── Now Book It (platform API, owner only) ── */}
-                  <NowBookItConnection />
+                  <NowBookItConnection openSignal={newApiConnection} returnFocusRef={newApiConnectionRef} />
 
                   {/* ── Xero (live) ── */}
                   <XeroSettingsCard />
