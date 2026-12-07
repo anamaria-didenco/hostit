@@ -1640,8 +1640,9 @@ export const nbiConnections = pgTable("nbi_connections", {
   posHookTokenEnc: text("posHookTokenEnc"),
   posHookTokenHash: varchar("posHookTokenHash", { length: 64 }),
   posPolledAt: timestamp("posPolledAt"),
-  // platform (0114): areas set to "hold every table", by area id:
-  // { seats: number[], minutes: number | null } (plan.ts AreaHold).
+  // Areas held whole (0114), by area id (plan.ts AreaHold): a table join,
+  // { seats: [Capacity], joinMin, join: true, minutes }, or, saved before
+  // joins were the only way, one booking per table { seats, minutes }.
   areaHolds: jsonb("areaHolds"),
   // off | preview (works out what it would send, sends nothing) | live.
   mode: varchar("mode", { length: 10 }).default("off").notNull(),

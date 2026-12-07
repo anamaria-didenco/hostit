@@ -538,7 +538,9 @@ export const nbiRouter = router({
         sectionId: nbiId("Area ID"),
         seats: z.array(z.number().int().min(1, "A table seats at least 1.").max(MAX_JOIN_SEATS, `At most ${MAX_JOIN_SEATS} seats.`)).min(1, "Enter the seats at each table.").max(MAX_HOLD_TABLES, `At most ${MAX_HOLD_TABLES} tables in an area.`),
         /** A table join in Now Book It covering the whole area: `seats` is its
-         *  one Capacity, `joinMin` its Min capacity. */
+         *  one Capacity, `joinMin` its Min capacity. Without it, `seats` is
+         *  one booking per table, the older way: only accepted unchanged for
+         *  an area already held like that. */
         join: z.boolean().optional(),
         joinMin: z.number().int().min(1, "The smallest party is at least 1.").max(MAX_JOIN_SEATS).optional(),
       }).superRefine((h, c) => {
@@ -560,13 +562,21 @@ export const nbiRouter = router({
         throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Save your Now Book It venue ID and API key first." });
       }
       if (input.expectedConnectionKey !== connectionKey) throw new TRPCError({ code: "CONFLICT", message: AREAS_VENUE_CHANGED });
-      const before = readAreaHolds(conn.areaHolds);
       const next: Record<string, AreaHold> = {};
-      for (const h of input.holds) next[h.sectionId] = { seats: h.seats, minutes: before[h.sectionId]?.minutes ?? null, ...(h.join ? { join: true as const, joinMin: h.joinMin } : {}) };
       await db.transaction(async (tx) => {
-        const [locked] = await tx.select({ env: nbiConnections.env, venueId: nbiConnections.venueId, kind: nbiConnections.kind }).from(nbiConnections)
+        const [locked] = await tx.select({ env: nbiConnections.env, venueId: nbiConnections.venueId, areaHolds: nbiConnections.areaHolds }).from(nbiConnections)
           .where(eq(nbiConnections.ownerId, ownerId)).for("update");
         if (nbiConnectionKey(locked) !== connectionKey) throw new TRPCError({ code: "CONFLICT", message: AREAS_VENUE_CHANGED });
+        const before = readAreaHolds(locked.areaHolds);
+        for (const h of input.holds) {
+          const was = before[h.sectionId];
+          // An area is now held on a table join. One booking per table is
+          // kept only for an area already held that way, as it was.
+          if (!h.join && (!was || was.join || was.seats.join(",") !== h.seats.join(","))) {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Hold an area on a table join: enter the join's Capacity and Min capacity." });
+          }
+          next[h.sectionId] = { seats: h.seats, minutes: was?.minutes ?? null, ...(h.join ? { join: true as const, joinMin: h.joinMin } : {}) };
+        }
         await tx.update(nbiConnections).set({ areaHolds: Object.keys(next).length ? next : null, updatedAt: new Date() }).where(eq(nbiConnections.ownerId, ownerId));
       });
       await enqueueBookings(ownerId, await bookingIdsForAreaChange(ownerId, connectionKey), "areas");

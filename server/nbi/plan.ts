@@ -95,9 +95,11 @@ export type PlanMapping = {
 };
 
 /** An area held whole, and how long Now Book It makes a booking there
- *  (learned), if known. Either the seats at each of its tables (one booking
- *  per table), or `join`: a table join in Now Book It covering every table,
- *  with `seats` its one Capacity and `joinMin` its Min capacity. A function
+ *  (learned), if known. `join`: a table join in Now Book It covering every
+ *  table, with `seats` its one Capacity and `joinMin` its Min capacity (the
+ *  only way Settings saves now). Without `join`, the older way: the seats at
+ *  each of its tables, one booking per table, kept working until the owner
+ *  switches the area to its join. A function
  *  then takes one booking for its guests there, never fewer than `joinMin`
  *  (Now Book It offers a join only once no single table can seat the party,
  *  so the Min capacity is set above the area's biggest table). */
