@@ -38,9 +38,9 @@ export function setupSummary(sections: readonly Section[], services: readonly Se
     offers: s.serviceIds
       .map(id => {
         const svc = byId.get(id);
-        const name = svc ? `${svc.serviceName}${svc.isEvent ? " (event)" : ""}` : id;
-        const days = describeDays(s.serviceDays?.[id]);
-        return days ? `${name} (${days})` : name;
+        const notes = [svc?.isEvent ? "event" : "", describeDays(s.serviceDays?.[id])].filter(Boolean).join(", ");
+        const name = svc ? svc.serviceName : id;
+        return notes ? `${name} (${notes})` : name;
       })
       .join(", "),
   }));

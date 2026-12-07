@@ -19,6 +19,7 @@ describe("Now Book It set-up summary", () => {
       [
         { sectionId: "section_main", sectionName: "Main Dining", serviceIds: ["service_dinner", "service_lunch"], serviceDays: { service_dinner: [2, 3, 4, 5, 6, 0], service_lunch: [5, 6] }, lastSeenAt: "" },
         { sectionId: "section_rooftop", sectionName: "section_rooftop", serviceIds: ["service_brunch"], nameUnknown: true, lastSeenAt: "" },
+        { sectionId: "section_private", sectionName: "Private Room", serviceIds: ["service_brunch"], serviceDays: { service_brunch: [5] }, lastSeenAt: "" },
       ],
       [
         { serviceId: "service_dinner", serviceName: "Dinner", isEvent: false },
@@ -29,6 +30,7 @@ describe("Now Book It set-up summary", () => {
     expect(rows).toEqual([
       { sectionId: "section_main", area: "Main Dining", offers: "Dinner (Tue–Sun), Lunch (Fri, Sat)" },
       { sectionId: "section_rooftop", area: "Area section_rooftop (seen on bookings)", offers: "Brunch (event)" },
+      { sectionId: "section_private", area: "Private Room", offers: "Brunch (event, Fri)" },
     ]);
     expect(areaLabel({ sectionId: "s", sectionName: "Courtyard" })).toBe("Courtyard");
   });
