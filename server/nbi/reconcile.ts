@@ -488,9 +488,31 @@ async function deferredFrom(run: Run, d: DesiredReservation): Promise<string | n
 
 // ─── Alerts ──────────────────────────────────────────────────────────────────
 
+/** The area of a booking that holds part of an area ("section:<id>#<round>.<table>"). */
+function holdAreaOf(linkKey: string): string | null {
+  const m = /^section:(.+)#\d+\.\d+$/.exec(linkKey);
+  return m ? m[1] : null;
+}
+
+/** "table 2 of 6 (4 seats)", or "the table join (20 guests)" for an area booked on its join. */
+function heldWhat(h: NonNullable<DesiredReservation["hold"]>, party: number): string {
+  return h.join ? `the table join (${party} guests)` : `table ${h.table} of ${h.of} (${party} seats)`;
+}
+
 async function alertRefused(run: Run, d: DesiredReservation, r: Refusal, doing: string) {
   if (run.ctx.preview) return;
   const b = run.data.booking;
+  if (d.hold?.join) {
+    // The whole area on one table join: it goes on whole or not at all.
+    await raiseNbiAlert(run.ctx.ownerId, {
+      kind: NBI_ALERT_KINDS.conflict,
+      title: `Now Book It couldn't put ${midSentence(run.who)} on ${d.sectionName}'s table join (${dayLabel(run.plan.reservations[0]?.date ?? d.date)})`,
+      body: `${r.text}\n\nNow Book It gives the join only when every table in it is free, and only to a party of ${d.hold.join.min} to ${d.hold.join.cap}. What to do: in Now Book It, check the join (Settings → Tables → Layouts → ${d.sectionName}'s layout → Table Joins: every table ticked, Capacity ${d.hold.join.cap}, Min capacity ${d.hold.join.min}, Available: Diary only) and move any booking on its tables. Then open the event in VenueFlow and press "Send now".`,
+      bookingId: b?.id ?? null,
+      dedupe: [run.plan.bookingId, d.sectionId, "hold", doing],
+    }, { refresh: true, reopen: true });
+    return;
+  }
   if (d.hold) {
     // An area held whole: one alert for the area, not one per table.
     await raiseNbiAlert(run.ctx.ownerId, {
@@ -837,7 +859,7 @@ async function create(run: Run, d: DesiredReservation, existing: NbiLink | null)
   run.touched.add(d.linkKey);
   const off = slot.time !== d.startTime ? ` (Now Book It's nearest time to ${timeLabel(d.startTime)})` : "";
   run.lines.push({ action: "create", outcome: "ok", linkId: link.id, summary: d.hold
-    ? `${say(d)} · held table ${d.hold.table} of ${d.hold.of} (${d.partySize} seats) at ${timeLabel(slot.time)}${off} (ref ${res.bookingRef ?? res.id})`
+    ? `${say(d)} · held ${heldWhat(d.hold, d.partySize)} at ${timeLabel(slot.time)}${off} (ref ${res.bookingRef ?? res.id})`
     : `${say(d)} · added ${d.partySize} guests at ${timeLabel(slot.time)}${off} (ref ${res.bookingRef ?? res.id})` });
   if (d.hold && res.durationMinutes) await learnHoldMinutes(run, d.sectionId, res.durationMinutes);
   await settleNbiAlert(ctx.ownerId, NBI_ALERT_KINDS.conflict, run.plan.bookingId, d.sectionId, d.hash, "add");
@@ -1650,7 +1672,7 @@ async function liveRun(run: Run) {
   const wanted = new Map(plan.reservations.map(d => [d.linkKey, d]));
   const byKey = new Map(active().map(l => [l.linkKey, l]));
   const missing = plan.reservations.filter(d => !byKey.has(d.linkKey));
-  const extra = active().filter(l => !wanted.has(l.linkKey));
+  let extra = active().filter(l => !wanted.has(l.linkKey));
   // A space of the event can't be worked out (renamed, deleted or unlinked in
   // Settings) and its area was sent: the guests can't be split right, so
   // nothing is changed, added or cancelled until it is put right (the to-do
@@ -1658,6 +1680,16 @@ async function liveRun(run: Run) {
   // doesn't hold the others back (see heldBack).
   const held = heldBack(run, active());
   if (held) await logHeld(run, active());
+  // An area held whole that now needs fewer bookings (fewer tables or rounds,
+  // or its table join instead of one booking per table): the bookings it no
+  // longer needs are cancelled first, so a kept one can grow onto the tables
+  // they free (a join booking needs every table of the area).
+  if (!held) {
+    const heldAreas = new Set(plan.reservations.filter(d => d.hold).map(d => d.sectionId));
+    const spare = extra.filter(l => { const a = holdAreaOf(l.linkKey); return !!a && heldAreas.has(a); });
+    for (const l of spare) await cancelLink(run, run.links.get(l.id)!, "fewer bookings now hold the area");
+    extra = extra.filter(l => !spare.includes(l));
+  }
   // A different area for the event: move the booking rather than cancel and
   // re-add. An area Now Book It refused before is a move too, so the old
   // booking stays if it is refused again; one cancelled in Now Book It isn't
@@ -1881,7 +1913,7 @@ async function previewRun(run: Run) {
     }
     const off = found.slot.time !== d.startTime ? ` (Now Book It's nearest time to ${timeLabel(d.startTime)})` : "";
     would(d.hold
-      ? `${say(d)} · would hold table ${d.hold.table} of ${d.hold.of} (${d.partySize} seats) at ${timeLabel(found.slot.time)}${off}${d.fields.statusId ? ", confirmed" : ""}`
+      ? `${say(d)} · would hold ${heldWhat(d.hold, d.partySize)} at ${timeLabel(found.slot.time)}${off}${d.fields.statusId ? ", confirmed" : ""}`
       : `${say(d)} · would add ${d.partySize} guests at ${timeLabel(found.slot.time)}${off}${d.fields.statusId ? ", confirmed" : ""}`);
     if (d.keepClear) await checkArea(run, d, null);
   }

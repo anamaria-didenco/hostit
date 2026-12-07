@@ -32,7 +32,7 @@ import { isHeld, loadBookingData, loadContext, linksFor, bookingIdsForAreaChange
 import { reconcileLocked } from "./jobs";
 import { clearQueue, enqueueBookings } from "./queue";
 import { bookingSyncLog, recentSyncLog } from "./syncLog";
-import { dayLabel, localStamp, MAX_HOLD_TABLES, rangeLabel, readAreaHolds, timeLabel } from "./plan";
+import { dayLabel, localStamp, MAX_HOLD_TABLES, MAX_JOIN_SEATS, rangeLabel, readAreaHolds, timeLabel, type AreaHold } from "./plan";
 import { isDateOnly } from "@shared/eventDate";
 import { areaOpenWhatToDo } from "./blockoutCheck";
 import { spaceList } from "../availability";
@@ -560,15 +560,27 @@ export const nbiRouter = router({
       return { saved: toInsert.length };
     }),
 
-  /** Organisation key: the areas held whole, with the seats at each table.
-   *  An event then takes one booking per table there (plan.ts). What Now
-   *  Book It's booking length was learned to be is kept. */
+  /** Organisation key: the areas held whole, with the seats at each table
+   *  (an event takes one booking per table there) or, with `join`, the seats
+   *  on the area's table join (one booking). See plan.ts. What Now Book It's
+   *  booking length was learned to be is kept. */
   saveAreaHolds: ownerProcedure
     .input(z.object({
       expectedConnectionKey: z.string().max(250).nullable(),
       holds: z.array(z.object({
         sectionId: nbiId("Area ID"),
-        seats: z.array(z.number().int().min(1, "A table seats at least 1.").max(100, "A table seats at most 100.")).min(1, "Enter the seats at each table.").max(MAX_HOLD_TABLES, `At most ${MAX_HOLD_TABLES} tables in an area.`),
+        seats: z.array(z.number().int().min(1, "A table seats at least 1.").max(MAX_JOIN_SEATS, `At most ${MAX_JOIN_SEATS} seats.`)).min(1, "Enter the seats at each table.").max(MAX_HOLD_TABLES, `At most ${MAX_HOLD_TABLES} tables in an area.`),
+        /** A table join in Now Book It covering the whole area: `seats` is its
+         *  one Capacity, `joinMin` its Min capacity. */
+        join: z.boolean().optional(),
+        joinMin: z.number().int().min(1, "The smallest party is at least 1.").max(MAX_JOIN_SEATS).optional(),
+      }).superRefine((h, c) => {
+        if (h.join) {
+          if (h.seats.length !== 1) c.addIssue({ code: z.ZodIssueCode.custom, path: ["seats"], message: "Enter the seats on the table join." });
+          else if (h.seats[0] < 2) c.addIssue({ code: z.ZodIssueCode.custom, path: ["seats"], message: "A table join seats at least 2." });
+          else if (h.joinMin === undefined) c.addIssue({ code: z.ZodIssueCode.custom, path: ["joinMin"], message: "Enter the smallest party the table join takes (its Min capacity)." });
+          else if (h.joinMin > h.seats[0]) c.addIssue({ code: z.ZodIssueCode.custom, path: ["joinMin"], message: "The smallest party can't be more than the join seats." });
+        } else if (h.seats.some(n => n > 100)) c.addIssue({ code: z.ZodIssueCode.custom, path: ["seats"], message: "A table seats at most 100." });
       })).max(50),
     }))
     .mutation(async ({ ctx, input }) => {
@@ -582,8 +594,8 @@ export const nbiRouter = router({
       }
       if (input.expectedConnectionKey !== connectionKey) throw new TRPCError({ code: "CONFLICT", message: AREAS_VENUE_CHANGED });
       const before = readAreaHolds(conn.areaHolds);
-      const next: Record<string, { seats: number[]; minutes: number | null }> = {};
-      for (const h of input.holds) next[h.sectionId] = { seats: h.seats, minutes: before[h.sectionId]?.minutes ?? null };
+      const next: Record<string, AreaHold> = {};
+      for (const h of input.holds) next[h.sectionId] = { seats: h.seats, minutes: before[h.sectionId]?.minutes ?? null, ...(h.join ? { join: true as const, joinMin: h.joinMin } : {}) };
       await db.transaction(async (tx) => {
         const [locked] = await tx.select({ env: nbiConnections.env, venueId: nbiConnections.venueId, kind: nbiConnections.kind }).from(nbiConnections)
           .where(eq(nbiConnections.ownerId, ownerId)).for("update");
@@ -789,7 +801,7 @@ export const nbiRouter = router({
           areas: p.reservations.map(d => ({
             linkKey: d.linkKey, sectionName: d.sectionName, partySize: d.partySize, day: dayLabel(d.date), time: timeLabel(d.startTime),
             /** An area held whole: which table this booking holds. */
-            holdLabel: d.hold ? `table ${d.hold.table} of ${d.hold.of} (${d.partySize} seats)${d.hold.rounds > 1 ? `, round ${d.hold.round} of ${d.hold.rounds}` : ""}` : null,
+            holdLabel: d.hold ? `${d.hold.join ? `table join (${d.partySize} guests)` : `table ${d.hold.table} of ${d.hold.of} (${d.partySize} seats)`}${d.hold.rounds > 1 ? `, round ${d.hold.round} of ${d.hold.rounds}` : ""}` : null,
             keepClear: d.keepClear, sendFrom: d.sendFrom ? dayLabel(d.sendFrom) : null,
             /** The keep-clear window in words ("5–11 pm"), and what to do
              *  when online guests can still book it. */
