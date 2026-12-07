@@ -4,12 +4,11 @@ import { trpc } from "@/lib/trpc";
 
 /**
  * Settings → Integrations → Now Book It (organisation key) → Hold whole areas.
- * A function that takes over an area is booked one of two ways:
- * - on a table join the owner set up once in Now Book It covering every table
- *   of the area: one booking for the function's guests (never fewer than the
- *   join's Min capacity, so only the join can seat it);
- * - or one booking per table, biggest first (the owner types the seats at
- *   each table once).
+ * A function that takes over an area goes in as one booking for its guests
+ * (never fewer than the join's Min capacity, so only the join can seat it) on
+ * a table join the owner set up once in Now Book It covering every table of
+ * the area. An area saved before joins were the only way (one booking per
+ * table) keeps working as it was until the owner switches it to its join.
  */
 
 const LABEL = "font-dm text-[12px] font-semibold text-ink/80 block mb-1";
@@ -18,6 +17,8 @@ const BTN = "inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 f
 const MAX_TABLES = 60;
 const MAX_JOIN = 500;
 
+/** "join": the table join. "tables": the older one booking per table, only
+ *  ever as it was saved (it can't be chosen for an area any more). */
 type Mode = "join" | "tables";
 type Draft = Record<string, { on: boolean; mode: Mode; seats: string; joinSeats: string; joinMin: string }>;
 
@@ -30,6 +31,15 @@ export function parseJoin(cap: string, min: string): { cap: number | null; min: 
   if (!min.trim()) return { cap: c, min: null, error: "Enter the join's Min capacity: one more than the biggest single table here.", field: "min" };
   if (!Number.isInteger(m) || m < 1 || m > c) return { cap: c, min: null, error: `Min capacity: use a whole number from 1 to ${c} (the Capacity).`, field: "min" };
   return { cap: c, min: m, error: null, field: null };
+}
+
+/** An area held the older way (seats at each table) → a join to start from:
+ *  Capacity is every seat there, Min capacity one more than its biggest
+ *  table (Now Book It offers a join only once no single table fits). */
+export function joinFromTables(seats: number[]): { cap: string; min: string } {
+  if (!seats.length) return { cap: "", min: "" };
+  const cap = Math.min(seats.reduce((n, x) => n + x, 0), MAX_JOIN);
+  return { cap: String(cap), min: String(Math.min(Math.max(...seats) + 1, cap)) };
 }
 
 /** "2, 2, 4 6" → [2, 2, 4, 6], or why not. */
@@ -129,7 +139,7 @@ export default function NbiAreaHolds() {
       <div className="max-w-prose">
         <h3 id={`${uid}-h`} className="font-cormorant text-lg font-semibold text-ink">Hold whole areas</h3>
         <p className="font-dm text-[12px] text-ink/70">
-          For an area held whole, a confirmed event takes every table there, so nobody can book it online. Best: one booking for the event&rsquo;s guests on a table join of the whole area, set up once in Now Book It. Or one booking for each table. Now Book It decides how long a booking lasts: if the event runs longer, VenueFlow adds another booking straight after.
+          For an area held whole, a confirmed event goes into Now Book It as one booking for its guests on a table join of every table there, so nobody can book the area online. You set the join up once in Now Book It. Now Book It decides how long a booking lasts: if the event runs longer, VenueFlow adds another booking straight after.
         </p>
       </div>
       <div className="space-y-3">
@@ -150,19 +160,6 @@ export default function NbiAreaHolds() {
               </label>
               {c.on && (
                 <div className="mt-1 min-w-0 space-y-2">
-                  <fieldset className="min-w-0">
-                    <legend className={LABEL}>How</legend>
-                    {([
-                      ["join", "One booking on a table join"],
-                      ["tables", "One booking for each table"],
-                    ] as [Mode, string][]).map(([value, label]) => (
-                      <label key={value} className="flex items-center gap-2 min-h-[44px] font-dm text-sm text-ink cursor-pointer">
-                        <input type="radio" name={`${uid}-mode-${a.sectionId}`} checked={c.mode === value}
-                          onChange={() => set(a.sectionId, { mode: value })} className="w-5 h-5 accent-[#2f5488] flex-shrink-0" />
-                        {label}
-                      </label>
-                    ))}
-                  </fieldset>
                   {c.mode === "join" ? (
                     <div className="min-w-0 space-y-2">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -187,18 +184,17 @@ export default function NbiAreaHolds() {
                       </p>
                     </div>
                   ) : (
-                    <div className="min-w-0">
-                      <label htmlFor={id} className={LABEL}>Seats at each table</label>
-                      <input id={id} value={c.seats} onChange={e => set(a.sectionId, { seats: e.target.value })}
-                        placeholder="e.g. 2, 2, 4, 4, 6, 8" inputMode="numeric" autoComplete="off"
-                        aria-invalid={!!err} aria-describedby={`${id}-help${err ? ` ${id}-err` : ""}`}
-                        className={FIELD} />
-                      <p id={`${id}-help`} className="font-dm text-[12px] text-ink/70 mt-1">
-                        One number per table, as Now Book It has them.
-                        {parsed.length ? ` ${parsed.length} table${parsed.length === 1 ? "" : "s"}, ${parsed.reduce((n, x) => n + x, 0)} seats.` : ""}
-                        {rounds}
+                    <div className="min-w-0 rounded border border-gold/40 bg-cream/60 p-3 space-y-2">
+                      <p id={`${id}-old`} className="font-dm text-[13px] text-ink">
+                        Held the older way: one booking for each table
+                        {parsed.length ? ` (${parsed.length} table${parsed.length === 1 ? "" : "s"}, ${parsed.reduce((n, x) => n + x, 0)} seats)` : ""}.
+                        It still works. Switch to a table join to have one booking for the event&rsquo;s guests instead.{rounds}
                       </p>
-                      {err && <p id={`${id}-err`} className="font-dm text-[12px] text-red-700 mt-1">{err}</p>}
+                      <button type="button" id={id} aria-describedby={`${id}-old`}
+                        onClick={() => { const j0 = joinFromTables(parseSeats(c.seats).seats); set(a.sectionId, { mode: "join", joinSeats: j0.cap, joinMin: j0.min }); requestAnimationFrame(() => document.getElementById(`${uid}-join-${a.sectionId}`)?.focus()); }}
+                        className={`${BTN} border border-forest text-forest hover:bg-forest/10`}>
+                        Switch to a table join
+                      </button>
                     </div>
                   )}
                 </div>

@@ -1,11 +1,11 @@
 import { describe, it, expect } from "vitest";
 import {
-  catalogStatuses, defaultConfirmedStatusId, readCatalog, safeTimeZone, scanCatalog, scanStart, scanWindows, unionAvailability, venueToday,
+  bookingWindows, buildCatalog, catalogStatuses, defaultConfirmedStatusId, readCatalog, safeTimeZone, scanCatalog, scanStart, scanWindows, venueToday, weekday,
   type NbiCatalog,
 } from "./catalog";
 import { createPlatformClient, NbiError, type NbiTransport } from "./platformClient";
 import { createFakeNbi, DEMO_KEY, DEMO_VENUE_ID } from "./testing/fakeNbi";
-import type { AvailabilityDay } from "./types";
+import type { AvailabilityDay, Reservation } from "./types";
 
 const NOW = new Date("2026-12-02T20:00:00Z"); // Thu 3 Dec 2026, 09:00 Auckland
 const TODAY = "2026-12-03";
@@ -19,34 +19,78 @@ const day = (date: string, services: { id: string; name: string; isEvent?: boole
 });
 
 describe("finding a venue's areas", () => {
-  it("scans the next 4 weeks in two 14-day windows, for 2 guests and then 1", () => {
-    expect(scanWindows(TODAY)).toEqual([
-      { startDate: "2026-12-03", endDate: "2026-12-16", partySize: 2 },
-      { startDate: "2026-12-17", endDate: "2026-12-30", partySize: 2 },
-      { startDate: "2026-12-03", endDate: "2026-12-16", partySize: 1 },
-      { startDate: "2026-12-17", endDate: "2026-12-30", partySize: 1 },
+  it("scans 12 weeks for 2 guests and 4 weeks for 1, 14 days at a time; bookings 2 weeks back and ahead", () => {
+    const w = scanWindows("2026-12-04");
+    expect(w.filter(x => x.partySize === 2)).toHaveLength(6);
+    expect(w.filter(x => x.partySize === 1)).toHaveLength(2);
+    expect(w[0]).toEqual({ startDate: "2026-12-04", endDate: "2026-12-17", partySize: 2 });
+    expect(w[5]).toEqual({ startDate: "2027-02-12", endDate: "2027-02-25", partySize: 2 });
+    expect(w[7]).toEqual({ startDate: "2026-12-18", endDate: "2026-12-31", partySize: 1 });
+    expect(bookingWindows(TODAY)).toEqual([
+      { startDate: "2026-11-19", endDate: "2026-12-02" },
+      { startDate: "2026-12-03", endDate: "2026-12-16" },
     ]);
   });
 
-  it("unions areas and services across every answer, sorted by name", () => {
-    const a = [day("2026-12-03", [{ id: "service_dinner", name: "Dinner", sections: [["section_main", "Main Dining"], ["section_courtyard", "Courtyard"]] }])];
+  it("lists areas and services from every answer, sorted by name, with the days each service offers each area", () => {
+    const a = [day("2026-12-04", [{ id: "service_dinner", name: "Dinner", sections: [["section_main", "Main Dining"], ["section_courtyard", "Courtyard"]] }])];
     const b = [day("2026-12-05", [
       { id: "service_lunch", name: "Lunch", sections: [["section_main", "Main Dining"]] },
+      { id: "service_dinner", name: "Dinner", sections: [["section_main", "Main Dining"]] },
       { id: "service_wine", name: "Wine Dinner", isEvent: true, sections: [["section_private", "Private Room"]] },
     ])];
-    const out = unionAvailability([a, b, []], NOW);
+    const out = buildCatalog([a, b, []], [], NOW);
     expect(out.sections.map(s => s.sectionName)).toEqual(["Courtyard", "Main Dining", "Private Room"]);
-    expect(out.sections.find(s => s.sectionId === "section_main")!.serviceIds.sort()).toEqual(["service_dinner", "service_lunch"]);
-    expect(out.services.map(s => [s.serviceName, s.isEvent])).toEqual([["Dinner", false], ["Lunch", false], ["Wine Dinner", true]]);
+    const main = out.sections.find(s => s.sectionId === "section_main")!;
+    expect(main.serviceIds.sort()).toEqual(["service_dinner", "service_lunch"]);
+    // 4 Dec 2026 is a Friday (5), the 5th a Saturday (6).
+    expect(main.serviceDays).toEqual({ service_dinner: [5, 6], service_lunch: [6] });
+    expect(out.services.map(s => [s.serviceName, s.isEvent, s.days])).toEqual([["Dinner", false, [5, 6]], ["Lunch", false, [6]], ["Wine Dinner", true, [6]]]);
     expect(out.sections.every(s => s.lastSeenAt === NOW.toISOString())).toBe(true);
+    expect(weekday("2026-12-06")).toBe(0);
   });
 
-  it("keeps areas seen before (with when they were last seen) and takes new names", () => {
+  it("drops areas and services that weren't seen, unless a space uses them", () => {
     const earlier = new Date("2026-11-01T00:00:00Z");
-    const previous = unionAvailability([[day("2026-11-02", [{ id: "service_dinner", name: "Dinner", sections: [["section_main", "Main"], ["section_old", "Old Terrace"]] }])]], earlier);
-    const now = unionAvailability([[day("2026-12-03", [{ id: "service_dinner", name: "Dinner", sections: [["section_main", "Main Dining"]] }])]], NOW, { ...previous, statuses: [], tags: [] });
+    const previous = buildCatalog([[day("2026-11-02", [
+      { id: "service_dinner", name: "Dinner", sections: [["section_main", "Main"], ["section_old", "Old Terrace"], ["section_gone", "Gone Bar"]] },
+      { id: "service_brunch", name: "Brunch", sections: [["section_main", "Main"]] },
+    ])]], [], earlier);
+    const prev = { ...previous, statuses: [], tags: [] };
+    const now = buildCatalog([[day("2026-12-04", [{ id: "service_dinner", name: "Dinner", sections: [["section_main", "Main Dining"]] }])]], [], NOW, prev,
+      { sectionIds: ["section_old"], serviceIds: ["service_brunch"] });
     expect(now.sections.find(s => s.sectionId === "section_main")).toMatchObject({ sectionName: "Main Dining", lastSeenAt: NOW.toISOString() });
     expect(now.sections.find(s => s.sectionId === "section_old")).toMatchObject({ sectionName: "Old Terrace", lastSeenAt: earlier.toISOString() });
+    expect(now.sections.some(s => s.sectionId === "section_gone")).toBe(false);
+    expect(now.services.map(s => s.serviceId).sort()).toEqual(["service_brunch", "service_dinner"]);
+    expect(buildCatalog([], [], NOW, prev).sections).toEqual([]);
+  });
+
+  it("bookings add services and areas availability didn't show, and nothing about the guest", () => {
+    const booking = (over: Partial<Reservation>): Reservation => ({
+      id: "booking_x", bookingDateTime: "2026-11-22T11:00:00", partySize: 4, tableIds: ["table_r1"], tagIds: [], optionsSelected: [],
+      paymentDetails: { paymentType: "NoPayment", total: 0, paid: 0, state: "None" }, subscribed: false,
+      diner: { firstName: "Guest", email: "guest@example.test" }, ...over,
+    });
+    const avail = [[day("2026-12-04", [{ id: "service_dinner", name: "Dinner", sections: [["section_main", "Main Dining"]] }])]];
+    const out = buildCatalog(avail, [
+      booking({ service: { id: "service_brunch", name: "Brunch" }, requestedSectionId: "section_rooftop" }),
+      booking({ service: { id: "service_dinner", name: "Dinner" }, requestedSectionId: "section_main", bookingDateTime: "2026-11-24T19:00:00" }),
+      booking({ service: { id: "service_waitlist", name: "Wait" }, requestedSectionId: "section_wait", reservationType: "WaitList" }),
+    ], NOW);
+    // 22 Nov 2026 is a Sunday.
+    expect(out.services.find(s => s.serviceId === "service_brunch")).toMatchObject({ serviceName: "Brunch", days: [0] });
+    // Availability already said when dinner runs; a booking doesn't add days.
+    expect(out.services.find(s => s.serviceId === "service_dinner")!.days).toEqual([5]);
+    expect(out.sections.find(s => s.sectionId === "section_rooftop")).toMatchObject({ sectionName: "section_rooftop", nameUnknown: true, serviceIds: ["service_brunch"] });
+    // Named areas first.
+    expect(out.sections.map(s => s.sectionId)).toEqual(["section_main", "section_rooftop"]);
+    expect(out.services.some(s => s.serviceId === "service_waitlist")).toBe(false);
+    expect(JSON.stringify(out)).not.toMatch(/Guest|example\.test/);
+    // A later scan that sees it in availability gives it its name.
+    const named = buildCatalog([[day("2026-12-06", [{ id: "service_brunch", name: "Brunch", sections: [["section_rooftop", "Rooftop"]] }])]], [], NOW, { ...out, statuses: [], tags: [] });
+    expect(named.sections[0]).toMatchObject({ sectionName: "Rooftop" });
+    expect(named.sections[0].nameUnknown).toBeUndefined();
   });
 
   it("ignores junk in an answer", () => {
@@ -54,25 +98,27 @@ describe("finding a venue's areas", () => {
       { serviceId: "", serviceName: "x", availableSections: [] },
       { serviceId: "service_ok", serviceName: "", availableSections: [{ sectionId: "", sectionName: "nope" }, null, { sectionId: "s1", sectionName: "" }] },
     ] }]] as unknown as AvailabilityDay[][];
-    const out = unionAvailability(junk, NOW);
+    const out = buildCatalog(junk, [null, { bookingDateTime: 5 }] as unknown as Reservation[], NOW);
     expect(out.services.map(s => s.serviceName)).toEqual(["service_ok"]);
     expect(out.sections.map(s => s.sectionName)).toEqual(["s1"]);
   });
 
-  it("finds every demo area from the fake, including ones only a party of 2 or diary-only tables reveal", async () => {
+  it("finds every demo area from the stand-in, with services and days, reading only", async () => {
     const fake = createFakeNbi({ now: () => NOW });
     const client = createPlatformClient({ env: "uat", venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, transport: fake.fetch, limiter: null, origin: { override: "http://127.0.0.1:5491", nodeEnv: "test" } });
     const cat = await scanCatalog(client, TODAY, readCatalog(null), NOW);
     expect(cat.sections.map(s => s.sectionName)).toEqual(["Bar Leaners", "Courtyard", "Main Dining", "Private Room"]);
     expect(cat.services.map(s => s.serviceName)).toEqual(["Dinner", "Lunch", "Winemaker's Dinner"]);
     expect(cat.services.find(s => s.serviceId === "service_wine_dinner")!.isEvent).toBe(true);
+    // Dinner runs Tuesday to Sunday.
+    expect(cat.sections.find(s => s.sectionId === "section_main")!.serviceDays!.service_dinner).toEqual([0, 2, 3, 4, 5, 6]);
     expect(cat.statuses.length).toBe(8);
     expect(cat.tags.map(t => t.name)).toContain("Function");
-    expect(cat).toMatchObject({ scannedFrom: TODAY, scannedTo: "2026-12-30" });
+    expect(cat).toMatchObject({ scannedFrom: "2026-12-04", scannedTo: "2027-02-25", bookingsRead: true, weeksRead: 12 });
     const avail = fake.requests.filter(r => r.path.endsWith("/availability"));
-    expect(avail).toHaveLength(4);
-    expect(avail.map(r => r.query.partySize)).toEqual(["2", "2", "1", "1"]);
+    expect(avail.map(r => r.query.partySize)).toEqual(["2", "2", "2", "2", "2", "2", "1", "1"]);
     expect(avail.every(r => r.query.includeDiaryOnlyTables === "true" && r.query.includeWalkInOnlyTables === "true")).toBe(true);
+    expect(fake.requests.filter(r => !r.path.endsWith("/availability") && r.query.startDate)).toHaveLength(2);
     expect(fake.writes()).toEqual([]);
   });
 
@@ -93,17 +139,24 @@ describe("finding a venue's areas", () => {
     };
     const scan = (transport: NbiTransport) => scanCatalog(
       createPlatformClient({ env: "uat", venueId: DEMO_VENUE_ID, apiKey: DEMO_KEY, transport, limiter: null, origin: LOCAL }),
-      scanStart(TODAY), readCatalog(null), NOW,
+      TODAY, readCatalog(null), NOW,
     );
+    const isList = (url: string) => !url.includes("/availability") && url.includes("startDate=");
 
-    it("keeps what the other windows found and counts the ones it skipped", async () => {
+    it("keeps what the other windows found; past a refusal it stops asking", async () => {
       const cat = await scan(refuse(400, url => /[?&]partySize=1(&|$)/.test(url)));
-      expect(cat.skippedWindows).toBe(2);
       expect(cat.sections.map(s => s.sectionName)).toEqual(["Bar Leaners", "Courtyard", "Main Dining", "Private Room"]);
-      // The second 14 days refused too (past the booking horizon, say).
-      const later = await scan(refuse(404, url => url.includes("startDate=2026-12-18")));
-      expect(later.skippedWindows).toBe(2);
+      // Refused from the third fortnight (past how far ahead it books, say).
+      const later = await scan(refuse(404, url => /startDate=2027-01-01/.test(url) && /partySize=2/.test(url)));
       expect(later.sections.length).toBeGreaterThan(0);
+      expect(later).toMatchObject({ scannedTo: "2026-12-31", weeksRead: 4 });
+    });
+
+    it("bookings it can't read are skipped; the areas still come from availability", async () => {
+      const cat = await scan(refuse(403, isList));
+      expect(cat.bookingsRead).toBe(false);
+      expect(cat.sections).toHaveLength(4);
+      await expect(scan(refuse(500, isList))).rejects.toMatchObject({ kind: "server" });
     });
 
     it("still fails when the first window is refused, or for anything but a refusal", async () => {

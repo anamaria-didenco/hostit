@@ -3,56 +3,51 @@
  * ("sections"), services, booking statuses and tags.
  *
  * The platform API has no endpoint that lists areas or services. They only
- * appear inside availability answers, and only where a party can be seated.
- * So VenueFlow scans 4 weeks from tomorrow (two 14-day windows) for a party
- * of 2 and then for 1 — some areas only have tables for 2 or more — with
- * diary-only and walk-in-only tables included, and keeps the union. It starts
- * tomorrow because VenueFlow's "today" can be Now Book It's yesterday, which
- * Now Book It refuses as a range in the past. An area that is fully booked or
- * closed on every one of those days still won't show; the owner can enter
- * its area ID by hand.
+ * appear inside availability answers (only where a party can be seated) and
+ * on bookings (a booking's service, and the area it asked for). So a scan:
+ * - asks for availability from tomorrow, 14 days at a time, for a party of 2
+ *   over the next 12 weeks and for a party of 1 over the first 4 (some areas
+ *   only have tables for 2 or more), with diary-only and walk-in-only tables
+ *   included. It starts tomorrow because VenueFlow's "today" can be Now Book
+ *   It's yesterday, which Now Book It refuses as a range in the past. Once
+ *   Now Book It refuses a window or shows nothing in it (past how far ahead
+ *   it takes bookings), the later ones are skipped;
+ * - reads the bookings from 14 days back to 13 days ahead, keeping only each
+ *   booking's service and the area it asked for (never a guest's details),
+ *   so a service or area that's fully booked still shows. An area seen only
+ *   on bookings has no name in the API: it's listed by its ID until a later
+ *   scan sees it in availability.
  *
- * The first window must work. A later one that Now Book It refuses (past its
- * booking horizon, or a party of 1 it won't take) is skipped and counted, so
- * one awkward window doesn't throw away what the others found.
+ * Each scan replaces the lists. An area or service that wasn't seen is
+ * dropped, unless a space uses it (or it's held whole): that one is kept
+ * with the date it was last seen, so the owner can check it.
  *
- * Areas seen before but not in this scan are kept, with the date they were
- * last seen, so a mapping never silently loses its name.
+ * For each area the scan also records which services offer it and on which
+ * days of the week, for the "your Now Book It set-up" summary in Settings.
  */
-import type { AvailabilityDay, ReservationStatus, VenueTag } from "./types";
-import type { PosSectionTables, PosStatus } from "./posTypes";
+import type { AvailabilityDay, Reservation, ReservationStatus, VenueTag } from "./types";
 import { isNbiError, type PlatformClient } from "./platformClient";
 
 export interface CatalogSection {
   sectionId: string;
+  /** The ID itself when `nameUnknown`. */
   sectionName: string;
-  /** Services seen offering this area. */
+  /** Services seen offering this area (or booked in it). */
   serviceIds: string[];
+  /** Days of the week (0 Sunday … 6 Saturday) each service offered it on. */
+  serviceDays?: Record<string, number[]>;
+  /** Seen only on bookings: Now Book It gives no name there. */
+  nameUnknown?: boolean;
   /** ISO instant of the last scan that saw it. */
   lastSeenAt: string;
-  /** POS connection: the area's tables (as seen free on some day scanned). */
-  tables?: CatalogTable[];
-}
-
-export interface CatalogTable {
-  id: string;
-  name: string;
-  capacity: number | null;
-  /** Walk-in only: never booked, so never held for a function. */
-  walkinOnly?: boolean;
-}
-
-/** POS connection: a booking status, by the name the POS API takes. */
-export interface CatalogPosStatus {
-  name: string;
-  code: string | null;
-  statusType: string | null;
 }
 
 export interface CatalogService {
   serviceId: string;
   serviceName: string;
   isEvent: boolean;
+  /** Days of the week (0 Sunday … 6 Saturday) it was offered or booked on. */
+  days?: number[];
   lastSeenAt: string;
 }
 
@@ -75,11 +70,11 @@ export interface NbiCatalog {
   services: CatalogService[];
   statuses: CatalogStatus[];
   tags: CatalogTag[];
-  /** POS connection: Now Book It's booking statuses. */
-  posStatuses?: CatalogPosStatus[];
   /** The venue-local dates the last area scan covered. */
   scannedFrom?: string;
   scannedTo?: string;
+  /** Whether the last scan could read the venue's bookings too. */
+  bookingsRead?: boolean;
 }
 
 export const EMPTY_CATALOG: NbiCatalog = { sections: [], services: [], statuses: [], tags: [] };
@@ -94,53 +89,132 @@ export function readCatalog(raw: unknown): NbiCatalog {
     services: arr<CatalogService>(c.services).filter(s => s && typeof s.serviceId === "string"),
     statuses: arr<CatalogStatus>(c.statuses).filter(s => s && typeof s.id === "string"),
     tags: arr<CatalogTag>(c.tags).filter(t => t && typeof t.id === "string"),
-    ...(Array.isArray(c.posStatuses) ? { posStatuses: arr<CatalogPosStatus>(c.posStatuses).filter(x => x && typeof x.name === "string" && x.name.trim()) } : {}),
     ...(typeof c.scannedFrom === "string" ? { scannedFrom: c.scannedFrom } : {}),
     ...(typeof c.scannedTo === "string" ? { scannedTo: c.scannedTo } : {}),
+    ...(typeof c.bookingsRead === "boolean" ? { bookingsRead: c.bookingsRead } : {}),
   };
 }
 
 const clean = (s: unknown, max = 255) => (typeof s === "string" ? s.trim().slice(0, max) : "");
 
-/** Union the areas and services from availability answers into `previous`. */
-export function unionAvailability(answers: AvailabilityDay[][], seenAt: Date, previous: NbiCatalog = EMPTY_CATALOG): Pick<NbiCatalog, "sections" | "services"> {
+/** Day of the week of a "YYYY-MM-DD" date: 0 Sunday … 6 Saturday. */
+export function weekday(date: string): number {
+  return new Date(`${date.slice(0, 10)}T00:00:00Z`).getUTCDay();
+}
+
+const addDay = (set: number[] | undefined, day: number): number[] => (set?.includes(day) ? set : [...(set ?? []), day].sort((a, b) => a - b));
+
+/** What VenueFlow uses and must not lose from the lists: the areas spaces
+ *  go into (or held whole) and the services chosen for them. */
+export type CatalogKeep = { sectionIds: Iterable<string>; serviceIds: Iterable<string> };
+
+/** The areas and services seen in this scan's availability answers and
+ *  bookings. What `previous` had and this scan didn't see is dropped, unless
+ *  `keep` names it: then it stays, with its old lastSeenAt. */
+export function buildCatalog(
+  answers: AvailabilityDay[][], bookings: Reservation[], seenAt: Date, previous: NbiCatalog = EMPTY_CATALOG,
+  keep: CatalogKeep = { sectionIds: [], serviceIds: [] },
+): Pick<NbiCatalog, "sections" | "services"> {
   const stamp = seenAt.toISOString();
   const sections = new Map<string, CatalogSection>();
   const services = new Map<string, CatalogService>();
-  for (const s of previous.sections) sections.set(s.sectionId, { ...s, serviceIds: [...s.serviceIds] });
-  for (const s of previous.services) services.set(s.serviceId, { ...s });
+  const prevSection = new Map(previous.sections.map(s => [s.sectionId, s]));
+  const prevService = new Map(previous.services.map(s => [s.serviceId, s]));
+
   for (const days of answers) {
     for (const day of Array.isArray(days) ? days : []) {
+      const date = typeof day?.date === "string" && /^\d{4}-\d{2}-\d{2}/.test(day.date) ? day.date : null;
+      const wd = date ? weekday(date) : null;
       for (const svc of Array.isArray(day?.availableServices) ? day.availableServices : []) {
         const serviceId = clean(svc?.serviceId, 150);
         if (!serviceId) continue;
+        const hadSvc = services.get(serviceId);
         services.set(serviceId, {
           serviceId,
-          serviceName: clean(svc.serviceName) || serviceId,
-          isEvent: svc.isEvent === true,
+          serviceName: clean(svc.serviceName) || hadSvc?.serviceName || prevService.get(serviceId)?.serviceName || serviceId,
+          isEvent: svc.isEvent === true || hadSvc?.isEvent === true,
+          days: wd === null ? hadSvc?.days ?? [] : addDay(hadSvc?.days, wd),
           lastSeenAt: stamp,
         });
         for (const sec of Array.isArray(svc.availableSections) ? svc.availableSections : []) {
           const sectionId = clean(sec?.sectionId, 150);
           if (!sectionId) continue;
           const had = sections.get(sectionId);
-          const wasSeenThisScan = had?.lastSeenAt === stamp;
+          const serviceDays = { ...(had?.serviceDays ?? {}) };
+          if (wd !== null) serviceDays[serviceId] = addDay(serviceDays[serviceId], wd);
           sections.set(sectionId, {
             sectionId,
-            sectionName: clean(sec.sectionName) || had?.sectionName || sectionId,
-            serviceIds: Array.from(new Set([...(wasSeenThisScan ? had!.serviceIds : []), serviceId])),
+            sectionName: clean(sec.sectionName) || (had && !had.nameUnknown ? had.sectionName : "") || sectionId,
+            serviceIds: Array.from(new Set([...(had?.serviceIds ?? []), serviceId])),
+            serviceDays,
             lastSeenAt: stamp,
           });
         }
       }
     }
   }
-  const byName = <T extends { lastSeenAt: string }>(name: (x: T) => string) => (a: T, b: T) =>
+
+  // Bookings: only the service and the area asked for. A service seen only
+  // here keeps the days it was booked on; an area, its ID for a name.
+  for (const r of Array.isArray(bookings) ? bookings : []) {
+    if (!r || r.reservationType === "WaitList" || r.reservationType === "StandbyList") continue;
+    const date = typeof r.bookingDateTime === "string" && /^\d{4}-\d{2}-\d{2}/.test(r.bookingDateTime) ? r.bookingDateTime.slice(0, 10) : null;
+    const wd = date ? weekday(date) : null;
+    const serviceId = clean(r.service?.id, 150);
+    if (serviceId && !services.has(serviceId)) {
+      services.set(serviceId, {
+        serviceId,
+        serviceName: clean(r.service?.name) || prevService.get(serviceId)?.serviceName || serviceId,
+        isEvent: prevService.get(serviceId)?.isEvent === true,
+        days: [],
+        lastSeenAt: stamp,
+      });
+    }
+    if (serviceId && wd !== null) {
+      const svc = services.get(serviceId)!;
+      // Days only from bookings for a service availability never showed.
+      if (!answersShowed(answers, serviceId)) svc.days = addDay(svc.days, wd);
+    }
+    const sectionId = clean(r.requestedSectionId, 150);
+    if (!sectionId) continue;
+    const had = sections.get(sectionId);
+    if (had) {
+      if (serviceId && !had.serviceIds.includes(serviceId)) had.serviceIds = [...had.serviceIds, serviceId];
+      continue;
+    }
+    const before = prevSection.get(sectionId);
+    const named = before && !before.nameUnknown ? before.sectionName : null;
+    sections.set(sectionId, {
+      sectionId,
+      sectionName: named ?? sectionId,
+      serviceIds: serviceId ? [serviceId] : [],
+      serviceDays: {},
+      ...(named ? {} : { nameUnknown: true }),
+      lastSeenAt: stamp,
+    });
+  }
+
+  // Not seen this time: kept only if VenueFlow uses it.
+  for (const id of keep.sectionIds) {
+    const before = prevSection.get(id);
+    if (before && !sections.has(id)) sections.set(id, { ...before, serviceIds: [...before.serviceIds] });
+  }
+  for (const id of keep.serviceIds) {
+    const before = prevService.get(id);
+    if (before && !services.has(id)) services.set(id, { ...before });
+  }
+
+  const byName = <T,>(name: (x: T) => string) => (a: T, b: T) =>
     name(a).localeCompare(name(b), "en", { sensitivity: "base" });
   return {
-    sections: [...sections.values()].sort(byName(s => s.sectionName)),
-    services: [...services.values()].sort(byName(s => s.serviceName)),
+    // Named areas first, then ones known only by ID.
+    sections: [...sections.values()].sort((a, b) => Number(!!a.nameUnknown) - Number(!!b.nameUnknown) || byName<CatalogSection>(s => s.sectionName)(a, b)),
+    services: [...services.values()].sort(byName<CatalogService>(s => s.serviceName)),
   };
+}
+
+function answersShowed(answers: AvailabilityDay[][], serviceId: string): boolean {
+  return answers.some(days => (Array.isArray(days) ? days : []).some(d => (Array.isArray(d?.availableServices) ? d.availableServices : []).some(s => clean(s?.serviceId, 150) === serviceId)));
 }
 
 export function catalogStatuses(list: ReservationStatus[]): CatalogStatus[] {
@@ -197,83 +271,95 @@ export function scanStart(today: string): string {
   return addDays(today, 1);
 }
 
-/** Two 14-day windows from the start day, for a party of 2 and then 1. */
+/** How far ahead a scan looks for a party of 2, and for a party of 1. */
+export const SCAN_WEEKS = 12;
+export const SMALL_PARTY_WEEKS = 4;
+
+/** 14-day windows from the start day: a party of 2 for SCAN_WEEKS, then a
+ *  party of 1 for SMALL_PARTY_WEEKS. */
 export function scanWindows(start: string): { startDate: string; endDate: string; partySize: number }[] {
-  const windows = [
-    { startDate: start, endDate: addDays(start, 13) },
-    { startDate: addDays(start, 14), endDate: addDays(start, 27) },
+  const windows = (weeks: number) => Array.from({ length: weeks / 2 }, (_, i) => ({ startDate: addDays(start, 14 * i), endDate: addDays(start, 14 * i + 13) }));
+  return [
+    ...windows(SCAN_WEEKS).map(w => ({ ...w, partySize: 2 })),
+    ...windows(SMALL_PARTY_WEEKS).map(w => ({ ...w, partySize: 1 })),
   ];
-  return [2, 1].flatMap(partySize => windows.map(w => ({ ...w, partySize })));
 }
 
-/** Read statuses, tags and four availability windows from `start`; return
- *  the new catalog and how many windows Now Book It refused. */
-export async function scanCatalog(client: PlatformClient, start: string, previous: NbiCatalog, now: Date = new Date()): Promise<NbiCatalog & { skippedWindows: number }> {
+/** The bookings a scan reads: 14 days back, then today and 13 days ahead. */
+export function bookingWindows(today: string): { startDate: string; endDate: string }[] {
+  return [
+    { startDate: addDays(today, -14), endDate: addDays(today, -1) },
+    { startDate: today, endDate: addDays(today, 13) },
+  ];
+}
+
+const refusedWindow = (e: unknown) => isNbiError(e) && (e.kind === "validation" || e.kind === "not_found");
+
+/** Read statuses, tags, availability and bookings; return the new catalog,
+ *  how many weeks ahead availability was read for, and whether bookings
+ *  could be read. `today` is the venue's own date. */
+export async function scanCatalog(
+  client: PlatformClient, today: string, previous: NbiCatalog, now: Date = new Date(),
+  keep: CatalogKeep = { sectionIds: [], serviceIds: [] },
+): Promise<NbiCatalog & { weeksRead: number; dropped: { sections: number; services: number } }> {
   const statuses = await client.getReservationStatuses();
   const tags = await client.getTags();
+  const start = scanStart(today);
   const answers: AvailabilityDay[][] = [];
-  let skippedWindows = 0;
+  let lastRead = start;
+  const stopped = new Set<number>();
   for (const [i, w] of scanWindows(start).entries()) {
+    if (stopped.has(w.partySize)) continue;
+    let days: AvailabilityDay[];
     try {
-      answers.push(await client.getAvailability({ ...w, includeDiaryOnlyTables: true, includeWalkInOnlyTables: true }));
+      days = await client.getAvailability({ ...w, includeDiaryOnlyTables: true, includeWalkInOnlyTables: true });
     } catch (e) {
-      // Only Now Book It saying no to this window; anything else (the key,
-      // the venue, Now Book It down) still fails the scan.
-      if (i === 0 || !isNbiError(e) || (e.kind !== "validation" && e.kind !== "not_found")) throw e;
-      skippedWindows++;
+      // The first window must work. A later one Now Book It refuses (past
+      // how far ahead it takes bookings, or a party of 1 it won't take)
+      // stops that party size; anything else (the key, the venue, Now Book
+      // It down) still fails the scan.
+      if (i === 0 || !refusedWindow(e)) throw e;
+      stopped.add(w.partySize);
+      continue;
+    }
+    answers.push(days);
+    const anything = days.some(d => Array.isArray(d?.availableServices) && d.availableServices.length > 0);
+    if (w.partySize === 2 && (anything || i === 0)) lastRead = w.endDate;
+    // Nothing at all in a later window: past the horizon, so stop asking.
+    if (!anything && i > 0) stopped.add(w.partySize);
+  }
+  const bookings: Reservation[] = [];
+  let bookingsRead = true;
+  for (const w of bookingWindows(today)) {
+    try {
+      bookings.push(...await client.listReservations(w));
+    } catch (e) {
+      // A key that may not list bookings (statuses and tags already worked
+      // with it, so a refusal here is about this list): availability is
+      // still enough. Now Book It down, or too busy, still fails the scan.
+      if (!isNbiError(e) || !["validation", "not_found", "auth", "permission", "not_implemented"].includes(e.kind)) throw e;
+      bookingsRead = false;
     }
   }
-  const { sections, services } = unionAvailability(answers, now, previous);
+  const { sections, services } = buildCatalog(answers, bookings, now, previous, keep);
+  const seen = new Set(sections.map(s => s.sectionId));
+  const seenSvc = new Set(services.map(s => s.serviceId));
   return {
     sections,
     services,
     statuses: catalogStatuses(statuses),
     tags: catalogTags(tags),
     scannedFrom: start,
-    scannedTo: addDays(start, 27),
-    skippedWindows,
+    scannedTo: lastRead,
+    bookingsRead,
+    weeksRead: Math.max(2, Math.round((daysBetween(start, lastRead) + 1) / 7)),
+    dropped: {
+      sections: previous.sections.filter(s => !seen.has(s.sectionId)).length,
+      services: previous.services.filter(s => !seenSvc.has(s.serviceId)).length,
+    },
   };
 }
 
-// ─── POS connection ──────────────────────────────────────────────────────────
-
-
-export function catalogPosStatuses(list: PosStatus[]): CatalogPosStatus[] {
-  const seen = new Set<string>();
-  const out: CatalogPosStatus[] = [];
-  for (const s of list) {
-    const name = typeof s?.name === "string" ? s.name.trim() : "";
-    if (!name || seen.has(name)) continue;
-    seen.add(name);
-    out.push({ name: name.slice(0, 100), code: typeof s.code === "string" ? s.code.slice(0, 40) : null, statusType: typeof s.statusType === "string" ? s.statusType.slice(0, 40) : null });
-  }
-  return out;
-}
-
-/**
- * Areas and their tables from one or more GET /Bookings/tables answers (each
- * lists only the tables free then, so several days are joined). Areas and
- * tables seen before but not now are kept, so a choice never loses its name.
- */
-export function posSectionsFrom(answers: PosSectionTables[][], previous: CatalogSection[], seenAt: string): CatalogSection[] {
-  const byId = new Map<string, CatalogSection>();
-  for (const p of previous) byId.set(p.sectionId, { ...p, tables: [...(p.tables ?? [])] });
-  for (const answer of answers) {
-    for (const sec of answer ?? []) {
-      const id = typeof sec?.sectionId === "string" ? sec.sectionId.trim() : "";
-      if (!id) continue;
-      const cur = byId.get(id) ?? { sectionId: id, sectionName: id, serviceIds: [], lastSeenAt: seenAt, tables: [] };
-      if (typeof sec.sectionName === "string" && sec.sectionName.trim()) cur.sectionName = sec.sectionName.trim().slice(0, 255);
-      cur.lastSeenAt = seenAt;
-      const tables = new Map((cur.tables ?? []).map(t => [t.id, t]));
-      for (const t of sec.tables ?? []) {
-        const tid = typeof t?._id === "string" ? t._id.trim() : "";
-        if (!tid) continue;
-        tables.set(tid, { id: tid, name: (typeof t.name === "string" && t.name.trim() ? t.name.trim() : tid).slice(0, 100), capacity: typeof t.capacity === "number" ? t.capacity : null, ...(t.walkinOnly ? { walkinOnly: true } : {}) });
-      }
-      cur.tables = [...tables.values()].sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true, sensitivity: "base" }));
-      byId.set(id, cur);
-    }
-  }
-  return [...byId.values()].sort((a, b) => a.sectionName.localeCompare(b.sectionName, "en", { sensitivity: "base" }));
+function daysBetween(a: string, b: string): number {
+  return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
 }

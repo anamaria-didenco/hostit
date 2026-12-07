@@ -23,8 +23,6 @@ import { ENV } from "./env";
 import { getSessionCookieOptions } from "./cookies";
 import { COOKIE_NAME, ONE_YEAR_MS } from "@shared/const";
 import { registerOldNbiWebhookGone } from "./oldNbiWebhook";
-import { registerPosHook } from "../nbi/posTwoWay";
-import { pullFromNbi } from "../nbi/jobs";
 import { startEnquiryReportScheduler } from "../enquiryReport";
 import { startXeroSyncScheduler } from "../xeroSync";
 // Custom migration runner. The stock drizzle migrator runs all journal
@@ -206,9 +204,6 @@ async function startServer() {
   // The older Now Book It connection's inbound webhook is switched off:
   // 410 Gone, nothing imported, nothing read (server/_core/oldNbiWebhook.ts).
   registerOldNbiWebhookGone(app);
-  // Now Book It (POS connection) calls here when a booking changes; the call
-  // is only a nudge: the booking is read back from Now Book It itself.
-  registerPosHook(app, (ownerId, bookingId) => pullFromNbi(ownerId, bookingId));
 
   app.use(express.json({ limit: "10mb" }));
   app.use(express.urlencoded({ limit: "10mb", extended: true }));

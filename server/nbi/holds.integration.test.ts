@@ -12,8 +12,9 @@ import { processNbiQueue } from "./jobs";
 
 /**
  * Now Book It with the organisation key: an area "held whole" takes one
- * booking per table (Now Book It seats a booking at one table, so a
- * function of 30 can't go in as one), a space can take more than one area,
+ * booking for the function's guests on a table join of every table there
+ * (or, for an area saved before joins were the only way, one booking per
+ * table), a space can take more than one area,
  * and Keep clear warns even when Now Book It refused the booking. Real
  * database, in-process fake Now Book It, invented data; skipped without
  * DATABASE_URL.
@@ -69,6 +70,12 @@ d("Now Book It, organisation key: holding whole areas (DB + fake)", () => {
     }).returning({ id: bookings.id });
     return b.id;
   }
+  /** Areas held one booking per table: Settings no longer saves this, but an
+   *  area held that way before keeps working until it's switched to a join. */
+  async function holdOldWay(holds: Record<string, number[]>) {
+    const areaHolds = Object.fromEntries(Object.entries(holds).map(([id, seats]) => [id, { seats, minutes: null }]));
+    await (await db()).update(nbiConnections).set({ areaHolds }).where(eq(nbiConnections.ownerId, OWNER));
+  }
   async function restaurantTakesBoth(keepClear = false) {
     await owner.nbi.saveMappings({
       expectedConnectionKey: KEY,
@@ -123,15 +130,12 @@ d("Now Book It, organisation key: holding whole areas (DB + fake)", () => {
     expect(mine.map(r => r.partySize).sort()).toEqual([15, 15]);
   });
 
-  it("an area held whole: one booking per table, biggest first, so every table of both areas is the function's", async () => {
+  it("an area held whole the older way: one booking per table, biggest first, so every table of both areas is the function's", async () => {
     await restaurantTakesBoth();
     const areas = await owner.nbi.listAreas();
     // The space's own area first, then the one it also takes.
     expect(areas.mappings.filter(m => m.spaceId === space.Restaurant).map(m => m.sectionId)).toEqual(["section_main", "section_courtyard"]);
-    await owner.nbi.saveAreaHolds({ expectedConnectionKey: KEY, holds: [
-      { sectionId: "section_main", seats: [2, 2, 4, 4, 6, 8] },
-      { sectionId: "section_courtyard", seats: [6, 4, 4, 2] },
-    ] });
+    await holdOldWay({ section_main: [2, 2, 4, 4, 6, 8], section_courtyard: [6, 4, 4, 2] });
     const id = await event();
     await drain();
     await drain();
@@ -154,7 +158,7 @@ d("Now Book It, organisation key: holding whole areas (DB + fake)", () => {
 
   it("a function longer than a Now Book It booking gets a second round, starting as the first ends", async () => {
     await restaurantTakesBoth();
-    await owner.nbi.saveAreaHolds({ expectedConnectionKey: KEY, holds: [{ sectionId: "section_main", seats: [2, 2, 4, 4, 6, 8] }] });
+    await holdOldWay({ section_main: [2, 2, 4, 4, 6, 8] });
     await (await db()).delete(nbiAreaMappings).where(and(eq(nbiAreaMappings.ownerId, OWNER), eq(nbiAreaMappings.sectionId, "section_courtyard")));
     await event({ eventEndDate: at(DAY, "22:00") });
     await drain();
@@ -168,7 +172,7 @@ d("Now Book It, organisation key: holding whole areas (DB + fake)", () => {
   it("a table a diner already has: every other table is held, with one alert for the area", async () => {
     await restaurantTakesBoth();
     await (await db()).delete(nbiAreaMappings).where(and(eq(nbiAreaMappings.ownerId, OWNER), eq(nbiAreaMappings.sectionId, "section_courtyard")));
-    await owner.nbi.saveAreaHolds({ expectedConnectionKey: KEY, holds: [{ sectionId: "section_main", seats: [2, 2, 4, 4, 6, 8] }] });
+    await holdOldWay({ section_main: [2, 2, 4, 4, 6, 8] });
     fake.seatDiner(`${DAY}T18:00:00`, ["table_6"]);
     await event();
     await drain();
@@ -189,7 +193,7 @@ d("Now Book It, organisation key: holding whole areas (DB + fake)", () => {
   it("moved, and Now Book It's bookings there are now shorter: the shorter length is learned and a later round added", async () => {
     await restaurantTakesBoth();
     await (await db()).delete(nbiAreaMappings).where(and(eq(nbiAreaMappings.ownerId, OWNER), eq(nbiAreaMappings.sectionId, "section_courtyard")));
-    await owner.nbi.saveAreaHolds({ expectedConnectionKey: KEY, holds: [{ sectionId: "section_main", seats: [2, 2, 4, 4, 6, 8] }] });
+    await holdOldWay({ section_main: [2, 2, 4, 4, 6, 8] });
     const id = await event();
     await drain();
     await drain();
@@ -236,27 +240,27 @@ d("Now Book It, organisation key: holding whole areas (DB + fake)", () => {
     expect(await alertsOf("nbi_conflict")).toEqual([]);
   });
 
-  it("switching an area from one booking per table to its table join leaves one booking on every table, and back", async () => {
+  it("switching an area held the older way to its table join leaves one booking on every table; going back is refused", async () => {
     addJoins();
     await restaurantTakesBoth();
     await (await db()).delete(nbiAreaMappings).where(and(eq(nbiAreaMappings.ownerId, OWNER), eq(nbiAreaMappings.sectionId, "section_courtyard")));
-    await owner.nbi.saveAreaHolds({ expectedConnectionKey: KEY, holds: [{ sectionId: "section_main", seats: [2, 2, 4, 4, 6, 8] }] });
+    await holdOldWay({ section_main: [2, 2, 4, 4, 6, 8] });
     await event();
     await drain();
     await drain();
     expect(fake.reservations().filter(r => r.status !== "X")).toHaveLength(6);
+    // Saving other things leaves it held the older way, as it was.
+    await expect(owner.nbi.saveAreaHolds({ expectedConnectionKey: KEY, holds: [{ sectionId: "section_main", seats: [2, 2, 4, 4, 6, 8] }] })).resolves.toMatchObject({ saved: 1 });
     await owner.nbi.saveAreaHolds({ expectedConnectionKey: KEY, holds: [{ sectionId: "section_main", seats: [26], join: true, joinMin: 9 }] });
     await drain();
     await drain();
     // 30 guests, more than the join seats: booked for 26.
     expect(fake.reservations().filter(r => r.status !== "X").map(r => r.partySize)).toEqual([26]);
     expect(heldAt("18:00")).toEqual(MAIN);
-    await owner.nbi.saveAreaHolds({ expectedConnectionKey: KEY, holds: [{ sectionId: "section_main", seats: [2, 2, 4, 4, 6, 8] }] });
-    await drain();
-    await drain();
-    expect(fake.reservations().filter(r => r.status !== "X").map(r => r.partySize).sort((a, b) => a - b)).toEqual([2, 2, 4, 4, 6, 8]);
-    expect(heldAt("18:00")).toEqual(MAIN);
     expect(await alertsOf("nbi_conflict")).toEqual([]);
+    await expect(owner.nbi.saveAreaHolds({ expectedConnectionKey: KEY, holds: [{ sectionId: "section_main", seats: [2, 2, 4, 4, 6, 8] }] }))
+      .rejects.toThrow(/Hold an area on a table join/);
+    expect((await owner.nbi.listAreas()).areaHolds.section_main).toMatchObject({ join: true, joinMin: 9 });
   });
 
   it("a table join with a table already booked: refused whole, with one alert that says how to check the join", async () => {
@@ -274,13 +278,15 @@ d("Now Book It, organisation key: holding whole areas (DB + fake)", () => {
     expect(alerts[0].body).toContain("Capacity 26, Min capacity 9, Available: Diary only");
   });
 
-  it("saving: a join takes one Capacity from 2 to 500 and a Min capacity no bigger; a table still seats at most 100", async () => {
+  it("saving: a join takes one Capacity from 2 to 500 and a Min capacity no bigger; no new one-booking-per-table areas", async () => {
     const save = (holds: { sectionId: string; seats: number[]; join?: boolean; joinMin?: number }[]) => owner.nbi.saveAreaHolds({ expectedConnectionKey: KEY, holds });
     await expect(save([{ sectionId: "section_main", seats: [20, 6], join: true, joinMin: 9 }])).rejects.toThrow(/seats on the table join/);
     await expect(save([{ sectionId: "section_main", seats: [1], join: true, joinMin: 1 }])).rejects.toThrow(/at least 2/);
     await expect(save([{ sectionId: "section_main", seats: [26], join: true }])).rejects.toThrow(/Min capacity/);
     await expect(save([{ sectionId: "section_main", seats: [26], join: true, joinMin: 30 }])).rejects.toThrow(/can't be more than the join seats/);
     await expect(save([{ sectionId: "section_main", seats: [150] }])).rejects.toThrow(/at most 100/);
+    // A new area can't be held one booking per table any more.
+    await expect(save([{ sectionId: "section_main", seats: [2, 4, 6] }])).rejects.toThrow(/Hold an area on a table join/);
     await expect(save([{ sectionId: "section_main", seats: [150], join: true, joinMin: 21 }])).resolves.toMatchObject({ saved: 1 });
   });
 

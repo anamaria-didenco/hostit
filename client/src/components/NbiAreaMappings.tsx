@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { AlertTriangle, RefreshCw } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { areasLoadAction, canRestoreDraft, describeVenue, saveAnswer } from "@/lib/nbiAreaDraft";
+import { areaLabel, setupSummary, weeksCovered } from "@/lib/nbiSetup";
 
 /**
  * Settings → Integrations → Now Book It → Areas.
@@ -13,8 +14,10 @@ import { areasLoadAction, canRestoreDraft, describeVenue, saveAnswer } from "@/l
  *
  * Now Book It can't block out an area or make a booking longer than its
  * service allows, so "Keep clear" and the extra time only steer VenueFlow's
- * own check. Holding a whole area (a booking per table) is set below, in
- * NbiAreaHolds. A space can also take more areas ("Its events also take").
+ * own check. Holding a whole area (one booking on its table join) is set
+ * below, in NbiAreaHolds. A space can also take more areas ("Its events also
+ * take"). "Your Now Book It set-up" lists what the last scan found: each
+ * area with the services that offer it, and on which days.
  */
 
 const HAND = "__hand__";
@@ -260,6 +263,8 @@ export default function NbiAreaMappings({ keySaved, onDirtyChange }: { keySaved:
   const staleNote = (lastSeenAt: string) =>
     fetchedAt && new Date(lastSeenAt).getTime() < fetchedAt - 60_000 ? ` (not seen since ${fmtDay(lastSeenAt)})` : "";
   const staleCount = rows.filter(r => r.stale).length;
+  const weeks = weeksCovered(data?.scannedFrom, data?.scannedTo);
+  const summary = setupSummary(sections, services);
   const saveBlocked = save.isPending || !dirty;
   const showCleared = cleared && !dirty;
 
@@ -281,9 +286,9 @@ export default function NbiAreaMappings({ keySaved, onDirtyChange }: { keySaved:
 
       <p className="font-dm text-[12px] text-ink/70">
         {!keySaved ? "Save your venue ID and API key above first."
-          : refresh.isPending ? "Looking at the next 4 weeks in Now Book It. This can take a few seconds."
+          : refresh.isPending ? "Looking at the next 12 weeks and recent bookings in Now Book It. This can take up to a minute."
           : data?.catalogFetchedAt
-            ? <>Lists last updated {fmtWhen(data.catalogFetchedAt)}. An area that's fully booked or closed for all of the next 4 weeks won't show &mdash; choose &ldquo;Enter an area ID&rdquo; for it.</>
+            ? <>Lists last updated {fmtWhen(data.catalogFetchedAt)}{weeks ? `, from the next ${weeks} weeks${data.bookingsRead ? " and recent bookings" : ""}` : ""}. An area with no free table and no bookings in that time won't show &mdash; choose &ldquo;Enter an area ID&rdquo; for it.</>
             : "Press “Get areas from Now Book It” to fill in the lists. VenueFlow only reads; nothing is booked."}
       </p>
       {result && (
@@ -291,6 +296,26 @@ export default function NbiAreaMappings({ keySaved, onDirtyChange }: { keySaved:
           className={`font-dm text-[13px] px-3 py-2 border rounded focus:outline-none ${result.ok ? "bg-green-50 border-green-200 text-green-900" : "bg-amber-50 border-amber-300 text-amber-900"}`}>
           {result.text}
         </p>
+      )}
+
+      {data?.catalogFetchedAt && summary.length > 0 && (
+        <details className="font-dm text-[13px] text-ink border border-gold/30 rounded bg-white/60 px-3 py-2">
+          <summary className="cursor-pointer min-h-[32px] flex items-center font-semibold">
+            Your Now Book It set-up ({summary.length} area{summary.length === 1 ? "" : "s"}, {services.length} service{services.length === 1 ? "" : "s"})
+          </summary>
+          <ul className="mt-2 space-y-1.5">
+            {summary.map(a => (
+              <li key={a.sectionId} className="min-w-0 break-words">
+                <span className="font-semibold">{a.area}</span>
+                {a.offers ? <>: {a.offers}</> : null}
+                {staleNote(sections.find(x => x.sectionId === a.sectionId)?.lastSeenAt ?? "")}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-[12px] text-ink/70">
+            Days are when Now Book It had a free table there (or a booking). Now Book It has no list of its areas, so this is what VenueFlow could see.
+          </p>
+        </details>
       )}
 
       <div className="font-dm text-[12px] text-ink/70 max-w-prose space-y-1">
@@ -368,7 +393,7 @@ export default function NbiAreaMappings({ keySaved, onDirtyChange }: { keySaved:
                     <option value="">Not sent to Now Book It</option>
                     {savedArea && <option value={savedArea.sectionId}>{savedArea.sectionName} (chosen earlier)</option>}
                     {sections.map(s => (
-                      <option key={s.sectionId} value={s.sectionId}>{s.sectionName}{staleNote(s.lastSeenAt)}</option>
+                      <option key={s.sectionId} value={s.sectionId}>{areaLabel(s)}{staleNote(s.lastSeenAt)}</option>
                     ))}
                     <option value={HAND}>Enter an area ID…</option>
                   </select>

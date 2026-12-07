@@ -154,9 +154,6 @@ export default function NbiEventPanel({ bookingId }: { bookingId: number }) {
                   {"holdLabel" in area && area.holdLabel ? <span className="font-normal text-muted-foreground"> · {area.holdLabel}</span> : null}
                 </div>
                 <Signal tone={st.tone} className="!whitespace-normal !font-semibold !text-[13px]">{st.text}</Signal>
-                {data.pos && l?.areaNote && (l.state === "live" || l.state === "pending") && (
-                  <p className="text-[12.5px] mt-1 text-muted-foreground">{l.areaNote}</p>
-                )}
                 {l?.state === "live" && l.refused && live && (
                   <p className="text-[13px] mt-1" style={{ color: SIG.amber }}>Not changed: {l.lastError ?? "Now Book It refused the change."}</p>
                 )}
@@ -207,7 +204,6 @@ export default function NbiEventPanel({ bookingId }: { bookingId: number }) {
           {plan.warnings.map(w => <li key={w}>{w}</li>)}
         </ul>
       )}
-      {data.pos && <NbiPosEventFields bookingId={bookingId} pos={data.pos} onSaved={refresh} />}
       {others.length > 0 && (
         <ul className="m-0 mt-2 p-0 list-none font-sans text-[12.5px] text-muted-foreground" aria-label="Other Now Book It bookings">
           {others.map(l => (
@@ -236,9 +232,7 @@ export default function NbiEventPanel({ bookingId }: { bookingId: number }) {
         )}
       </div>
       <p id={`${uid}-check-help`} className="font-sans text-[12px] text-muted-foreground mt-1">
-        {live && data.pos
-          ? "Check shows what sending would do, without changing anything in Now Book It. Send now sends any change straight away."
-          : live
+        {live
           ? "Check asks Now Book It how this event stands, including whether its keep-clear areas can still be booked online. It never changes anything in Now Book It. Send now sends any change straight away."
           : "Check asks Now Book It whether there's room, without sending anything."}
       </p>
@@ -271,67 +265,5 @@ export default function NbiEventPanel({ bookingId }: { bookingId: number }) {
         </details>
       )}
     </Card>
-  );
-}
-
-type PosFields = { notes: string; tableIds: string[] | null; sections: { sectionId: string; sectionName: string; tables: { id: string; name: string; capacity: number | null }[] }[] };
-
-/** POS key (the Function Tracker way): notes that appear on this event's
- *  Now Book It booking, and tables for this event only. */
-function NbiPosEventFields({ bookingId, pos, onSaved }: { bookingId: number; pos: PosFields; onSaved: () => void }) {
-  const uid = useId();
-  const [notes, setNotes] = useState(pos.notes);
-  const [own, setOwn] = useState(pos.tableIds !== null);
-  const [tables, setTables] = useState<string[]>(pos.tableIds ?? []);
-  useEffect(() => { setNotes(pos.notes); setOwn(pos.tableIds !== null); setTables(pos.tableIds ?? []); }, [pos.notes, JSON.stringify(pos.tableIds)]);
-  const save = trpc.nbi.setEventNbi.useMutation({
-    onSuccess: () => { toast.success("Saved. Now Book It is updated with it."); onSaved(); },
-    onError: (e) => toast.error(e.message || "Couldn't save. Try again."),
-  });
-  const dirty = notes !== pos.notes || own !== (pos.tableIds !== null) || (own && JSON.stringify([...tables].sort()) !== JSON.stringify([...(pos.tableIds ?? [])].sort()));
-  const onSave = () => {
-    if (own && tables.length === 0) { toast.error("Pick at least one table, or use its spaces' tables."); return; }
-    save.mutate({ bookingId, notes: notes.trim() ? notes : null, tableIds: own ? tables : null });
-  };
-  return (
-    <div className="mt-3 pt-3 border-t border-border space-y-2 font-sans">
-      <div>
-        <label htmlFor={`${uid}-notes`} className="block text-[13px] font-semibold text-foreground">Now Book It notes</label>
-        <textarea id={`${uid}-notes`} value={notes} onChange={e => setNotes(e.target.value)} maxLength={600} rows={2}
-          aria-describedby={`${uid}-notes-help`}
-          className="mt-1 w-full min-h-[44px] rounded-[6px] border border-border bg-background px-2.5 py-2 text-[13px] text-foreground" />
-        <p id={`${uid}-notes-help`} className="text-[12px] text-muted-foreground">Shown on the booking in Now Book It, for the floor team.</p>
-      </div>
-      <fieldset className="min-w-0">
-        <legend className="text-[13px] font-semibold text-foreground">Tables</legend>
-        <label className="flex items-center gap-2 min-h-[44px] text-[13px] cursor-pointer">
-          <input type="radio" name={`${uid}-tables`} checked={!own} onChange={() => setOwn(false)} className="w-4 h-4" />
-          Its spaces&rsquo; tables (Settings → Integrations → Now Book It)
-        </label>
-        <label className="flex items-center gap-2 min-h-[44px] text-[13px] cursor-pointer">
-          <input type="radio" name={`${uid}-tables`} checked={own} onChange={() => setOwn(true)} className="w-4 h-4" />
-          Choose tables for this event
-        </label>
-        {own && (pos.sections.length === 0 ? (
-          <p className="text-[12.5px] text-muted-foreground">No tables yet: refresh the areas in Settings → Integrations → Now Book It.</p>
-        ) : pos.sections.map(sec => (
-          <div key={sec.sectionId} className="mt-1">
-            <p className="text-[12.5px] font-semibold text-muted-foreground m-0">{sec.sectionName}</p>
-            <div className="grid grid-cols-3 sm:grid-cols-4 gap-x-2">
-              {sec.tables.map(t => (
-                <label key={t.id} className="flex items-center gap-2 min-h-[44px] text-[13px] cursor-pointer">
-                  <input type="checkbox" checked={tables.includes(t.id)} className="w-4 h-4"
-                    onChange={e => setTables(cur => e.target.checked ? [...new Set([...cur, t.id])] : cur.filter(x => x !== t.id))} />
-                  {t.name}
-                </label>
-              ))}
-            </div>
-          </div>
-        )))}
-      </fieldset>
-      <button type="button" disabled={!dirty || save.isPending} onClick={onSave} className={BTN_SM}>
-        {save.isPending ? "Saving…" : "Save notes and tables"}
-      </button>
-    </div>
   );
 }

@@ -248,16 +248,33 @@ d("Now Book It connection settings (DB + fake Now Book It)", () => {
     expect((await owner.nbi.testConnection()).ok).toBe(true);
   });
 
-  it("finds the venue's areas over the next 4 weeks", async () => {
+  it("finds the venue's areas over the next 12 weeks and on recent bookings", async () => {
     const r = await owner.nbi.refreshAreas();
     expect(r).toMatchObject({ ok: true, sectionCount: 4, serviceCount: 3 });
-    expect(r.message).toMatch(/^Found 4 areas and 3 services in Now Book It for the next 4 weeks/);
+    expect(r.message).toBe("Found 4 areas and 3 services in the next 12 weeks and on recent bookings.");
     const areas = await owner.nbi.listAreas();
     expect(areas.sections.map(s => s.sectionName)).toEqual(["Bar Leaners", "Courtyard", "Main Dining", "Private Room"]);
+    expect(areas.sections.find(s => s.sectionId === "section_main")!.serviceDays!.service_dinner).toEqual([0, 2, 3, 4, 5, 6]);
+    expect(areas.bookingsRead).toBe(true);
     expect(areas.spaces.map(s => s.name)).toEqual(["Courtyard Garden", "Function Room", "Restaurant"]); // active only
     expect(areas.defaultBufferMinutes).toBe(45);
     expect(areas.catalogFetchedAt).toBeInstanceOf(Date);
-    expect(fake.requests.filter(q => q.path.endsWith("/availability")).map(q => q.query.partySize)).toEqual(["2", "2", "1", "1"]);
+    expect(fake.requests.filter(q => q.path.endsWith("/availability")).map(q => q.query.partySize)).toEqual(["2", "2", "2", "2", "2", "2", "1", "1"]);
+    expect(fake.writes()).toEqual([]);
+  });
+
+  it("a later scan drops an area that's gone, but keeps one a space uses, and says so", async () => {
+    await owner.nbi.refreshAreas();
+    await saveAreas({ rows: [{ spaceId: space["Restaurant"], sectionId: "section_private", serviceId: null, keepClear: false, setupMinutes: 0, packdownMinutes: 0 }] });
+    // The bar and the private room close in Now Book It.
+    const v = fake.venue()!;
+    v.sections = v.sections.filter(s => s.id !== "section_bar" && s.id !== "section_private");
+    const r = await owner.nbi.refreshAreas();
+    expect(r.message).toBe("Found 2 areas and 2 services in the next 12 weeks and on recent bookings. 1 area no longer in Now Book It was taken off the list. 1 area your spaces use wasn't seen: check it below.");
+    const areas = await owner.nbi.listAreas();
+    expect(areas.sections.map(s => s.sectionName)).toEqual(["Courtyard", "Main Dining", "Private Room"]);
+    const priv = areas.sections.find(s => s.sectionId === "section_private")!;
+    expect(new Date(priv.lastSeenAt).getTime()).toBeLessThan(new Date(areas.catalogFetchedAt!).getTime());
     expect(fake.writes()).toEqual([]);
   });
 
