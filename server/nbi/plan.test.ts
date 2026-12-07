@@ -493,25 +493,44 @@ describe("planNbi: areas held whole (one booking per table)", () => {
     expect(p.warnings.some(w => w.includes("held only until"))).toBe(false);
   });
 
-  it("a table join: one booking the size of the join, per round, said as the join", () => {
-    const join = { section_courtyard: { seats: [40], minutes: null, join: true as const } };
+  it("a table join: one booking for the area's guests, which only the join can seat", () => {
+    const join = { section_courtyard: { seats: [60], minutes: null, join: true as const, joinMin: 9 } };
     const p = planNbi(input({ areaHolds: join }));
     expect(p.reservations.map(r => [r.linkKey, r.partySize])).toEqual([["section:section_courtyard#0.0", 40]]);
-    expect(p.reservations[0].hold).toEqual({ table: 1, of: 1, round: 1, rounds: 1, seats: 40, join: true });
-    expect(p.reservations[0].fields.notesBody).toContain("Courtyard held for the function on its table join (40 seats)");
-    expect(p.message).toContain("all of Courtyard on its table join");
-    expect(p.warnings.some(w => w.includes("fewer than"))).toBe(false);
+    expect(p.reservations[0].hold).toEqual({ table: 1, of: 1, round: 1, rounds: 1, seats: 40, join: { min: 9, cap: 60 } });
+    expect(p.reservations[0].fields.notesBody).toContain("40 guests");
+    expect(p.reservations[0].fields.notesBody).toContain("Courtyard held for the function on its table join");
+    expect(p.message).toContain("all of Courtyard on its table join (40 guests)");
+    expect(p.warnings.some(w => w.includes("table join"))).toBe(false);
     // Longer than a booking there: one join booking per round.
-    const long = planNbi(input({ areaHolds: { section_courtyard: { seats: [40], minutes: 120, join: true as const } } }));
+    const long = planNbi(input({ areaHolds: { section_courtyard: { seats: [60], minutes: 120, join: true as const, joinMin: 9 } } }));
     expect(long.reservations.map(r => [r.linkKey, r.startTime, r.partySize])).toEqual([
       ["section:section_courtyard#0.0", "18:00:00", 40], ["section:section_courtyard#1.0", "20:00:00", 40], ["section:section_courtyard#2.0", "22:00:00", 40],
     ]);
-    expect(long.message).toContain("all of Courtyard on its table join (3 bookings)");
+    expect(long.message).toContain("all of Courtyard on its table join (40 guests, 3 bookings)");
   });
 
-  it("readAreaHolds keeps a join's one capacity (up to 500) and drops anything else stored with it", () => {
-    expect(readAreaHolds({ a: { seats: [40, 2], minutes: 90, join: true }, b: { seats: [600], join: true }, c: { seats: [150], minutes: null } }))
-      .toEqual({ a: { seats: [40], minutes: 90, join: true }, c: { seats: [150], minutes: null } });
+  it("a table join: never fewer than its Min capacity, never more than it seats, and said", () => {
+    const small = planNbi(input({ booking: booking({ guestCount: 6 }), areaHolds: { section_courtyard: { seats: [30], minutes: null, join: true as const, joinMin: 9 } } }));
+    expect(small.reservations.map(r => r.partySize)).toEqual([9]);
+    expect(small.warnings).toContain("Courtyard: 6 guests, fewer than the smallest party its table join takes, so its booking is for 9 (the join's Min capacity).");
+    const big = planNbi(input({ areaHolds: { section_courtyard: { seats: [30], minutes: null, join: true as const, joinMin: 9 } } }));
+    expect(big.reservations.map(r => r.partySize)).toEqual([30]);
+    expect(big.warnings).toContain("Courtyard: 40 guests, more than its table join seats, so its booking is for 30.");
+  });
+
+  it("readAreaHolds keeps a join's one Capacity (up to 500) and its Min capacity", () => {
+    expect(readAreaHolds({
+      a: { seats: [40, 2], minutes: 90, join: true, joinMin: 9 },
+      b: { seats: [600], join: true },
+      c: { seats: [150], minutes: null },
+      d: { seats: [20], join: true, joinMin: 50 },
+    })).toEqual({
+      a: { seats: [40], minutes: 90, join: true, joinMin: 9 },
+      c: { seats: [150], minutes: null },
+      // A Min capacity that doesn't fit: the whole join.
+      d: { seats: [20], minutes: null, join: true, joinMin: 20 },
+    });
   });
 
   it("an area not held whole is planned exactly as before, beside one that is", () => {

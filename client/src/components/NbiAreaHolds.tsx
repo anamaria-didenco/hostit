@@ -6,7 +6,8 @@ import { trpc } from "@/lib/trpc";
  * Settings → Integrations → Now Book It (organisation key) → Hold whole areas.
  * A function that takes over an area is booked one of two ways:
  * - on a table join the owner set up once in Now Book It covering every table
- *   of the area: one booking the size of the join, which only the join seats;
+ *   of the area: one booking for the function's guests (never fewer than the
+ *   join's Min capacity, so only the join can seat it);
  * - or one booking per table, biggest first (the owner types the seats at
  *   each table once).
  */
@@ -18,15 +19,17 @@ const MAX_TABLES = 60;
 const MAX_JOIN = 500;
 
 type Mode = "join" | "tables";
-type Draft = Record<string, { on: boolean; mode: Mode; seats: string; joinSeats: string }>;
+type Draft = Record<string, { on: boolean; mode: Mode; seats: string; joinSeats: string; joinMin: string }>;
 
-/** "40" → 40, or why not. */
-export function parseJoinSeats(text: string): { seats: number | null; error: string | null } {
-  const t = text.trim();
-  if (!t) return { seats: null, error: "Enter the seats on the table join, for example 40." };
-  const n = Number(t);
-  if (!Number.isInteger(n) || n < 2 || n > MAX_JOIN) return { seats: null, error: `Use a whole number from 2 to ${MAX_JOIN}: the Capacity you gave the join in Now Book It.` };
-  return { seats: n, error: null };
+/** The join's Capacity and Min capacity as typed ("26", "9"), or what's wrong with which. */
+export function parseJoin(cap: string, min: string): { cap: number | null; min: number | null; error: string | null; field: "cap" | "min" | null } {
+  const c = Number(cap.trim());
+  if (!cap.trim()) return { cap: null, min: null, error: "Enter the join's Capacity: the most it seats, for example 26.", field: "cap" };
+  if (!Number.isInteger(c) || c < 2 || c > MAX_JOIN) return { cap: null, min: null, error: `Capacity: use a whole number from 2 to ${MAX_JOIN}.`, field: "cap" };
+  const m = Number(min.trim());
+  if (!min.trim()) return { cap: c, min: null, error: "Enter the join's Min capacity: one more than the biggest single table here.", field: "min" };
+  if (!Number.isInteger(m) || m < 1 || m > c) return { cap: c, min: null, error: `Min capacity: use a whole number from 1 to ${c} (the Capacity).`, field: "min" };
+  return { cap: c, min: m, error: null, field: null };
 }
 
 /** "2, 2, 4 6" → [2, 2, 4, 6], or why not. */
@@ -63,8 +66,8 @@ export default function NbiAreaHolds() {
     for (const a of areas) {
       const h = data?.areaHolds?.[a.sectionId];
       out[a.sectionId] = h?.join
-        ? { on: true, mode: "join", seats: "", joinSeats: String(h.seats[0] ?? "") }
-        : { on: !!h, mode: h ? "tables" : "join", seats: h ? h.seats.join(", ") : "", joinSeats: "" };
+        ? { on: true, mode: "join", seats: "", joinSeats: String(h.seats[0] ?? ""), joinMin: String(h.joinMin ?? "") }
+        : { on: !!h, mode: h ? "tables" : "join", seats: h ? h.seats.join(", ") : "", joinSeats: "", joinMin: "" };
     }
     return out;
   }, [areas, data]);
@@ -91,9 +94,14 @@ export default function NbiAreaHolds() {
   const errorFor = (sectionId: string) => {
     const c = current[sectionId];
     if (!c?.on) return null;
-    return c.mode === "join" ? parseJoinSeats(c.joinSeats).error : parseSeats(c.seats).error;
+    return c.mode === "join" ? parseJoin(c.joinSeats, c.joinMin).error : parseSeats(c.seats).error;
   };
-  const fieldId = (sectionId: string) => `${uid}-${current[sectionId]?.mode === "join" ? "join" : "seats"}-${sectionId}`;
+  // The field to fix first: the one in error (or the first one shown).
+  const fieldId = (sectionId: string) => {
+    const c = current[sectionId];
+    if (c?.mode !== "join") return `${uid}-seats-${sectionId}`;
+    return parseJoin(c.joinSeats, c.joinMin).field === "min" ? `${uid}-jmin-${sectionId}` : `${uid}-join-${sectionId}`;
+  };
 
   const onSave = () => {
     if (save.isPending || !dirty) return;
@@ -107,8 +115,9 @@ export default function NbiAreaHolds() {
       expectedConnectionKey: data.connectionKey ?? null,
       holds: areas.filter(a => current[a.sectionId]?.on).map(a => {
         const c = current[a.sectionId];
+        const j = parseJoin(c.joinSeats, c.joinMin);
         return c.mode === "join"
-          ? { sectionId: a.sectionId, seats: [parseJoinSeats(c.joinSeats).seats!], join: true }
+          ? { sectionId: a.sectionId, seats: [j.cap!], join: true, joinMin: j.min! }
           : { sectionId: a.sectionId, seats: parseSeats(c.seats).seats };
       }),
     });
@@ -120,16 +129,16 @@ export default function NbiAreaHolds() {
       <div className="max-w-prose">
         <h3 id={`${uid}-h`} className="font-cormorant text-lg font-semibold text-ink">Hold whole areas</h3>
         <p className="font-dm text-[12px] text-ink/70">
-          For an area held whole, a confirmed event takes every table there, so nobody can book it online. VenueFlow does it with one booking on the area&rsquo;s table join in Now Book It, or with one booking for each table. If the event runs longer than Now Book It&rsquo;s usual booking there, VenueFlow adds more rounds of bookings to cover it.
+          For an area held whole, a confirmed event takes every table there, so nobody can book it online. Best: one booking for the event&rsquo;s guests on a table join of the whole area, set up once in Now Book It. Or one booking for each table. Now Book It decides how long a booking lasts: if the event runs longer, VenueFlow adds another booking straight after.
         </p>
       </div>
       <div className="space-y-3">
         {areas.map(a => {
-          const c = current[a.sectionId] ?? { on: false, mode: "join" as Mode, seats: "", joinSeats: "" };
+          const c = current[a.sectionId] ?? { on: false, mode: "join" as Mode, seats: "", joinSeats: "", joinMin: "" };
           const err = errorFor(a.sectionId);
           const minutes = data.areaHolds?.[a.sectionId]?.minutes ?? null;
           const parsed = c.on && c.mode === "tables" && !err ? parseSeats(c.seats).seats : [];
-          const joinN = c.on && c.mode === "join" && !err ? parseJoinSeats(c.joinSeats).seats : null;
+          const j = c.on && c.mode === "join" ? parseJoin(c.joinSeats, c.joinMin) : null;
           const rounds = minutes ? ` Now Book It makes a booking here ${minutes} minutes long, so a longer function gets more rounds.` : "";
           const id = fieldId(a.sectionId);
           return (
@@ -155,16 +164,27 @@ export default function NbiAreaHolds() {
                     ))}
                   </fieldset>
                   {c.mode === "join" ? (
-                    <div className="min-w-0">
-                      <label htmlFor={id} className={LABEL}>Seats on the table join</label>
-                      <input id={id} value={c.joinSeats} onChange={e => set(a.sectionId, { joinSeats: e.target.value })}
-                        placeholder="e.g. 40" inputMode="numeric" autoComplete="off"
-                        aria-invalid={!!err} aria-describedby={`${id}-help${err ? ` ${id}-err` : ""}`}
-                        className={`${FIELD} sm:max-w-[12rem]`} />
-                      <p id={`${id}-help`} className="font-dm text-[12px] text-ink/70 mt-1">
-                        Set the join up once in Now Book It: Settings &rarr; Tables &rarr; Layouts &rarr; {a.name}&rsquo;s layout &rarr; Table Joins &rarr; Add table join. Tick every table, then Priority 1, Capacity {joinN ?? "these seats"}, Min capacity the same, Available: Diary only. Each function then goes in as one booking of {joinN ?? "that many"}, which only the join can seat.{rounds}
+                    <div className="min-w-0 space-y-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="min-w-0">
+                          <label htmlFor={`${uid}-join-${a.sectionId}`} className={LABEL}>Capacity (the most it seats)</label>
+                          <input id={`${uid}-join-${a.sectionId}`} value={c.joinSeats} onChange={e => set(a.sectionId, { joinSeats: e.target.value })}
+                            placeholder="e.g. 26" inputMode="numeric" autoComplete="off"
+                            aria-invalid={j?.field === "cap" || undefined} aria-describedby={`${uid}-jhelp-${a.sectionId}${j?.field === "cap" ? ` ${uid}-jerr-${a.sectionId}` : ""}`}
+                            className={FIELD} />
+                        </div>
+                        <div className="min-w-0">
+                          <label htmlFor={`${uid}-jmin-${a.sectionId}`} className={LABEL}>Min capacity (the smallest party)</label>
+                          <input id={`${uid}-jmin-${a.sectionId}`} value={c.joinMin} onChange={e => set(a.sectionId, { joinMin: e.target.value })}
+                            placeholder="e.g. 9" inputMode="numeric" autoComplete="off"
+                            aria-invalid={j?.field === "min" || undefined} aria-describedby={`${uid}-jhelp-${a.sectionId}${j?.field === "min" ? ` ${uid}-jerr-${a.sectionId}` : ""}`}
+                            className={FIELD} />
+                        </div>
+                      </div>
+                      {err && <p id={`${uid}-jerr-${a.sectionId}`} className="font-dm text-[12px] text-red-700">{err}</p>}
+                      <p id={`${uid}-jhelp-${a.sectionId}`} className="font-dm text-[12px] text-ink/70">
+                        Set the join up once in Now Book It: Settings &rarr; Tables &rarr; Layouts &rarr; {a.name}&rsquo;s layout &rarr; Table Joins &rarr; Add table join. Tick every table, then Priority 1, the same Capacity and Min capacity as here, and Available: Diary only. Make the Min capacity one more than the biggest single table in {a.name}: Now Book It only uses a join when no single table fits. Each function then goes in as one booking for its guests (never fewer than {j?.min ?? "the Min capacity"}), with every table of {a.name} joined to it.{rounds}
                       </p>
-                      {err && <p id={`${id}-err`} className="font-dm text-[12px] text-red-700 mt-1">{err}</p>}
                     </div>
                   ) : (
                     <div className="min-w-0">
