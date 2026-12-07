@@ -4773,6 +4773,11 @@ export default function Dashboard() {
                       // (reason recorded, so Reports' lost-reason split stays true).
                       onCloseAsLost={(ids: number[]) => bulkUpdateStatusMut.mutate({ ids, status: 'lost', lostReason: 'other', lostReasonNote: 'Event date passed without a booking' })}
                       closing={bulkUpdateStatusMut.isPending}
+                      onDismissPartial={(ids: number[]) => {
+                        bulkUpdateStatusMut.mutate({ ids, status: 'lost', lostReason: 'other', lostReasonNote: "Didn't finish the enquiry form" });
+                        ids.forEach(id => markLeadAlertsRead.mutate({ leadId: id }));
+                      }}
+                      dismissingIds={bulkUpdateStatusMut.isPending ? new Set(bulkUpdateStatusMut.variables?.ids ?? []) : undefined}
                       labels={{
                         status: (k: string) => getStatusInfo(k).label,
                         space: (id: number) => (spaces ?? []).find((sp: any) => Number(sp?.id) === id)?.name,
