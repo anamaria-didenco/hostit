@@ -494,9 +494,9 @@ function holdAreaOf(linkKey: string): string | null {
   return m ? m[1] : null;
 }
 
-/** "table 2 of 6", or "the table join" for an area booked on its join. */
-function heldWhat(h: NonNullable<DesiredReservation["hold"]>): string {
-  return h.join ? "the table join" : `table ${h.table} of ${h.of}`;
+/** "table 2 of 6 (4 seats)", or "the table join (20 guests)" for an area booked on its join. */
+function heldWhat(h: NonNullable<DesiredReservation["hold"]>, party: number): string {
+  return h.join ? `the table join (${party} guests)` : `table ${h.table} of ${h.of} (${party} seats)`;
 }
 
 async function alertRefused(run: Run, d: DesiredReservation, r: Refusal, doing: string) {
@@ -507,7 +507,7 @@ async function alertRefused(run: Run, d: DesiredReservation, r: Refusal, doing: 
     await raiseNbiAlert(run.ctx.ownerId, {
       kind: NBI_ALERT_KINDS.conflict,
       title: `Now Book It couldn't put ${midSentence(run.who)} on ${d.sectionName}'s table join (${dayLabel(run.plan.reservations[0]?.date ?? d.date)})`,
-      body: `${r.text}\n\nNow Book It gives the join only when every table in it is free and it seats ${d.partySize}. What to do: in Now Book It, check the join (Settings → Tables → Layouts → ${d.sectionName}'s layout → Table Joins: every table ticked, Capacity ${d.partySize}, Available: Diary only) and move any booking on its tables. Then open the event in VenueFlow and press "Send now".`,
+      body: `${r.text}\n\nNow Book It gives the join only when every table in it is free, and only to a party of ${d.hold.join.min} to ${d.hold.join.cap}. What to do: in Now Book It, check the join (Settings → Tables → Layouts → ${d.sectionName}'s layout → Table Joins: every table ticked, Capacity ${d.hold.join.cap}, Min capacity ${d.hold.join.min}, Available: Diary only) and move any booking on its tables. Then open the event in VenueFlow and press "Send now".`,
       bookingId: b?.id ?? null,
       dedupe: [run.plan.bookingId, d.sectionId, "hold", doing],
     }, { refresh: true, reopen: true });
@@ -859,7 +859,7 @@ async function create(run: Run, d: DesiredReservation, existing: NbiLink | null)
   run.touched.add(d.linkKey);
   const off = slot.time !== d.startTime ? ` (Now Book It's nearest time to ${timeLabel(d.startTime)})` : "";
   run.lines.push({ action: "create", outcome: "ok", linkId: link.id, summary: d.hold
-    ? `${say(d)} · held ${heldWhat(d.hold)} (${d.partySize} seats) at ${timeLabel(slot.time)}${off} (ref ${res.bookingRef ?? res.id})`
+    ? `${say(d)} · held ${heldWhat(d.hold, d.partySize)} at ${timeLabel(slot.time)}${off} (ref ${res.bookingRef ?? res.id})`
     : `${say(d)} · added ${d.partySize} guests at ${timeLabel(slot.time)}${off} (ref ${res.bookingRef ?? res.id})` });
   if (d.hold && res.durationMinutes) await learnHoldMinutes(run, d.sectionId, res.durationMinutes);
   await settleNbiAlert(ctx.ownerId, NBI_ALERT_KINDS.conflict, run.plan.bookingId, d.sectionId, d.hash, "add");
@@ -1913,7 +1913,7 @@ async function previewRun(run: Run) {
     }
     const off = found.slot.time !== d.startTime ? ` (Now Book It's nearest time to ${timeLabel(d.startTime)})` : "";
     would(d.hold
-      ? `${say(d)} · would hold ${heldWhat(d.hold)} (${d.partySize} seats) at ${timeLabel(found.slot.time)}${off}${d.fields.statusId ? ", confirmed" : ""}`
+      ? `${say(d)} · would hold ${heldWhat(d.hold, d.partySize)} at ${timeLabel(found.slot.time)}${off}${d.fields.statusId ? ", confirmed" : ""}`
       : `${say(d)} · would add ${d.partySize} guests at ${timeLabel(found.slot.time)}${off}${d.fields.statusId ? ", confirmed" : ""}`);
     if (d.keepClear) await checkArea(run, d, null);
   }

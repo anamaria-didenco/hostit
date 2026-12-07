@@ -31,10 +31,23 @@ export interface FakeTable {
   walkInOnly?: boolean;
 }
 
+/** A table join set up in the layout: offered only once no single table can
+ *  seat the party, to a party from `minCapacity` to `capacity`, lowest
+ *  priority first, and only when every table in it is free. */
+export interface FakeJoin {
+  tableIds: string[];
+  capacity: number;
+  minCapacity: number;
+  priority?: number;
+  diaryOnly?: boolean;
+}
+
 export interface FakeSection {
   id: string;
   name: string;
   tables: FakeTable[];
+  /** Table joins. Without any, tables are pushed together largest first. */
+  joins?: FakeJoin[];
 }
 
 export interface FakeService {
@@ -279,6 +292,13 @@ export function createFakeNbi(opts: FakeNbiOptions = {}) {
     const free = section.tables.filter(t => !busy.has(t.id) && (!t.diaryOnly || flags.diary) && (!t.walkInOnly || flags.walkIn));
     const single = free.filter(t => (t.minCapacity ?? 1) <= party && t.capacity >= party).sort((a, b) => a.capacity - b.capacity)[0];
     if (single) return [single.id];
+    // The layout's table joins, when it has any: one every table of which is free.
+    if (section.joins?.length) {
+      const join = [...section.joins]
+        .filter(j => (!j.diaryOnly || flags.diary) && j.minCapacity <= party && j.capacity >= party && j.tableIds.every(id => !busy.has(id)))
+        .sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99))[0];
+      return join ? [...join.tableIds] : null;
+    }
     // Push tables together, largest first.
     const chosen: FakeTable[] = [];
     let seats = 0;
