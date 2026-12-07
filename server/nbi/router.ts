@@ -372,11 +372,23 @@ export const nbiRouter = router({
     }
     const { row, client } = ready;
     const previous = readCatalog(row.catalog);
+    // What spaces use (for this venue and system) stays listed even if this
+    // scan doesn't see it, so the owner can check it.
+    const db = await getDb();
+    const key = nbiConnectionKey(row);
+    const used = db && key ? await db.select({ sectionId: nbiAreaMappings.sectionId, serviceId: nbiAreaMappings.serviceId }).from(nbiAreaMappings)
+      .where(and(eq(nbiAreaMappings.ownerId, ownerId), eq(nbiAreaMappings.connectionKey, key))) : [];
+    const keep = {
+      sectionIds: new Set([...used.map(u => u.sectionId), ...Object.keys(readAreaHolds(row.areaHolds))]),
+      serviceIds: new Set(used.map(u => u.serviceId).filter((x): x is string => !!x)),
+    };
     let catalog: NbiCatalog;
-    let skippedWindows = 0;
+    let weeksRead = 0;
+    let dropped = { sections: 0, services: 0 };
+    const scannedAt = new Date();
     try {
-      const scanned = await scanCatalog(client, scanStart(venueToday(await venueTz(ownerId))), previous);
-      ({ skippedWindows, ...catalog } = scanned);
+      const scanned = await scanCatalog(client, venueToday(await venueTz(ownerId)), previous, scannedAt, keep);
+      ({ weeksRead, dropped, ...catalog } = scanned);
     } catch (e) {
       logFailure("area scan", ownerId, e);
       const f = describeFailure(e, row.venueId);
@@ -391,11 +403,19 @@ export const nbiRouter = router({
       patch.lastTestedAt = new Date();
     }
     if (!(await saveConnectionIfUnchanged(row, patch))) return scanOvertaken(ownerId);
-    const seenNow = catalog.sections.filter(s => !previous.sections.some(p => p.sectionId === s.sectionId && p.lastSeenAt === s.lastSeenAt)).length;
-    const partly = skippedWindows ? " Now Book It wouldn't show some of those days, so an area may be missing: enter its ID by hand if so." : "";
-    const message = catalog.sections.length === 0
-      ? `Now Book It didn't show any areas for the next 4 weeks. If you know an area's ID, enter it by hand.${skippedWindows ? " (Now Book It wouldn't show some of those days.)" : ""}`
-      : `Found ${seenNow} area${seenNow === 1 ? "" : "s"} and ${catalog.services.length} service${catalog.services.length === 1 ? "" : "s"} in Now Book It for the next 4 weeks${fresh && previous.sections.length ? ` (${fresh} new)` : ""}.${partly}`;
+    const stamp = scannedAt.toISOString();
+    const seen = catalog.sections.filter(s => s.lastSeenAt === stamp);
+    const missing = catalog.sections.filter(s => s.lastSeenAt !== stamp).length;
+    const where = `in the next ${weeksRead} weeks${catalog.bookingsRead ? " and on recent bookings" : ""}`;
+    const notes = [
+      fresh && previous.sections.length ? `${fresh} new.` : "",
+      dropped.sections ? `${dropped.sections} area${dropped.sections === 1 ? "" : "s"} no longer in Now Book It ${dropped.sections === 1 ? "was" : "were"} taken off the list.` : "",
+      missing ? `${missing === 1 ? "1 area your spaces use wasn't" : `${missing} areas your spaces use weren't`} seen: check ${missing === 1 ? "it" : "them"} below.` : "",
+      seen.some(s => s.nameUnknown) ? "Now Book It only shows some areas by ID (seen on bookings, never with a free table): they're listed by ID." : "",
+    ].filter(Boolean).join(" ");
+    const message = seen.length === 0
+      ? `Now Book It didn't show any areas ${where}. If you know an area's ID, enter it by hand.${notes ? ` ${notes}` : ""}`
+      : `Found ${seen.length} area${seen.length === 1 ? "" : "s"} and ${catalog.services.length} service${catalog.services.length === 1 ? "" : "s"} ${where}.${notes ? ` ${notes}` : ""}`;
     return { ok: true, message, sectionCount: catalog.sections.length, serviceCount: catalog.services.length };
   }),
 
@@ -427,11 +447,12 @@ export const nbiRouter = router({
       })),
       sections: catalog.sections,
       services: catalog.services,
-      /** Organisation key: areas held whole (one booking per table), by area id. */
+      /** Areas held whole (on a table join, or the older one booking per table), by area id. */
       areaHolds: readAreaHolds(row?.areaHolds),
       catalogFetchedAt: row?.catalogFetchedAt ?? null,
       scannedFrom: catalog.scannedFrom ?? null,
       scannedTo: catalog.scannedTo ?? null,
+      bookingsRead: catalog.bookingsRead ?? false,
       defaultBufferMinutes: parseBufferMinutes(vs?.bufferTime),
       /** Areas chosen for spaces that are no longer active (kept, not shown). */
       inactiveMappedSpaces: new Set(mappings.filter(m => !active.has(m.spaceId)).map(m => m.spaceId)).size,
