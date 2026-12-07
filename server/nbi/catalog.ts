@@ -20,7 +20,6 @@
  * last seen, so a mapping never silently loses its name.
  */
 import type { AvailabilityDay, ReservationStatus, VenueTag } from "./types";
-import type { PosSectionTables, PosStatus } from "./posTypes";
 import { isNbiError, type PlatformClient } from "./platformClient";
 
 export interface CatalogSection {
@@ -30,23 +29,6 @@ export interface CatalogSection {
   serviceIds: string[];
   /** ISO instant of the last scan that saw it. */
   lastSeenAt: string;
-  /** POS connection: the area's tables (as seen free on some day scanned). */
-  tables?: CatalogTable[];
-}
-
-export interface CatalogTable {
-  id: string;
-  name: string;
-  capacity: number | null;
-  /** Walk-in only: never booked, so never held for a function. */
-  walkinOnly?: boolean;
-}
-
-/** POS connection: a booking status, by the name the POS API takes. */
-export interface CatalogPosStatus {
-  name: string;
-  code: string | null;
-  statusType: string | null;
 }
 
 export interface CatalogService {
@@ -75,8 +57,6 @@ export interface NbiCatalog {
   services: CatalogService[];
   statuses: CatalogStatus[];
   tags: CatalogTag[];
-  /** POS connection: Now Book It's booking statuses. */
-  posStatuses?: CatalogPosStatus[];
   /** The venue-local dates the last area scan covered. */
   scannedFrom?: string;
   scannedTo?: string;
@@ -94,7 +74,6 @@ export function readCatalog(raw: unknown): NbiCatalog {
     services: arr<CatalogService>(c.services).filter(s => s && typeof s.serviceId === "string"),
     statuses: arr<CatalogStatus>(c.statuses).filter(s => s && typeof s.id === "string"),
     tags: arr<CatalogTag>(c.tags).filter(t => t && typeof t.id === "string"),
-    ...(Array.isArray(c.posStatuses) ? { posStatuses: arr<CatalogPosStatus>(c.posStatuses).filter(x => x && typeof x.name === "string" && x.name.trim()) } : {}),
     ...(typeof c.scannedFrom === "string" ? { scannedFrom: c.scannedFrom } : {}),
     ...(typeof c.scannedTo === "string" ? { scannedTo: c.scannedTo } : {}),
   };
@@ -233,47 +212,4 @@ export async function scanCatalog(client: PlatformClient, start: string, previou
     scannedTo: addDays(start, 27),
     skippedWindows,
   };
-}
-
-// ─── POS connection ──────────────────────────────────────────────────────────
-
-
-export function catalogPosStatuses(list: PosStatus[]): CatalogPosStatus[] {
-  const seen = new Set<string>();
-  const out: CatalogPosStatus[] = [];
-  for (const s of list) {
-    const name = typeof s?.name === "string" ? s.name.trim() : "";
-    if (!name || seen.has(name)) continue;
-    seen.add(name);
-    out.push({ name: name.slice(0, 100), code: typeof s.code === "string" ? s.code.slice(0, 40) : null, statusType: typeof s.statusType === "string" ? s.statusType.slice(0, 40) : null });
-  }
-  return out;
-}
-
-/**
- * Areas and their tables from one or more GET /Bookings/tables answers (each
- * lists only the tables free then, so several days are joined). Areas and
- * tables seen before but not now are kept, so a choice never loses its name.
- */
-export function posSectionsFrom(answers: PosSectionTables[][], previous: CatalogSection[], seenAt: string): CatalogSection[] {
-  const byId = new Map<string, CatalogSection>();
-  for (const p of previous) byId.set(p.sectionId, { ...p, tables: [...(p.tables ?? [])] });
-  for (const answer of answers) {
-    for (const sec of answer ?? []) {
-      const id = typeof sec?.sectionId === "string" ? sec.sectionId.trim() : "";
-      if (!id) continue;
-      const cur = byId.get(id) ?? { sectionId: id, sectionName: id, serviceIds: [], lastSeenAt: seenAt, tables: [] };
-      if (typeof sec.sectionName === "string" && sec.sectionName.trim()) cur.sectionName = sec.sectionName.trim().slice(0, 255);
-      cur.lastSeenAt = seenAt;
-      const tables = new Map((cur.tables ?? []).map(t => [t.id, t]));
-      for (const t of sec.tables ?? []) {
-        const tid = typeof t?._id === "string" ? t._id.trim() : "";
-        if (!tid) continue;
-        tables.set(tid, { id: tid, name: (typeof t.name === "string" && t.name.trim() ? t.name.trim() : tid).slice(0, 100), capacity: typeof t.capacity === "number" ? t.capacity : null, ...(t.walkinOnly ? { walkinOnly: true } : {}) });
-      }
-      cur.tables = [...tables.values()].sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true, sensitivity: "base" }));
-      byId.set(id, cur);
-    }
-  }
-  return [...byId.values()].sort((a, b) => a.sectionName.localeCompare(b.sectionName, "en", { sensitivity: "base" }));
 }

@@ -10,26 +10,16 @@ import {
   createPlatformClient, defaultNbiLimiter, NbiError, originOptionsFromEnv, resolveNbiOrigin, type NbiRateLimiter, type NbiTransport, type PlatformClient, type WebhooksProbe,
 } from "./platformClient";
 import type { NbiEnv } from "./types";
-import { createPosClient, isKeyProblem, posOriginOptionsFromEnv, resolvePosOrigin, type PosClient } from "./posClient";
 
 export type NbiMode = "off" | "preview" | "live";
-/** platform: the newer API (venue ID + key from Organisation settings).
- *  pos: the older POS API Function Tracker uses (key from Dashboard →
- *  Integrations, "POS Vendor Name"). */
-export type NbiKind = "platform" | "pos";
-export function connectionKind(row: Pick<NbiConnection, "kind"> | null | undefined): NbiKind {
-  return row?.kind === "pos" ? "pos" : "platform";
-}
 export type NbiStatus = "not_set" | "untested" | "ok" | "auth_failed" | "not_found" | "unreachable" | "error" | "key_unreadable";
 
 // ─── Test hooks ──────────────────────────────────────────────────────────────
 // Tests swap in the fake's in-process transport and turn pacing off. Nothing
 // else sets these.
 let transportOverride: NbiTransport | null = null;
-let posTransportOverride: NbiTransport | null = null;
 let limiterOverride: NbiRateLimiter | null | undefined = undefined;
 export function __setNbiTransportForTests(t: NbiTransport | null) { transportOverride = t; }
-export function __setPosTransportForTests(t: NbiTransport | null) { posTransportOverride = t; }
 export function __setNbiLimiterForTests(l: NbiRateLimiter | null | undefined) { limiterOverride = l; }
 
 // ─── Rows ────────────────────────────────────────────────────────────────────
@@ -61,7 +51,7 @@ export async function saveConnection(ownerId: number, patch: Partial<Omit<NbiCon
  * (apiKeySetAt, not apiKeyEnc: reading the key can seal it again.)
  */
 export async function saveConnectionIfUnchanged(
-  checked: Pick<NbiConnection, "ownerId" | "venueId" | "env" | "apiKeySetAt"> & { kind?: string },
+  checked: Pick<NbiConnection, "ownerId" | "venueId" | "env" | "apiKeySetAt">,
   patch: Partial<Omit<NbiConnection, "id" | "ownerId" | "createdAt">>,
 ): Promise<NbiConnection | null> {
   const db = await getDb();
@@ -71,7 +61,6 @@ export async function saveConnectionIfUnchanged(
       eq(nbiConnections.ownerId, checked.ownerId),
       checked.venueId === null ? isNull(nbiConnections.venueId) : eq(nbiConnections.venueId, checked.venueId),
       eq(nbiConnections.env, checked.env),
-      eq(nbiConnections.kind, checked.kind === "pos" ? "pos" : "platform"),
       checked.apiKeySetAt === null ? isNull(nbiConnections.apiKeySetAt) : eq(nbiConnections.apiKeySetAt, checked.apiKeySetAt),
     ))
     .returning();
@@ -81,27 +70,9 @@ export async function saveConnectionIfUnchanged(
 /** Which Now Book It system and venue the connection points at ("uat:1001").
  *  Area choices are stamped with it (nbi_area_mappings.connectionKey); a
  *  choice made for another venue or system is never sent. */
-export function nbiConnectionKey(row: (Pick<NbiConnection, "env" | "venueId"> & { kind?: string | null }) | null | undefined): string | null {
-  // A POS key belongs to one venue and Now Book It doesn't say which, so the
-  // venue is told apart by its areas (posRouter.ts posVenueCheck): a key for
-  // another venue gets a new tag (kept in venueId), and with it a new key.
-  if (row?.kind === "pos") return posConnectionKey(row.env, row.venueId);
+export function nbiConnectionKey(row: Pick<NbiConnection, "env" | "venueId"> | null | undefined): string | null {
   if (!row?.venueId) return null;
   return `${row.env === "uat" ? "uat" : "production"}:${row.venueId}`;
-}
-
-/** "pos:production" (the first venue) or "pos:production:<tag>". */
-export function posConnectionKey(env: string | null | undefined, tag: string | null | undefined): string {
-  const base = `pos:${env === "uat" ? "uat" : "production"}`;
-  return tag ? `${base}:${tag}` : base;
-}
-
-/** The venue tag in a POS connection key ("" for the first venue), or null
- *  when the key is for another system or isn't a POS key. */
-export function posVenueTagOf(key: string, env: string | null | undefined): string | null {
-  const base = posConnectionKey(env, null);
-  if (key === base) return "";
-  return key.startsWith(`${base}:`) ? key.slice(base.length + 1) : null;
 }
 
 /** The venue and system a connection key names, for the owner to read. */
@@ -149,38 +120,6 @@ export function clientFor(row: Pick<NbiConnection, "env" | "venueId">, apiKey: s
     ...(transportOverride ? { transport: transportOverride } : {}),
     limiter: limiterOverride === undefined ? defaultNbiLimiter : limiterOverride,
   });
-}
-
-export function posClientFor(row: Pick<NbiConnection, "env">, apiKey: string, opts: { readOnly?: boolean } = {}): PosClient {
-  return createPosClient({
-    env: (row.env === "uat" ? "uat" : "production") as NbiEnv,
-    apiKey,
-    readOnly: !!opts.readOnly,
-    ...(posTransportOverride ? { transport: posTransportOverride } : {}),
-    limiter: limiterOverride === undefined ? defaultNbiLimiter : limiterOverride,
-  });
-}
-
-/** The POS connection: a local test copy (NBI_POS_BASE_URL), or why this
- *  server may not contact Now Book It at all. */
-export function usingLocalPosServer(): boolean {
-  try { return resolvePosOrigin("uat").local; } catch { return false; }
-}
-export function posReachProblem(): NbiReachProblem | null {
-  const opts = posOriginOptionsFromEnv();
-  try { resolvePosOrigin("uat", opts); return null; } catch { return opts.override.trim() ? "bad_override" : "real_hosts_refused"; }
-}
-
-/** What a failed call on the POS connection means, in plain words. */
-export function describePosFailure(e: unknown): { status: NbiStatus; message: string } {
-  if (!(e instanceof NbiError)) {
-    return { status: "error", message: "Something went wrong while checking Now Book It. Try again in a few minutes." };
-  }
-  if (isKeyProblem(e)) {
-    return { status: "auth_failed", message: "Now Book It didn't accept this key. In Now Book It, open the Dashboard → Integrations, make a key (POS Vendor Name: VenueFlow), copy it with the copy button and paste the whole key here." };
-  }
-  if (e.kind === "not_found") return { status: "error", message: `Now Book It couldn't find it${e.detail ? `: ${e.detail}` : ""}.` };
-  return describeFailure(e, null);
 }
 
 /** True when a valid NBI_PLATFORM_BASE_URL points requests at a local test

@@ -269,9 +269,6 @@ export type ReconcileOptions = ContextOptions & {
   /** "Send again" on this link, a booking cancelled in Now Book It: it is
    *  released, or followed if Now Book It moved it to another day. */
   sendAgain?: number;
-  /** POS connection: read the booking back from Now Book It first and, if it
-   *  was moved there, change the event to match (posTwoWay.ts). */
-  pullFromNbi?: boolean;
 };
 
 export type ReconcileResult = {
@@ -1981,9 +1978,6 @@ function bookingsInWords(run: Run): string | null {
  *  one event. Never throws for Now Book It failures: the result says what to
  *  do next (retry at a time, or paused). Callers serialise per event. */
 export async function reconcileBooking(ownerId: number, bookingId: number, opts: ReconcileOptions = {}): Promise<ReconcileResult> {
-  // The POS connection (the Function Tracker way) has its own engine.
-  const conn = await getConnectionRow(ownerId);
-  if (conn?.kind === "pos") return (await import("./posReconcile")).reconcilePosBooking(ownerId, bookingId, opts);
   const ctx = await loadContext(ownerId, opts);
   if (!("client" in ctx)) return { outcome: ctx.outcome, message: ctx.message, lines: [], plan: null, preview: true };
   const data = await loadBookingData(ownerId, bookingId);

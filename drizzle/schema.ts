@@ -1631,16 +1631,12 @@ export type LeadMessage = typeof leadMessages.$inferSelect;
 export const nbiConnections = pgTable("nbi_connections", {
   id: serial("id").primaryKey(),
   ownerId: integer("ownerId").notNull(),
-  // platform (the newer API: venue ID + key from Organisation settings) |
-  // pos (the older POS API Function Tracker uses: a key made in Now Book It's
-  // Dashboard → Integrations; it can name tables, length and status). 0111.
+  // Always "platform": the organisation key (venue ID + key from Now Book
+  // It's Organisation settings). The older POS key option was removed in
+  // 0115; statusMap, posHookTokenEnc, posHookTokenHash and posPolledAt are
+  // left over from it and no longer read or written.
   kind: varchar("kind", { length: 10 }).default("platform").notNull(),
-  // pos: the Now Book It status name for each VenueFlow event status
-  // (server/nbi/posPlan.ts PosStatusMap).
   statusMap: jsonb("statusMap"),
-  // pos, two-way (0112): the token in the address Now Book It calls when a
-  // booking changes (sealed; its hash finds the owner), and when VenueFlow
-  // last asked Now Book It for changed bookings.
   posHookTokenEnc: text("posHookTokenEnc"),
   posHookTokenHash: varchar("posHookTokenHash", { length: 64 }),
   posPolledAt: timestamp("posPolledAt"),
