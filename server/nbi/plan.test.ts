@@ -493,6 +493,27 @@ describe("planNbi: areas held whole (one booking per table)", () => {
     expect(p.warnings.some(w => w.includes("held only until"))).toBe(false);
   });
 
+  it("a table join: one booking the size of the join, per round, said as the join", () => {
+    const join = { section_courtyard: { seats: [40], minutes: null, join: true as const } };
+    const p = planNbi(input({ areaHolds: join }));
+    expect(p.reservations.map(r => [r.linkKey, r.partySize])).toEqual([["section:section_courtyard#0.0", 40]]);
+    expect(p.reservations[0].hold).toEqual({ table: 1, of: 1, round: 1, rounds: 1, seats: 40, join: true });
+    expect(p.reservations[0].fields.notesBody).toContain("Courtyard held for the function on its table join (40 seats)");
+    expect(p.message).toContain("all of Courtyard on its table join");
+    expect(p.warnings.some(w => w.includes("fewer than"))).toBe(false);
+    // Longer than a booking there: one join booking per round.
+    const long = planNbi(input({ areaHolds: { section_courtyard: { seats: [40], minutes: 120, join: true as const } } }));
+    expect(long.reservations.map(r => [r.linkKey, r.startTime, r.partySize])).toEqual([
+      ["section:section_courtyard#0.0", "18:00:00", 40], ["section:section_courtyard#1.0", "20:00:00", 40], ["section:section_courtyard#2.0", "22:00:00", 40],
+    ]);
+    expect(long.message).toContain("all of Courtyard on its table join (3 bookings)");
+  });
+
+  it("readAreaHolds keeps a join's one capacity (up to 500) and drops anything else stored with it", () => {
+    expect(readAreaHolds({ a: { seats: [40, 2], minutes: 90, join: true }, b: { seats: [600], join: true }, c: { seats: [150], minutes: null } }))
+      .toEqual({ a: { seats: [40], minutes: 90, join: true }, c: { seats: [150], minutes: null } });
+  });
+
   it("an area not held whole is planned exactly as before, beside one that is", () => {
     const before = planNbi(input({ booking: booking({ spaceName: "Courtyard, Bar" }) }));
     const after = planNbi(input({ booking: booking({ spaceName: "Courtyard, Bar" }), areaHolds: holds }));

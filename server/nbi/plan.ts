@@ -94,9 +94,14 @@ export type PlanMapping = {
   current: boolean;
 };
 
-/** An area set to "hold every table": the seats at each of its tables, and
- *  how long Now Book It makes a booking there (learned), if known. */
-export type AreaHold = { seats: number[]; minutes: number | null };
+/** An area held whole, and how long Now Book It makes a booking there
+ *  (learned), if known. Either the seats at each of its tables (one booking
+ *  per table), or `join`: one table join in Now Book It covering every table,
+ *  with `seats` its one capacity (one booking, which only the join can seat). */
+export type AreaHold = { seats: number[]; minutes: number | null; join?: true };
+
+/** The largest table join VenueFlow books (Now Book It takes up to 1000). */
+export const MAX_JOIN_SEATS = 500;
 
 /** connection.areaHolds as stored, cleaned: only areas with tables. */
 export function readAreaHolds(raw: unknown): Record<string, AreaHold> {
@@ -104,10 +109,11 @@ export function readAreaHolds(raw: unknown): Record<string, AreaHold> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
   for (const [id, v] of Object.entries(raw as Record<string, unknown>)) {
     if (!v || typeof v !== "object") continue;
-    const h = v as { seats?: unknown; minutes?: unknown };
-    const seats = Array.isArray(h.seats) ? h.seats.filter((n): n is number => Number.isInteger(n) && (n as number) > 0 && (n as number) <= MAX_PARTY).slice(0, MAX_HOLD_TABLES) : [];
+    const h = v as { seats?: unknown; minutes?: unknown; join?: unknown };
+    const join = h.join === true;
+    const seats = Array.isArray(h.seats) ? h.seats.filter((n): n is number => Number.isInteger(n) && (n as number) > 0 && (n as number) <= (join ? MAX_JOIN_SEATS : MAX_PARTY)).slice(0, join ? 1 : MAX_HOLD_TABLES) : [];
     if (!seats.length) continue;
-    out[id] = { seats, minutes: Number.isInteger(h.minutes) && (h.minutes as number) > 0 ? h.minutes as number : null };
+    out[id] = { seats, minutes: Number.isInteger(h.minutes) && (h.minutes as number) > 0 ? h.minutes as number : null, ...(join ? { join: true as const } : {}) };
   }
   return out;
 }
@@ -198,8 +204,9 @@ export type DesiredReservation = {
   hash: string;
   /** Venue-local date from which Now Book It takes it; null when it already does. */
   sendFrom: string | null;
-  /** One table of an area held whole: which, and in which round. */
-  hold?: { table: number; of: number; round: number; rounds: number; seats: number };
+  /** One table of an area held whole: which, and in which round. With
+   *  `join`, the one booking on the area's table join (table 1 of 1). */
+  hold?: { table: number; of: number; round: number; rounds: number; seats: number; join?: true };
 };
 
 export type PlanProblemCode =
@@ -741,23 +748,30 @@ export function planNbi(input: PlanInput): NbiPlan {
       const until = `${shortTime(hhmm)} ${Number(hhmm.slice(0, 2)) < 12 ? "am" : "pm"}`;
       notHeldAfter.push(`${s.sectionName} is held only until ${until}: Now Book It's bookings there last ${minutes} minutes, and VenueFlow books at most ${MAX_HOLD_ROUNDS} rounds. Block out ${s.sectionName} in Now Book It from ${until} until the function ends.`);
     }
+    // A table join: one booking the size of the join, which only the join
+    // (every table of the area) can seat. Same link keys as table 1, so
+    // switching between the two moves that booking rather than adding one.
+    const join = !!holds[s.sectionId]?.join;
     const out: DesiredReservation[] = [];
     for (let r = 0; r < rounds; r++) {
       const at = new Date(start.getTime() + r * (minutes ?? 0) * 60_000);
       seats.forEach((n, k) => {
+        const round = rounds > 1 ? `, round ${r + 1} of ${rounds}` : "";
         const notesBody = [
           "VenueFlow function",
           eventLabel,
           `${total} guest${total === 1 ? "" : "s"}`,
           `${rangeLabel(startLocal, endLocal)}`,
-          `${s.sectionName} held for the function: table ${k + 1} of ${seats.length}${rounds > 1 ? `, round ${r + 1} of ${rounds}` : ""}`,
+          join
+            ? `${s.sectionName} held for the function on its table join (${n} seats)${round}`
+            : `${s.sectionName} held for the function: table ${k + 1} of ${seats.length}${round}`,
           "Please make changes in VenueFlow",
         ].join(" · ");
         out.push(one({
           linkKey: `section:${s.sectionId}#${r}.${k}`, partySize: n, at, notesBody,
           // One keep-clear check covers the area.
           keepClear: s.keepClear && r === 0 && k === 0,
-          hold: { table: k + 1, of: seats.length, round: r + 1, rounds, seats: n },
+          hold: { table: k + 1, of: seats.length, round: r + 1, rounds, seats: n, ...(join ? { join: true as const } : {}) },
         }));
       });
     }
@@ -775,6 +789,7 @@ export function planNbi(input: PlanInput): NbiPlan {
     : holdAreas.length
       ? `${reservations.length === 1 ? "One booking" : `${reservations.length} bookings`} in Now Book It, ${dayLabel(date)} from ${timeLabel(startTime)}: ${sections.map(s => {
         const mine = reservations.filter(r => r.sectionId === s.sectionId);
+        if (mine[0]?.hold?.join) return `all of ${s.sectionName} on its table join${mine.length > 1 ? ` (${mine.length} bookings)` : ""}`;
         return mine[0]?.hold ? `every table of ${s.sectionName} (${mine.length} booking${mine.length === 1 ? "" : "s"})` : `${mine[0]?.partySize ?? 0} in ${s.sectionName}`;
       }).join(", ")}.`
       : `${reservations.length === 1 ? "One booking" : `${reservations.length} bookings`} in Now Book It: ${reservations.map(r => `${r.partySize} in ${r.sectionName}`).join(", ")}, ${dayLabel(date)} from ${timeLabel(startTime)}.`;

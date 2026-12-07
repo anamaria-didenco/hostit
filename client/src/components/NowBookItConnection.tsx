@@ -367,7 +367,7 @@ export default function NowBookItConnection({ openSignal = 0, returnFocusRef }: 
             <legend className={LABEL}>Which Now Book It key do you have?</legend>
             {([
               ["pos", "From the Now Book It Dashboard → Integrations (the Function Tracker way)", "Recommended. Each event holds its tables for its whole length, with its own status (tentative ones go in as Unconfirmed)."],
-              ["platform", "From Organisation settings → API Keys", "Needs your venue ID too. Confirmed events only. To hold a whole area, VenueFlow books each of its tables (set under \"Hold whole areas\")."],
+              ["platform", "From Organisation settings → API Keys", "Needs your venue ID too. Confirmed events only. To hold a whole area, VenueFlow books its table join, or each of its tables (set under \"Hold whole areas\")."],
             ] as [Kind, string, string][]).map(([value, label, help]) => (
               <label key={value} htmlFor={`${uid}-kind-${value}`} className="flex items-start gap-3 min-h-[44px] py-1 cursor-pointer">
                 <input id={`${uid}-kind-${value}`} type="radio" name={`${uid}-kind`} checked={kind === value} onChange={() => { setKind(value); setErrors({}); }}
