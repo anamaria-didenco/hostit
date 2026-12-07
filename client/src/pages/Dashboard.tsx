@@ -1271,8 +1271,8 @@ export default function Dashboard() {
   // Overview calendar: the whole month (default) or start at this week.
   const [overviewShowPast, setOverviewShowPast] = useState(true);
   const [calendarView, setCalendarView] = useState<'month'|'week'|'day'|'list'>('month');
-  // "Needs you today" is on the Overview; the Calendar can also show it under
-  // the grid as an opt-in panel, off by default and remembered per browser.
+  // "Needs you today" is an opt-in panel under the Calendar's grid (it's no
+  // longer on the Overview), off by default and remembered per browser.
   const [showCalendarNeeds, setShowCalendarNeeds] = useState<boolean>(() => {
     try { return localStorage.getItem('vfhq_calendar_needs') === '1'; } catch { return false; }
   });
@@ -3752,26 +3752,23 @@ export default function Dashboard() {
     () => viewCounts(enquiryRows, listState.filters, listState.q, listCtx)[effectiveView(listState)],
     [enquiryRows, listState, listCtx],
   );
-  // "Needs you today" (Overview and the Calendar panel): the list's own Needs
+  // "Needs you today" (the Calendar panel): the list's own Needs
   // reply and Follow-up due rows, in the list's order (red rows first), with
   // each row's lane and words, so they are the people the tabs list. A
   // brand-new enquiry only once it is time to chase it (the server's reply
   // hours, as before): inside them it isn't waiting on anything yet.
-  // Worked out only while a "Needs you today" is on screen (the Overview, or
-  // the Calendar with its panel open): the query is several database reads,
-  // refetched on every focus, and the card shares it (one fetch).
-  const needsTodayShown = !!user && !isStaff && (tab === 'overview' || (tab === 'calendar' && showCalendarNeeds));
+  // Worked out only while the Calendar's panel is open: the query is several
+  // database reads, refetched on every focus, and the panel shares it (one fetch).
+  const needsTodayShown = !!user && !isStaff && tab === 'calendar' && showCalendarNeeds;
   const { data: needsAttention, isError: needsAttentionError, refetch: refetchNeedsAttention } = trpc.dashboard.needsAttention.useQuery(undefined, { enabled: needsTodayShown, staleTime: 15_000, refetchOnWindowFocus: true });
-  // On the Overview an enquiry's follow-up shows once: as its "Follow up
-  // with …" task in the Tasks card, not again here. The Calendar's panel
-  // lists the tasks itself, so it keeps both.
-  const followUpsAsTasks = tab === 'overview';
+  // The Calendar's panel lists the tasks itself, so an enquiry's follow-up
+  // shows both as its task and as a follow-up row.
   const needsEnquiries = React.useMemo(
     () => (needsTodayShown && allLeads && needsAttention ? needsTodayEnquiries(enquiryRows, listCtx, {
       overdueIds: new Set(needsAttention.enquiries.replyOverdueIds),
       pendingIds: new Set(needsAttention.enquiries.replyPendingIds),
-    }, followUpsAsTasks ? new Set(needsAttention.tasks.followUpTaskLeadIds) : undefined) : undefined),
-    [needsTodayShown, allLeads, needsAttention, enquiryRows, listCtx, followUpsAsTasks],
+    }) : undefined),
+    [needsTodayShown, allLeads, needsAttention, enquiryRows, listCtx],
   );
   // Either query failed: the card says so where the enquiry rows would be.
   const needsEnquiriesError = !needsEnquiries && (!!leadsError || needsAttentionError);
@@ -4484,32 +4481,6 @@ export default function Dashboard() {
                       first screen.) */}
                   {overviewTasksCard}
                   {perfRow('md:hidden')}
-                  {/* Needs you today — clashes, replies and follow-ups,
-                      deposits, missing run sheets, start times to check. Its
-                      overdue tasks are in the Tasks card above. */}
-                  {!isStaff && (
-                    <OverviewNeedsToday
-                      showTasks={false}
-                      onOpenBooking={openBookingById}
-                      onOpenLead={(id) => { void openAlertLink(`/dashboard?tab=enquiries&leadId=${id}`); }}
-                      onOpenLink={(link) => { void openAlertLink(link); }}
-                      onGoCalendarList={showCalendarList}
-                      onGoTasksOverdue={() => tileAction('overdue_tasks')}
-                      onGoEnquiries={(view) => showEnquiries({ view })}
-                      onGoDeposits={() => tileAction('deposits_due')}
-                      enquiries={needsEnquiries}
-                      enquiriesError={needsEnquiriesError}
-                      onRetryEnquiries={retryNeedsEnquiries}
-                      clashes={doubleBookings}
-                      onResolveClash={(id) => resolveClash.mutate({ id })}
-                      resolvingClashId={resolveClash.isPending ? (resolveClash.variables?.id ?? null) : null}
-                      mismatches={startTimeMismatches}
-                      onAlignStartTime={(runsheetId, keep) => alignStartTime.mutate({ runsheetId, keep })}
-                      aligningRunsheetId={alignStartTime.isPending ? (alignStartTime.variables?.runsheetId ?? null) : null}
-                      fmtDay={(d) => formatEventDate(d, { weekday: 'short', day: 'numeric', month: 'short' })}
-                      fmtTime={fmtHhmm}
-                    />
-                  )}
                   {/* New enquiries: not answered yet, newest first. */}
                   {!isStaff && (
                     <OverviewNewEnquiries
@@ -4522,7 +4493,7 @@ export default function Dashboard() {
                       onViewAll={() => showEnquiries({ view: 'all', filters: { status: ['new'] } })}
                     />
                   )}
-                  {/* The full month calendar, below what needs you today. */}
+                  {/* The full month calendar, below the new enquiries. */}
                   {monthCalendarCard}
                 </div>
 
