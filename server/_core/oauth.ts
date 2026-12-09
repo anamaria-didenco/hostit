@@ -1,7 +1,7 @@
-import { COOKIE_NAME, ONE_YEAR_MS } from "@shared/const";
+import { ONE_YEAR_MS } from "@shared/const";
 import type { Express, Request, Response } from "express";
 import * as db from "../db";
-import { getSessionCookieOptions } from "./cookies";
+import { ENV } from "./env";
 import { sdk } from "./sdk";
 
 function getQueryParam(req: Request, key: string): string | undefined {
@@ -36,15 +36,19 @@ export function registerOAuthRoutes(app: Express) {
         lastSignedIn: new Date(),
       });
 
-      const sessionToken = await sdk.createSessionToken(userInfo.openId, {
-        name: userInfo.name || "",
+      const user = await db.getUserByOpenId(userInfo.openId);
+      if (!user) {
+        res.status(503).json({ error: "Database not available" });
+        return;
+      }
+      // An owner signing in this way also needs the app code (two-step).
+      const { beginSignIn, ownerSubject } = await import("../auth/twoStep");
+      const twoStep = await beginSignIn(req, res, {
+        session: { openId: userInfo.openId, appId: ENV.appId, name: userInfo.name || "" },
         expiresInMs: ONE_YEAR_MS,
+        subject: ownerSubject(user),
       });
-
-      const cookieOptions = getSessionCookieOptions(req);
-      res.cookie(COOKIE_NAME, sessionToken, { ...cookieOptions, maxAge: ONE_YEAR_MS });
-
-      res.redirect(302, "/");
+      res.redirect(302, twoStep ? "/two-step" : "/");
     } catch (error) {
       console.error("[OAuth] Callback failed", error);
       res.status(500).json({ error: "OAuth callback failed" });

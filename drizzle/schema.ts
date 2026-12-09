@@ -49,6 +49,9 @@ export const users = pgTable("users", {
   // "Since you were last here" feed (dashboard.sinceLastSeen). Null until the
   // first visit is recorded — treated as "nothing new yet". Migration 0097.
   lastSeenAt: bigint("lastSeenAt", { mode: "number" }),
+  // Sessions signed before this are refused: "Sign out everywhere", or the
+  // owner resetting this login's two-step sign-in. Migration 0116.
+  sessionsValidAfter: timestamp("sessionsValidAfter"),
 });
 
 export type User = typeof users.$inferSelect;
@@ -1482,8 +1485,42 @@ export const teamMembers = pgTable("team_members", {
   isActive: boolean("is_active").notNull().default(true),
   createdAt: bigint("created_at", { mode: "number" }).notNull(),
   lastAccessedAt: bigint("last_accessed_at", { mode: "number" }),
+  // Sessions from this link signed before this are refused (0116).
+  sessionsValidAfter: timestamp("sessions_valid_after"),
 });
 export type TeamMember = typeof teamMembers.$inferSelect;
+
+// ─── Two-step sign-in (0116) ─────────────────────────────────────────────────
+// An authenticator app code after the password, one row per person who signs
+// in: "user" (the owner or an extra login, users.id) or "team" (a team access
+// link, team_members.id). server/auth/twoStep.ts.
+export const mfaFactors = pgTable("mfa_factors", {
+  id: serial("id").primaryKey(),
+  subjectType: varchar("subjectType", { length: 10 }).notNull(),
+  subjectId: integer("subjectId").notNull(),
+  // The workspace owner it belongs to (for listing and clean-up).
+  ownerId: integer("ownerId").notNull(),
+  // The app's secret, sealed (secretBox). Null until set up.
+  secretEnc: text("secretEnc"),
+  // When the person first proved the app works; null = not set up yet.
+  confirmedAt: timestamp("confirmedAt"),
+  // The last 30-second step a code was accepted for: a code works once.
+  lastUsedStep: bigint("lastUsedStep", { mode: "number" }),
+  // One-time backup codes, as keyed hashes: [{ h, usedAt }].
+  backupCodes: jsonb("backupCodes"),
+  // A new phone being set up, until its first code is entered.
+  pendingSecretEnc: text("pendingSecretEnc"),
+  pendingCreatedAt: timestamp("pendingCreatedAt"),
+  // Wrong codes in a row; 5 locks codes out for 15 minutes.
+  failedCount: integer("failedCount").default(0).notNull(),
+  lockedUntil: timestamp("lockedUntil"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+}, (t) => ({
+  subjectUnique: uniqueIndex("mfa_factors_subject_uq").on(t.subjectType, t.subjectId),
+  ownerIdx: index("mfa_factors_owner_idx").on(t.ownerId),
+}));
+export type MfaFactor = typeof mfaFactors.$inferSelect;
 export type InsertTeamMember = typeof teamMembers.$inferInsert;
 
 // ─── API Tokens (for MCP / Claude / external integrations) ───────────────────
