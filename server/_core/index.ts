@@ -342,10 +342,13 @@ async function startServer() {
         return;
       }
       const { beginSignIn, ownerSubject } = await import("../auth/twoStep");
+      // This login has no email: the authenticator app shows the venue's name.
+      const { getVenueSettings } = await import("../db");
+      const venueName = (await getVenueSettings(owner.id).catch(() => null))?.name?.trim();
       const twoStep = await beginSignIn(req, res, {
         session: { openId, appId: ENV.appId, name: "Admin" },
         expiresInMs: ONE_YEAR_MS,
-        subject: ownerSubject(owner),
+        subject: { ...ownerSubject(owner), account: (venueName || "Owner").slice(0, 120) },
       });
       loginLimiter.succeeded(ip);
       res.json({ success: true, twoStep });

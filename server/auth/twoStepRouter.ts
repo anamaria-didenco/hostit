@@ -35,7 +35,15 @@ function toTrpc(e: unknown): never {
 async function me(ctx: Ctx): Promise<TwoStepSubject> {
   const access = { loginId: ctx.loginId ?? null, teamMemberId: ctx.teamMemberId ?? null, isStaff: ctx.isStaff, teamRole: ctx.teamRole ?? null };
   const base = subjectForSession(ctx.user, access);
-  if (base.account) return base as TwoStepSubject;
+  if (base.account) {
+    // The password-only owner has no email: the app shows the venue's name.
+    if (!ctx.user.email) {
+      const { getVenueSettings } = await import("../db");
+      const venueName = (await getVenueSettings(ctx.user.id).catch(() => null))?.name?.trim();
+      if (venueName) return { ...base, account: venueName.slice(0, 120) } as TwoStepSubject;
+    }
+    return base as TwoStepSubject;
+  }
   const db = await getDb();
   let account = ctx.actorName ?? "VenueFlow";
   if (db && base.type === "team") {
