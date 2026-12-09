@@ -62,6 +62,9 @@ export default function Signup() {
       const data = await res.json();
       if (!res.ok) {
         fail(data.error ?? "Sign-up failed.", res.status === 409 ? "email" : null);
+      } else if (data.twoStep) {
+        // A new owner sets up two-step sign-in first, then the welcome screen.
+        navigate("/two-step?next=/welcome");
       } else {
         // New account → one-screen welcome, then the dashboard checklist.
         navigate("/welcome");

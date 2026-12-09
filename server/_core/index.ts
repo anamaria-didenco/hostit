@@ -18,7 +18,7 @@ import { serveStatic, setupVite } from "./vite";
 import path from "path";
 import fs from "fs";
 import { sdk } from "./sdk";
-import { upsertUser, pingDb } from "../db";
+import { upsertUser, pingDb, getUserByOpenId } from "../db";
 import { ENV } from "./env";
 import { getSessionCookieOptions } from "./cookies";
 import { COOKIE_NAME, ONE_YEAR_MS } from "@shared/const";
@@ -210,6 +210,11 @@ async function startServer() {
 
   // OAuth callback under /api/oauth/callback
   registerOAuthRoutes(app);
+  // Two-step sign-in: the code after the password (server/auth/twoStepRoutes.ts).
+  {
+    const { registerTwoStepRoutes } = await import("../auth/twoStepRoutes");
+    registerTwoStepRoutes(app);
+  }
 
   // Tiny in-memory rate limiter (per IP) for the public login endpoint to slow
   // down brute-force attempts against ADMIN_PASSWORD. 10 failed attempts / 5 min
@@ -281,24 +286,16 @@ async function startServer() {
         // An extra login carries its own id so it can be checked (and ended
         // when removed) on every request.
         const loginId = credUser.workspaceOwnerId ? credUser.id : undefined;
-        const token = credUser.isStaff
-          ? await sdk.signSession({
-              openId: sessionUser.openId,
-              appId: ENV.appId,
-              name: credUser.name ?? "Staff",
-              isStaff: true,
-              loginId,
-            })
-          : await sdk.signSession({
-              openId: sessionUser.openId,
-              appId: ENV.appId,
-              name: (loginId ? credUser.name : sessionUser.name) ?? "Admin",
-              loginId,
-            });
-        const cookieOptions = getSessionCookieOptions(req);
-        res.cookie(COOKIE_NAME, token, { ...cookieOptions, maxAge: ONE_YEAR_MS });
+        const session = credUser.isStaff
+          ? { openId: sessionUser.openId, appId: ENV.appId, name: credUser.name ?? "Staff", isStaff: true, loginId }
+          : { openId: sessionUser.openId, appId: ENV.appId, name: (loginId ? credUser.name : sessionUser.name) ?? "Admin", loginId };
+        // Two-step sign-in: the session is issued only after the app code
+        // when it applies (server/auth/twoStep.ts).
+        const { beginSignIn, loginSubject, ownerSubject } = await import("../auth/twoStep");
+        const subject = loginId ? loginSubject(credUser, sessionUser.id) : ownerSubject(credUser);
+        const twoStep = await beginSignIn(req, res, { session, expiresInMs: ONE_YEAR_MS, subject });
         loginLimiter.succeeded(ip);
-        res.json({ success: true });
+        res.json({ success: true, twoStep });
         return;
       }
 
@@ -320,28 +317,41 @@ async function startServer() {
       }
 
       const openId = "local-admin";
-      // Upsert is best-effort: if the database is unavailable (e.g. local dev
-      // without DATABASE_URL configured), we still want the password-only
-      // owner login to succeed. authenticateRequest handles local-* synthetic
-      // users for DB-less environments.
-      try {
-        await upsertUser({
-          openId,
-          name: "Admin",
-          email: null,
-          loginMethod: "local",
-          role: "admin",
-          lastSignedIn: new Date(),
-        });
-      } catch (dbErr) {
-        console.warn("[LocalLogin] DB upsert failed, continuing with synthetic local-admin:", dbErr);
+      // With no database configured at all (local dev), the password-only
+      // owner signs in as a synthetic user (authenticateRequest handles
+      // local-*). Where a database is configured it must be reachable: the
+      // owner's two-step sign-in is kept there.
+      if (!ENV.databaseUrl) {
+        const token = await sdk.createSessionToken(openId, { name: "Admin" });
+        res.cookie(COOKIE_NAME, token, { ...getSessionCookieOptions(req), maxAge: ONE_YEAR_MS });
+        loginLimiter.succeeded(ip);
+        res.json({ success: true, twoStep: null });
+        return;
       }
-
-      const token = await sdk.createSessionToken(openId, { name: "Admin" });
-      const cookieOptions = getSessionCookieOptions(req);
-      res.cookie(COOKIE_NAME, token, { ...cookieOptions, maxAge: ONE_YEAR_MS });
+      await upsertUser({
+        openId,
+        name: "Admin",
+        email: null,
+        loginMethod: "local",
+        role: "admin",
+        lastSignedIn: new Date(),
+      });
+      const owner = await getUserByOpenId(openId);
+      if (!owner) {
+        res.status(503).json({ error: "Database not available." });
+        return;
+      }
+      const { beginSignIn, ownerSubject } = await import("../auth/twoStep");
+      // This login has no email: the authenticator app shows the venue's name.
+      const { getVenueSettings } = await import("../db");
+      const venueName = (await getVenueSettings(owner.id).catch(() => null))?.name?.trim();
+      const twoStep = await beginSignIn(req, res, {
+        session: { openId, appId: ENV.appId, name: "Admin" },
+        expiresInMs: ONE_YEAR_MS,
+        subject: { ...ownerSubject(owner), account: (venueName || "Owner").slice(0, 120) },
+      });
       loginLimiter.succeeded(ip);
-      res.json({ success: true });
+      res.json({ success: true, twoStep });
     } catch (e: any) {
       console.error("[LocalLogin] Error:", e);
       res.status(500).json({ error: "Login failed." });
@@ -364,13 +374,14 @@ async function startServer() {
       const [owner] = await db.select().from(users).where(eq(users.id, member.ownerId)).limit(1);
       if (!owner) { res.status(404).send('<h2>Account not found</h2>'); return; }
       await db.update(teamMembers).set({ lastAccessedAt: Date.now() }).where(eq(teamMembers.id, member.id));
-      const sessionToken = await sdk.signSession(
-        { openId: owner.openId, appId: (await import('./env')).ENV.appId, name: member.name, isTeamMember: true, teamMemberId: member.id },
-        { expiresInMs: 30 * 24 * 60 * 60 * 1000 }
-      );
-      const cookieOptions = getSessionCookieOptions(req);
-      res.cookie(COOKIE_NAME, sessionToken, { ...cookieOptions, maxAge: 30 * 24 * 60 * 60 * 1000 });
-      res.redirect('/dashboard');
+      // A Manager or Admin link asks for the app code too (two-step sign-in).
+      const { beginSignIn, teamSubject } = await import('../auth/twoStep');
+      const twoStep = await beginSignIn(req, res, {
+        session: { openId: owner.openId, appId: ENV.appId, name: member.name, isTeamMember: true, teamMemberId: member.id },
+        expiresInMs: 30 * 24 * 60 * 60 * 1000,
+        subject: teamSubject(member),
+      });
+      res.redirect(twoStep ? '/two-step' : '/dashboard');
     } catch (e: any) {
       console.error('[TeamLogin] Error:', e);
       res.status(500).json({ error: 'Login failed' });
@@ -406,10 +417,14 @@ async function startServer() {
         }
         throw err;
       }
-      const token = await sdk.signSession({ openId: owner.openId, appId: ENV.appId, name: owner.name });
-      const cookieOptions = getSessionCookieOptions(req);
-      res.cookie(COOKIE_NAME, token, { ...cookieOptions, maxAge: ONE_YEAR_MS });
-      res.json({ success: true });
+      // A new owner sets up two-step sign-in straight away.
+      const { beginSignIn, ownerSubject } = await import("../auth/twoStep");
+      const twoStep = await beginSignIn(req, res, {
+        session: { openId: owner.openId, appId: ENV.appId, name: owner.name },
+        expiresInMs: ONE_YEAR_MS,
+        subject: ownerSubject(owner),
+      });
+      res.json({ success: true, twoStep });
     } catch (e: any) {
       console.error("[Signup] Error:", e?.message ?? e);
       res.status(500).json({ error: "Sign-up failed. Please try again." });

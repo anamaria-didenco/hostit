@@ -11,6 +11,7 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "nbi:fake": "tsx server/nbi/testing/fakeNbiServer.ts",
+    "two-step:reset": "tsx server/auth/resetTwoStep.ts",
     "db:push": "drizzle-kit generate && drizzle-kit migrate"
   },
   "dependencies": {
@@ -86,6 +87,7 @@
     "pdfjs-dist": "^5.7.284",
     "pg": "^8.20.0",
     "puppeteer": "^24.37.5",
+    "qrcode": "1.5.4",
     "react": "^19.2.1",
     "react-day-picker": "^9.11.1",
     "react-dom": "^19.2.1",
@@ -114,6 +116,7 @@
     "@types/mailparser": "^3.9.0",
     "@types/node": "^24.7.0",
     "@types/nodemailer": "^7.0.11",
+    "@types/qrcode": "1.5.5",
     "@types/react": "^19.2.1",
     "@types/react-dom": "^19.2.1",
     "@types/sanitize-html": "^2.16.1",
