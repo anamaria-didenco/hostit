@@ -23,6 +23,8 @@ import { trpc } from "@/lib/trpc";
 import { useFoodRescaleOffer } from "@/hooks/useFoodRescaleOffer";
 import { showCascadedToast } from "@/lib/cascadedToast";
 import { AccountLoginsSection } from "@/components/AccountLoginsSection";
+import { TwoStepButton } from "@/components/twoStep/TwoStepDialog";
+import { TwoStepBadge, TwoStepResetButton } from "@/components/twoStep/TwoStepPerson";
 import { fmtEventTime, combineLocalDateTime, fmtTime } from "@/lib/dateTime";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { PrintWeekModal } from "@/components/PrintWeekModal";
@@ -4340,6 +4342,8 @@ export default function Dashboard() {
               <div className="text-[13px] font-semibold text-white truncate">{user?.name ?? "User"}</div>
               <div className="text-[12px] truncate" style={{ color: '#d6deea' }}>{venueSettings?.name ?? "Your Venue"}</div>
             </div>
+            <TwoStepButton iconColor="#d6deea"
+              className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors flex-shrink-0" />
             <button onClick={handleSignOut} aria-label="Sign out" title="Sign out"
               className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors flex-shrink-0">
               <LogOut className="w-4 h-4" aria-hidden="true" style={{ color: '#d6deea' }} />
@@ -8558,7 +8562,7 @@ export default function Dashboard() {
                     </button>
                   </div>
                   <div className="dante-card p-5 mb-4">
-                    <p className="font-dm text-sm text-ink/60">Each team member gets a unique login link. When they click it, they're signed in to your venue dashboard. You can revoke access at any time by removing them.</p>
+                    <p className="font-dm text-sm text-ink/60">Each team member gets a unique login link. When they click it, they're signed in to your venue dashboard. You can revoke access at any time by removing them. Managers and Admins also set up two-step sign-in (a code from an app on their phone) the first time they use their link.</p>
                   </div>
                   {showTeamForm && (
                     <div className="dante-card p-5 mb-4">
@@ -8601,11 +8605,13 @@ export default function Dashboard() {
                               <div className="font-dm text-sm font-semibold text-ink">{member.name}</div>
                               <div className="flex items-center gap-2 mt-0.5">
                                 <span className="font-bebas tracking-widest text-[11px] px-1.5 py-0.5 bg-linen text-ink/60">{member.role.toUpperCase()}</span>
+                                <TwoStepBadge kind="team" id={member.id} required={['manager', 'admin'].includes(String(member.role).toLowerCase())} />
                                 {member.email && <span className="font-dm text-xs text-ink/60 truncate">{member.email}</span>}
                                 {member.lastAccessedAt && <span className="font-dm text-xs text-ink/65">Last login: {new Date(member.lastAccessedAt).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short' })}</span>}
                               </div>
                             </div>
-                            <div className="flex items-center gap-2 shrink-0">
+                            <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+                              <TwoStepResetButton kind="team" id={member.id} name={member.name} />
                               <button
                                 onClick={() => { navigator.clipboard.writeText(link); toast.success('Login link copied!'); }}
                                 className="font-bebas tracking-widest text-xs px-3 py-1.5 border border-forest/30 text-forest hover:bg-forest/5 transition-colors flex items-center gap-1"
