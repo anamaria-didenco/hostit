@@ -143,7 +143,10 @@ describe("color-mix in oklab", () => {
 // primary, where they fell to 2-4:1. So this reads every component: any
 // light text or icon colour on an element inside one of those headers (and not
 // on a panel with its own background) must reach 4.5:1 on that header in every
-// scheme. Icons are held to the same line as text, to keep the rule simple.
+// scheme. Icons are held to the same line as text, to keep the rule simple. A
+// white or cream wash under it (bg-white/20, hover:bg-white/10…) counts too, at
+// its strongest state: on Seafoam's primary even a 5% white wash takes white
+// text below 4.5:1, so buttons on these headers darken instead (bg-black/15).
 
 const PLAIN_BG = new Set(["bg-forest", "bg-sage-green", "bg-teal", "bg-blue", "bg-burgundy", "bg-primary"]);
 const DARK_BG = new Set(["bg-forest-dark", "bg-sage-dark", "bg-teal-dark", "bg-burg-dark", "bg-primary-dark"]);
@@ -151,6 +154,8 @@ const DARK_BG = new Set(["bg-forest-dark", "bg-sage-dark", "bg-teal-dark", "bg-b
 const NOT_OWN_BG = /^bg-(?:(?:white|black|cream)\/(?:\[0?\.[01]\d*\]|[0-9]|1[0-9]|20)|transparent|cover|contain|center|top|bottom|left|right|no-repeat|repeat\S*|fixed|local|scroll|none|auto|clip-\S+|origin-\S+|blend-\S+)$/;
 /** States that don't count: disabled controls are exempt, print is on paper. */
 const SKIP_STATE = /(?:^|:)(?:disabled|aria-disabled|print|placeholder):/;
+/** A light wash in any state (bg-white/20, hover:bg-cream/10); group 2 is its %. */
+const LIGHT_WASH = /^((?:[\w-]+:)*)bg-(?:white|cream)\/(\d+)$/;
 
 /** The colour a light text class paints, or null for anything else. */
 function lightText(cls: string): string | null {
@@ -170,7 +175,8 @@ function lightText(cls: string): string | null {
   return null;
 }
 
-type HeaderText = { at: string; bg: "plain" | "dark"; cls: string };
+/** wash: the share of white painted over the header under this text (0-1). */
+type HeaderText = { at: string; bg: "plain" | "dark"; cls: string; wash: number };
 
 /** Every light text class inside a scheme-coloured header in a .tsx source. */
 function headerTexts(source: string, name: string): HeaderText[] {
@@ -184,21 +190,23 @@ function headerTexts(source: string, name: string): HeaderText[] {
     }
     return [];
   };
-  const visit = (node: ts.Node, bg: "plain" | "dark" | null) => {
+  const visit = (node: ts.Node, bg: "plain" | "dark" | null, wash: number) => {
     const el = ts.isJsxElement(node) ? node.openingElement : ts.isJsxSelfClosingElement(node) ? node : null;
     if (el) {
       const c = classes(el);
-      if (c.some(x => DARK_BG.has(x))) bg = "dark";
-      else if (c.some(x => PLAIN_BG.has(x))) bg = "plain";
+      if (c.some(x => DARK_BG.has(x))) { bg = "dark"; wash = 0; }
+      else if (c.some(x => PLAIN_BG.has(x))) { bg = "plain"; wash = 0; }
       else if (c.some(x => x.startsWith("bg-") && !NOT_OWN_BG.test(x))) bg = null;
       if (bg) {
+        const own = Math.max(0, ...c.filter(x => !SKIP_STATE.test(x)).map(x => LIGHT_WASH.exec(x)).map(m => (m ? +m[2] / 100 : 0)));
+        wash = 1 - (1 - wash) * (1 - own);
         const line = sf.getLineAndCharacterOfPosition(el.getStart(sf)).line + 1;
-        for (const x of c) if (!SKIP_STATE.test(x) && lightText(x)) out.push({ at: `${name}:${line}`, bg, cls: x });
+        for (const x of c) if (!SKIP_STATE.test(x) && lightText(x)) out.push({ at: `${name}:${line}`, bg, cls: x, wash });
       }
     }
-    ts.forEachChild(node, ch => visit(ch, bg));
+    ts.forEachChild(node, ch => visit(ch, bg, wash));
   };
-  visit(sf, null);
+  visit(sf, null, 0);
   return out;
 }
 
@@ -207,10 +215,12 @@ function headerFailures(found: HeaderText[]): string[] {
   for (const h of found) {
     const fg = lightText(h.cls)!;
     const low = schemes.map(([name, t]) => {
-      const bg = paint(rule(h.bg === "dark" ? ".bg-forest-dark" : ".bg-forest"), t);
+      const header = paint(rule(h.bg === "dark" ? ".bg-forest-dark" : ".bg-forest"), t);
+      const bg = h.wash ? composite(parseColor(`rgba(255,255,255,${h.wash})`)!, parseColor(header)!) : header;
       return [name, contrastRatio(fg, bg)] as const;
     }).filter(([, r]) => r < 4.5);
-    if (low.length) bad.push(`${h.at} ${h.cls} on ${h.bg === "dark" ? ".bg-forest-dark" : ".bg-forest"}: ${low.map(([n, r]) => `${n} ${r.toFixed(2)}`).join(", ")}`);
+    const on = `${h.bg === "dark" ? ".bg-forest-dark" : ".bg-forest"}${h.wash ? ` + ${Math.round(h.wash * 100)}% white` : ""}`;
+    if (low.length) bad.push(`${h.at} ${h.cls} on ${on}: ${low.map(([n, r]) => `${n} ${r.toFixed(2)}`).join(", ")}`);
   }
   return bad;
 }
@@ -240,6 +250,17 @@ describe("text on the scheme-coloured headers", () => {
     expect(headerFailures(found).map(f => f.split(" ")[1])).toEqual(["text-cream/70", "text-white/50", "text-gold"]);
     // The dark shade carries more: 85% cream reads on it everywhere.
     expect(headerFailures(headerTexts(`<div className="bg-forest-dark"><p className="text-cream/85">x</p></div>`, "f.tsx"))).toEqual([]);
+    // A light wash under solid white text (at rest or on hover) fails on the
+    // plain header; a dark wash passes, and so does a light one on the dark shade.
+    const washed = headerTexts(`
+      <div className="bg-forest">
+        <button className="bg-white/20 text-white"><span>AI PASTE</span></button>
+        <button className="hover:bg-white/10 text-white">x</button>
+        <button className="bg-black/15 hover:bg-black/25 text-white">NEW</button>
+      </div>`, "f.tsx");
+    expect(washed.map(w => [w.cls, Math.round(w.wash * 100)])).toEqual([["text-white", 20], ["text-white", 10], ["text-white", 0]]);
+    expect(headerFailures(washed).map(f => f.split(":")[1].split(" ")[0])).toEqual(["3", "4"]);
+    expect(headerFailures(headerTexts(`<div className="bg-forest-dark"><button className="hover:bg-white/10 text-cream">x</button></div>`, "f.tsx"))).toEqual([]);
   });
 
   it("every light text and icon inside one reads in every scheme", () => {

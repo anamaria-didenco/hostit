@@ -312,7 +312,7 @@ export default function DailyChecklists() {
           <div className="flex items-center gap-2 flex-shrink-0">
             <button
               onClick={() => setShowSettings(true)}
-              className="flex items-center gap-1.5 bg-white/10 hover:bg-white/20 active:bg-white/30 transition-colors text-white font-bebas tracking-wider text-sm px-3 py-2.5 rounded min-h-[44px]"
+              className="flex items-center gap-1.5 bg-black/15 hover:bg-black/25 active:bg-black/30 transition-colors text-white font-bebas tracking-wider text-sm px-3 py-2.5 rounded min-h-[44px]"
               title="Customise sections & logo"
               aria-label="Settings"
             >
@@ -321,7 +321,7 @@ export default function DailyChecklists() {
             {activeTab === "checklists" && (
               <button
                 onClick={() => { setShowAiPaste(true); setAiParsed(null); setAiPasteText(""); }}
-                className="flex items-center justify-center gap-1.5 bg-white/20 hover:bg-white/30 active:bg-white/40 transition-colors text-white font-bebas tracking-wider text-sm px-3 md:px-4 py-2.5 rounded min-h-[44px]"
+                className="flex items-center justify-center gap-1.5 bg-black/15 hover:bg-black/25 active:bg-black/30 transition-colors text-white font-bebas tracking-wider text-sm px-3 md:px-4 py-2.5 rounded min-h-[44px]"
                 title="Paste a to-do list and AI builds a checklist"
                 aria-label="AI paste: paste a to-do list and AI builds a checklist"
               >
@@ -331,7 +331,7 @@ export default function DailyChecklists() {
             )}
             <button
               onClick={() => activeTab === "checklists" ? setShowCreate(true) : setShowShiftCreate(true)}
-              className="flex-1 md:flex-initial flex items-center justify-center gap-2 bg-white/20 hover:bg-white/30 active:bg-white/40 transition-colors text-white font-bebas tracking-wider text-sm px-4 md:px-5 py-2.5 rounded min-h-[44px]"
+              className="flex-1 md:flex-initial flex items-center justify-center gap-2 bg-black/15 hover:bg-black/25 active:bg-black/30 transition-colors text-white font-bebas tracking-wider text-sm px-4 md:px-5 py-2.5 rounded min-h-[44px]"
             >
               <Plus className="w-4 h-4" />
               <span className="md:hidden">{activeTab === "checklists" ? "NEW" : "NEW SHIFT"}</span>
@@ -622,7 +622,7 @@ export default function DailyChecklists() {
                 </h2>
                 <p className="font-dm text-white text-xs mt-0.5">Paste a to-do list and AI turns it into a new checklist</p>
               </div>
-              <button aria-label="Close" onClick={() => setShowAiPaste(false)} className="text-white hover:bg-white/10 w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0 rounded-sm">
+              <button aria-label="Close" onClick={() => setShowAiPaste(false)} className="text-white hover:bg-black/15 w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0 rounded-sm">
                 <X className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
@@ -1114,7 +1114,7 @@ function SettingsPanel({
         {/* Header */}
         <div className="bg-primary px-5 py-4 flex items-center justify-between flex-shrink-0">
           <h2 id="vf-settings-title" className="font-bebas text-xl tracking-wider text-white">Daily Operations Settings</h2>
-          <button aria-label="Close settings" onClick={onClose} className="text-white hover:bg-white/10 w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0 rounded-sm"><X className="w-5 h-5" aria-hidden="true" /></button>
+          <button aria-label="Close settings" onClick={onClose} className="text-white hover:bg-black/15 w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0 rounded-sm"><X className="w-5 h-5" aria-hidden="true" /></button>
         </div>
 
         <div className="flex-1 p-5 space-y-6">

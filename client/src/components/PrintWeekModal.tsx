@@ -73,7 +73,7 @@ export function PrintWeekModal({ open, onClose, initialDate }: { open: boolean; 
             <p className="font-dm text-cream text-xs mt-0.5">Every event's run sheet in one PDF, in date order</p>
           </div>
           <button aria-label="Close" onClick={onClose} disabled={busy}
-            className="text-cream hover:bg-white/10 rounded-sm transition-colors ml-4 flex-shrink-0 w-11 h-11 inline-flex items-center justify-center disabled:opacity-50">
+            className="text-cream hover:bg-black/15 rounded-sm transition-colors ml-4 flex-shrink-0 w-11 h-11 inline-flex items-center justify-center disabled:opacity-50">
             <X className="w-5 h-5" />
           </button>
         </div>

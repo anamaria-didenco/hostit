@@ -78,7 +78,7 @@ export function DayTitleModal({ date, current, onClose }: { date: string | null;
             <p className="font-dm text-cream text-xs mt-0.5">{label}</p>
           </div>
           <button aria-label="Close" onClick={onClose} disabled={save.isPending}
-            className="text-cream hover:bg-white/10 rounded-sm w-11 h-11 inline-flex items-center justify-center disabled:opacity-50">
+            className="text-cream hover:bg-black/15 rounded-sm w-11 h-11 inline-flex items-center justify-center disabled:opacity-50">
             <X className="w-5 h-5" />
           </button>
         </div>

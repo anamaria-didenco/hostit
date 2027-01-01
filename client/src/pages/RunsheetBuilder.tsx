@@ -3147,7 +3147,7 @@ export default function RunsheetBuilder() {
       <div className="min-h-screen bg-cream">
         <div className="bg-forest border-b border-white/10 px-6 py-4 flex items-center justify-between sticky top-0 z-20">
           <div className="flex items-center gap-4">
-            <button aria-label="Back to dashboard" onClick={() => navigate("/dashboard")} className="text-white hover:bg-white/10 rounded-sm transition-colors w-11 h-11 -m-3 inline-flex items-center justify-center">
+            <button aria-label="Back to dashboard" onClick={() => navigate("/dashboard")} className="text-white hover:bg-black/15 rounded-sm transition-colors w-11 h-11 -m-3 inline-flex items-center justify-center">
               <ArrowLeft className="w-5 h-5" />
             </button>
             <span className="font-bebas tracking-widest text-white text-sm">RUNSHEET BUILDER</span>
@@ -3646,7 +3646,7 @@ export default function RunsheetBuilder() {
               onClick={() => setSmartPasteOpen(v => !v)}
               className="w-full flex items-center gap-4 px-4 sm:px-5 py-4 text-left hover:bg-primary-dark transition-colors"
             >
-              <span className="flex-none w-10 h-10 rounded-lg bg-white/15 grid place-items-center text-white">
+              <span className="flex-none w-10 h-10 rounded-lg bg-black/15 grid place-items-center text-white">
                 <Sparkles className="w-5 h-5" />
               </span>
               <div className="flex-1 min-w-0">
@@ -6986,7 +6986,7 @@ export default function RunsheetBuilder() {
                 <RsDialogDescription asChild><div className="font-dm text-xs text-cream mt-0.5">This is exactly what will print. Choose what to include on the left.</div></RsDialogDescription>
               </div>
             </div>
-            <button onClick={() => setBeoPreviewOpen(false)} className="text-cream hover:bg-white/10 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0" title="Close" aria-label="Close">
+            <button onClick={() => setBeoPreviewOpen(false)} className="text-cream hover:bg-black/15 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0" title="Close" aria-label="Close">
               <X className="w-5 h-5" />
             </button>
           </div>
@@ -7077,7 +7077,7 @@ export default function RunsheetBuilder() {
                 <RsDialogTitle asChild><div className="font-bebas tracking-widest text-cream text-lg">SMART PASTE — IMPORT FROM TEXT</div></RsDialogTitle>
                 <RsDialogDescription asChild><div className="font-dm text-white text-xs mt-0.5">Paste an email, booking notes, or Word doc — AI extracts everything relevant</div></RsDialogDescription>
               </div>
-              <button onClick={() => { setShowPasteImport(false); setParsedData(null); setEditedParsedTimeline([]); setPasteText(''); }} className="text-white hover:bg-white/10 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0" aria-label="Close">
+              <button onClick={() => { setShowPasteImport(false); setParsedData(null); setEditedParsedTimeline([]); setPasteText(''); }} className="text-white hover:bg-black/15 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0" aria-label="Close">
                 <span className="text-2xl leading-none" aria-hidden>&times;</span>
               </button>
             </div>
@@ -7316,7 +7316,7 @@ export default function RunsheetBuilder() {
                 <Leaf className="w-4 h-4 text-cream" />
                 <RsDialogTitle asChild><span className="font-bebas tracking-widest text-cream">MANAGE DIETARY OPTIONS</span></RsDialogTitle>
               </div>
-              <button aria-label="Close" onClick={() => setShowDietaryManager(false)} className="text-cream hover:bg-white/10 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0">
+              <button aria-label="Close" onClick={() => setShowDietaryManager(false)} className="text-cream hover:bg-black/15 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -7372,7 +7372,7 @@ export default function RunsheetBuilder() {
                 <Building2 className="w-4 h-4 text-cream" />
                 <RsDialogTitle asChild><span className="font-bebas tracking-widest text-cream">MANAGE SETUP TEMPLATES</span></RsDialogTitle>
               </div>
-              <button aria-label="Close" onClick={() => setShowSetupManager(false)} className="text-cream hover:bg-white/10 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0">
+              <button aria-label="Close" onClick={() => setShowSetupManager(false)} className="text-cream hover:bg-black/15 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -7444,7 +7444,7 @@ export default function RunsheetBuilder() {
                   <div className="font-dm font-semibold text-cream text-xs mt-1 flex items-start gap-1.5"><AlertTriangle className="w-3.5 h-3.5 flex-none mt-px" aria-hidden /><span>This runsheet is set to &ldquo;prices include GST&rdquo; — catalogue prices don&rsquo;t, so check the Costs tab.</span></div>
                 )}
               </div>
-              <button onClick={() => setShowCatalogSelector(false)} className="text-white hover:bg-white/10 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0" aria-label="Close">
+              <button onClick={() => setShowCatalogSelector(false)} className="text-white hover:bg-black/15 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0" aria-label="Close">
                 <span className="text-2xl leading-none" aria-hidden>&times;</span>
               </button>
             </div>
@@ -7627,7 +7627,7 @@ export default function RunsheetBuilder() {
                 </div></RsDialogTitle>
                 <RsDialogDescription asChild><div className="font-dm text-white text-xs mt-0.5">Paste a catering brief, menu notes, or email — AI will extract the F&B items</div></RsDialogDescription>
               </div>
-              <button aria-label="Close" onClick={() => setShowFnbPaste(false)} className="text-white hover:bg-white/10 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0">
+              <button aria-label="Close" onClick={() => setShowFnbPaste(false)} className="text-white hover:bg-black/15 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0">
                 <X className="w-5 h-5" />
               </button>
             </div>
