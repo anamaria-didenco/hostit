@@ -2,8 +2,10 @@
  * The BEO prints a menu package (its name, price and menu) only when the
  * event bought it: the event's proposal has the package's line. A dish that
  * also sits in a package but was ordered on its own doesn't pull the package
- * in. Older hand-typed package items still match by dish name. Throwaway
- * owner; skipped without DATABASE_URL.
+ * in. Older hand-typed package items still match by dish name. Once the
+ * proposal has gone out, the BEO prints what it showed the client then (its
+ * saved copy), so the kitchen sheet and the client's page agree on what was
+ * sold. Throwaway owner; skipped without DATABASE_URL.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
@@ -12,7 +14,9 @@ import type { TrpcContext } from "./_core/context";
 import { getDb } from "./db";
 import { beoMenuPackages } from "./beoMenuPackages";
 import { handleBeoPdf } from "./beoPdf";
-import { bookings, fnbItems, leads, menuCategories, menuCategoryItems, menuItems, menuPackages, proposals, runsheets } from "../drizzle/schema";
+import { proposalMenus } from "./proposalMenus";
+import { respondToProposal } from "./proposalResponses";
+import { bookings, fnbItems, leadActivity, leads, menuCategories, menuCategoryItems, menuItems, menuPackages, proposals, runsheets, venueNotifications } from "../drizzle/schema";
 import { packageLineDescription } from "../shared/proposalPackages";
 
 const HAS_DB = !!process.env.DATABASE_URL;
@@ -80,6 +84,8 @@ describe.skipIf(!HAS_DB)("BEO menu packages (DB)", () => {
     await db.delete(menuPackages).where(eq(menuPackages.ownerId, OWNER));
     await db.delete(menuCategoryItems).where(eq(menuCategoryItems.ownerId, OWNER));
     await db.delete(menuCategories).where(eq(menuCategories.ownerId, OWNER));
+    await db.delete(leadActivity).where(eq(leadActivity.ownerId, OWNER));
+    await db.delete(venueNotifications).where(eq(venueNotifications.ownerId, OWNER));
     await db.delete(leads).where(eq(leads.ownerId, OWNER));
   });
 
@@ -100,11 +106,23 @@ describe.skipIf(!HAS_DB)("BEO menu packages (DB)", () => {
     }
     return { proposal: p, booking: b, fnbList: dishes.map(dishName => ({ dishName })) };
   }
+  /** What the BEO prints for an event, reading its proposal as it is now. */
+  async function printed(e: { proposal: { id: number }; fnbList: Array<{ dishName: string }> }) {
+    const db = (await getDb())!;
+    const [proposal] = await db.select().from(proposals).where(eq(proposals.id, e.proposal.id));
+    return beoMenuPackages(db, OWNER, { fnbList: e.fnbList, proposal });
+  }
+  /** What the client's page shows for the event's proposal. */
+  async function clientSees(proposalId: number) {
+    const db = (await getDb())!;
+    const [p] = await db.select().from(proposals).where(eq(proposals.id, proposalId));
+    return proposalMenus(OWNER, p.lineItems, p.packageMenus);
+  }
 
   it("a dish ordered on its own doesn't bring in a package that contains it", async () => {
     const db = (await getDb())!;
     const e = await event(1, ["Arancini"], []);
-    expect(await beoMenuPackages(db, OWNER, { fnbList: e.fnbList, proposalLineItems: e.proposal.lineItems })).toEqual([]);
+    expect(await printed(e)).toEqual([]);
     const html = await beoHtml(e.booking.id);
     expect(html).toContain("Arancini");
     expect(html).not.toContain("Canape package");
@@ -114,7 +132,7 @@ describe.skipIf(!HAS_DB)("BEO menu packages (DB)", () => {
   it("a package sold on the proposal prints, with its ticked items as the menu", async () => {
     const db = (await getDb())!;
     const e = await event(2, ["Focaccia"], [line]);
-    const got = await beoMenuPackages(db, OWNER, { fnbList: e.fnbList, proposalLineItems: e.proposal.lineItems });
+    const got = await printed(e);
     expect(got.map(p => [p.id, p.menuText])).toEqual([[canapes, "Arancini\nOlives"]]);
     const html = await beoHtml(e.booking.id);
     expect(html).toContain("Canape package");
@@ -126,11 +144,11 @@ describe.skipIf(!HAS_DB)("BEO menu packages (DB)", () => {
     const { id } = await caller.menu.createPackage({ name: "Grazing table", type: "food", chefNotes: "Cheese\nCharcuterie", catalogueItemIds: [olives] });
     const sold = await event(3, [], [packageLineDescription({ type: "food", name: "Grazing table" })]);
     await caller.menu.deletePackage({ id });
-    expect((await beoMenuPackages(db, OWNER, { fnbList: [], proposalLineItems: sold.proposal.lineItems })).map(p => [p.name, p.menuText]))
+    expect((await printed(sold)).map(p => [p.name, p.menuText]))
       .toEqual([["Grazing table", "Cheese\nCharcuterie"]]);
     // Another event ordering Olives on its own gets neither package.
     const other = await event(4, ["Olives"], []);
-    expect(await beoMenuPackages(db, OWNER, { fnbList: other.fnbList, proposalLineItems: other.proposal.lineItems })).toEqual([]);
+    expect(await printed(other)).toEqual([]);
   });
 
   it("older hand-typed package items still find their menu by dish name, unless the package was deleted", async () => {
@@ -138,18 +156,122 @@ describe.skipIf(!HAS_DB)("BEO menu packages (DB)", () => {
     const [legacy] = await db.insert(menuPackages).values({ ownerId: OWNER, name: "Long lunch", type: "food", description: "Three courses", chefNotes: "ENTRÉE\nBurrata\nMAIN\nPorchetta" }).returning();
     await db.insert(menuItems).values({ ownerId: OWNER, packageId: legacy.id, name: "Porchetta" });
     const e = await event(5, ["porchetta "], []);
-    expect((await beoMenuPackages(db, OWNER, { fnbList: e.fnbList, proposalLineItems: e.proposal.lineItems })).map(p => p.id)).toEqual([legacy.id]);
+    expect((await printed(e)).map(p => p.id)).toEqual([legacy.id]);
     await db.update(menuPackages).set({ archivedAt: new Date() }).where(eq(menuPackages.id, legacy.id));
-    expect(await beoMenuPackages(db, OWNER, { fnbList: e.fnbList, proposalLineItems: e.proposal.lineItems })).toEqual([]);
+    expect(await printed(e)).toEqual([]);
   });
 
-  it("a line shared by a deleted package and its replacement prints the live one once", async () => {
+  it("delete then re-create: an event sold before prints what it was sold, as the client's page does", async () => {
     const db = (await getDb())!;
-    const { id: old } = await caller.menu.createPackage({ name: "Feast", type: "food", chefNotes: "Old feast" });
-    await caller.menu.deletePackage({ id: old });
-    const { id: fresh } = await caller.menu.createPackage({ name: "Feast", type: "food", chefNotes: "New feast" });
     const feast = packageLineDescription({ type: "food", name: "Feast" });
-    const e = await event(6, [], [feast]);
-    expect((await beoMenuPackages(db, OWNER, { fnbList: [], proposalLineItems: e.proposal.lineItems })).map(p => [p.id, p.menuText])).toEqual([[fresh, "New feast"]]);
+    const { id: old } = await caller.menu.createPackage({ name: "Feast", type: "food", pricePerHead: 90, chefNotes: "ENTRÉE\nOysters\nMAIN\nLamb shoulder" });
+    const soldBefore = await event(6, [], [feast]);
+    await caller.menu.deletePackage({ id: old });
+    const { id: fresh } = await caller.menu.createPackage({ name: "Feast", type: "food", pricePerHead: 60, chefNotes: "ENTRÉE\nSoup\nMAIN\nChicken" });
+    expect((await printed(soldBefore)).map(p => [p.id, p.menuText, p.pricePerHead])).toEqual([[old, "ENTRÉE\nOysters\nMAIN\nLamb shoulder", "90.00"]]);
+    expect((await clientSees(soldBefore.proposal.id)).map(m => m.menu)).toEqual(["ENTRÉE\nOysters\nMAIN\nLamb shoulder"]);
+    const html = await beoHtml(soldBefore.booking.id);
+    expect(html).toContain("Lamb shoulder");
+    expect(html).not.toContain("Chicken");
+    // An event sold after the new one was made gets the new one, once.
+    const soldAfter = await event(7, [], [feast]);
+    expect((await printed(soldAfter)).map(p => [p.id, p.menuText])).toEqual([[fresh, "ENTRÉE\nSoup\nMAIN\nChicken"]]);
+    await caller.menu.deletePackage({ id: fresh });
+  });
+
+  it("renamed, then a new package under the old name: the accepted event's BEO prints the one sold, and the counts stay with it", async () => {
+    const db = (await getDb())!;
+    const line = packageLineDescription({ type: "food", name: "Canapes" });
+    const { id: a } = await caller.menu.createPackage({ name: "Canapes", type: "food", pricePerHead: 40, description: "A: six pieces", catalogueItemIds: [arancini] });
+    const e = await event(8, [], [line]);
+    await caller.menu.updatePackage({ id: a, name: "Finger food" });
+    const { id: b } = await caller.menu.createPackage({ name: "Canapes", type: "food", pricePerHead: 25, description: "B: cheap bites", catalogueItemIds: [olives] });
+
+    // The kitchen sheet prints A under the name it was sold as, at A's price.
+    expect((await printed(e)).map(p => [p.id, p.name, p.description, p.menuText, p.pricePerHead]))
+      .toEqual([[a, "Canapes", "A: six pieces", "Arancini", "40.00"]]);
+    expect((await clientSees(e.proposal.id)).map(m => [m.description, m.menu])).toEqual([["A: six pieces", "Arancini"]]);
+    const html = await beoHtml(e.booking.id);
+    expect(html).toContain("Arancini");
+    expect(html).not.toContain("Olives");
+    expect(html).not.toContain("B: cheap bites");
+    expect((await caller.menu.getPackage({ id: a })).proposalCount).toBe(1);
+    expect((await caller.menu.getPackage({ id: b })).proposalCount).toBe(0);
+    await caller.menu.deletePackage({ id: a });
+    await caller.menu.deletePackage({ id: b });
+  });
+
+  it("a line that stood for no package prints nothing, even once a package has that name", async () => {
+    const kids = packageLineDescription({ type: "food", name: "Kids menu" });
+    const e = await event(9, [], [kids]);
+    const { id } = await caller.menu.createPackage({ name: "Kids menu", type: "food", description: "NEW kids", chefNotes: "Nuggets" });
+    expect(await printed(e)).toEqual([]);
+    expect(await beoHtml(e.booking.id)).not.toContain("Nuggets");
+    await caller.menu.deletePackage({ id });
+  });
+
+  it("the kitchen sheet prints the menu the client accepted, not the package as edited since", async () => {
+    const db = (await getDb())!;
+    const now = Date.now();
+    const [cat] = await db.insert(menuCategories).values({ ownerId: OWNER, name: "Canapés", type: "food", createdAt: now }).returning();
+    const [beef, tuna, mushroom] = await db.insert(menuCategoryItems).values([
+      { ownerId: OWNER, categoryId: cat.id, name: "Beef sliders", createdAt: now },
+      { ownerId: OWNER, categoryId: cat.id, name: "Tuna tartare", createdAt: now },
+      { ownerId: OWNER, categoryId: cat.id, name: "Mushroom tart", createdAt: now },
+    ]).returning();
+    const { id } = await caller.menu.createPackage({
+      name: "Party canapes", type: "food", pricePerHead: 45, description: "Four canapes per guest", catalogueItemIds: [arancini, beef.id, tuna.id],
+    });
+    const [ella] = await db.insert(leads).values({
+      ownerId: OWNER, firstName: "Ella", email: `ella-${OWNER}@example.test`, source: "manual",
+      spaceName: "Back Bar", eventDate: new Date("2027-06-18T07:00:00Z"), guestCount: 30,
+    }).returning();
+    const line = packageLineDescription({ type: "food", name: "Party canapes" });
+    const p = await caller.proposals.create({
+      leadId: ella.id, title: "Ella's birthday", spaceName: "Back Bar", eventDate: "2027-06-18",
+      lineItems: [{ description: line, qty: 30, unitPrice: 45, total: 1350 }],
+    });
+    await caller.proposals.send({ id: p.id });
+    // The venue then changes the package in Settings.
+    await caller.menu.updatePackage({ id, description: "Five canapes per guest (new)", catalogueItemIds: [arancini, beef.id, mushroom.id] });
+    const accepted = { line, name: "Party canapes", description: "Four canapes per guest", menu: "Arancini\nBeef sliders\nTuna tartare" };
+    expect(await clientSees(p.id)).toEqual([accepted]);
+    await respondToProposal({ token: p.publicToken, action: "accepted" });
+    expect(await clientSees(p.id)).toEqual([accepted]);
+
+    const [booking] = await db.select().from(bookings).where(eq(bookings.proposalId, p.id));
+    const [row] = await db.select().from(proposals).where(eq(proposals.id, p.id));
+    expect(row.status).toBe("accepted");
+    expect((await beoMenuPackages(db, OWNER, { fnbList: [], proposal: row })).map(x => [x.id, x.description, x.menuText]))
+      .toEqual([[id, "Four canapes per guest", "Arancini\nBeef sliders\nTuna tartare"]]);
+    const html = await beoHtml(booking.id);
+    expect(html).toContain("Tuna tartare");
+    expect(html).not.toContain("Mushroom tart");
+    await caller.menu.deletePackage({ id });
+  });
+
+  it("accepting saves the menu of a proposal sent before copies were kept", async () => {
+    const db = (await getDb())!;
+    const { id } = await caller.menu.createPackage({ name: "Pranzo", type: "food", pricePerHead: 50, chefNotes: "Risotto\nPanna cotta" });
+    const [lead] = await db.insert(leads).values({
+      ownerId: OWNER, firstName: "Leo", email: `leo-${OWNER}@example.test`, source: "manual",
+      spaceName: "Back Bar", eventDate: new Date("2027-07-02T07:00:00Z"),
+    }).returning();
+    const line = packageLineDescription({ type: "food", name: "Pranzo" });
+    // Sent before this change: no copy on it.
+    const [p] = await db.insert(proposals).values({
+      ownerId: OWNER, leadId: lead.id, title: "Old send", status: "sent", publicToken: `beo-${OWNER}-old`, spaceName: "Back Bar",
+      lineItems: JSON.stringify([{ description: line, qty: 10, unitPrice: 50, total: 500 }]),
+    } as any).returning();
+    await respondToProposal({ token: p.publicToken, action: "accepted" });
+    const [row] = await db.select().from(proposals).where(eq(proposals.id, p.id));
+    expect(row.packageMenus).toEqual([{
+      line, packageId: id, description: null, menu: "Risotto\nPanna cotta",
+      kitchenMenu: "Risotto\nPanna cotta", pricePerHead: "50.00", customPriceLabel: null,
+    }]);
+    await caller.menu.updatePackage({ id, chefNotes: "Pasta" });
+    expect((await beoMenuPackages(db, OWNER, { fnbList: [], proposal: (await db.select().from(proposals).where(eq(proposals.id, p.id)))[0] })).map(x => x.menuText))
+      .toEqual(["Risotto\nPanna cotta"]);
+    await caller.menu.deletePackage({ id });
   });
 });

@@ -581,9 +581,10 @@ async function _renderBeo(req: Request, res: Response, mode: "auth" | "token" | 
     // Menu packages sold on the proposal (and older ones matched by a run
     // sheet dish). Their own wording is printed below so the kitchen reads
     // the actual menu, not just the dish list; their PDFs go at the end.
+    // A proposal that went out prints what it showed the client then.
     let linkedPackages: BeoMenuPackage[] = [];
     try {
-      linkedPackages = await beoMenuPackages(db, userId, { fnbList, proposalLineItems: proposal?.lineItems ?? null });
+      linkedPackages = await beoMenuPackages(db, userId, { fnbList, proposal });
     } catch (err: any) {
       console.warn("[BEO] linked menu lookup failed:", err?.message ?? err);
     }
