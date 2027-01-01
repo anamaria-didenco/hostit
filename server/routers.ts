@@ -6938,14 +6938,52 @@ Return ONLY valid JSON.`;
         const outcome = await emailPortalLink(ctx.user.id, { to, clientName: contract.clientName, token, contractTitle: contract.title });
         return { success: true, link: portalUrl(token), ...outcome };
       }),
-    delete: protectedProcedure
-      .input(z.object({ id: z.number() }))
+    // Fix a draft before it goes out (server/contractRules.ts: sent and
+    // signed contracts stay as they are).
+    update: protectedProcedure
+      .input(z.object({
+        id: z.number(),
+        title: z.string().trim().min(1).optional(),
+        body: z.string().trim().min(1).optional(),
+        clientName: z.string().optional(),
+        clientEmail: z.string().optional(),
+      }))
       .mutation(async ({ ctx, input }) => {
         const { getDb } = await import('./db');
         const { contracts } = await import('../drizzle/schema');
         const { eq, and } = await import('drizzle-orm');
         const db = await getDb();
         if (!db) throw new Error('DB not available');
+        const [contract] = await db.select().from(contracts).where(and(eq(contracts.id, input.id), eq(contracts.ownerId, ctx.user.id))).limit(1);
+        if (!contract) throw new TRPCError({ code: 'NOT_FOUND', message: 'Contract not found' });
+        const { contractEditRefusal } = await import('./contractRules');
+        const refusal = contractEditRefusal(contract);
+        if (refusal) throw new TRPCError({ code: 'BAD_REQUEST', message: refusal });
+        const { id, ...fields } = input;
+        const set: Record<string, unknown> = { updatedAt: Date.now() };
+        for (const [k, v] of Object.entries(fields)) if (v !== undefined) set[k] = typeof v === 'string' && (k === 'clientName' || k === 'clientEmail') ? (v.trim() || null) : v;
+        // Only while it is still a draft (a send in between wins).
+        const [row] = await db.update(contracts).set(set)
+          .where(and(eq(contracts.id, id), eq(contracts.ownerId, ctx.user.id), eq(contracts.status, 'draft'))).returning();
+        if (!row) throw new TRPCError({ code: 'BAD_REQUEST', message: contractEditRefusal({ status: 'sent' })! });
+        return row;
+      }),
+    // A signed contract is the venue's proof of the client's agreement: it is
+    // kept unless the owner confirms (confirmSigned) after being told whose
+    // signature it carries.
+    delete: protectedProcedure
+      .input(z.object({ id: z.number(), confirmSigned: z.boolean().optional() }))
+      .mutation(async ({ ctx, input }) => {
+        const { getDb } = await import('./db');
+        const { contracts } = await import('../drizzle/schema');
+        const { eq, and } = await import('drizzle-orm');
+        const db = await getDb();
+        if (!db) throw new Error('DB not available');
+        const [contract] = await db.select().from(contracts).where(and(eq(contracts.id, input.id), eq(contracts.ownerId, ctx.user.id))).limit(1);
+        if (!contract) return { success: true };
+        const { contractDeleteRefusal } = await import('./contractRules');
+        const refusal = contractDeleteRefusal(contract, input.confirmSigned === true);
+        if (refusal) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: refusal });
         await db.delete(contracts).where(and(eq(contracts.id, input.id), eq(contracts.ownerId, ctx.user.id)));
         return { success: true };
       }),
