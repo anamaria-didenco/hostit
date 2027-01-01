@@ -1,5 +1,4 @@
 import React, { Fragment, useState, useMemo, useRef, useEffect, useId } from "react";
-import { ymdInTz } from "@shared/automatedTasks";
 import { GST_SETTINGS_NOTE } from "@shared/gst";
 import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
@@ -55,6 +54,7 @@ import NbiEventPanel, { NbiEventNotice, nbiPanelId } from "@/components/NbiEvent
 import FloorPlanEditor, { type CanvasData } from "@/components/FloorPlanEditor";
 import EventSpendSection from "@/components/EventSpendSection";
 import MenuPackagesEditor from "@/components/MenuPackagesEditor";
+import RecordPaymentForm from "@/components/RecordPaymentForm";
 import XeroPushModal from "@/components/XeroPushModal";
 import InvoiceLauncher, { type InvoiceTarget } from "@/components/InvoiceLauncher";
 import { NewInvoiceDialog } from "@/components/NewInvoiceDialog";
@@ -1783,15 +1783,10 @@ export default function Dashboard() {
     void utils.bookings.invalidate();
     void utils.dashboard.invalidate();
   };
-  const addDrawerPaymentMutation = trpc.payments.add.useMutation({
-    onSuccess: async () => { toast.success('Payment recorded'); await refreshDrawerPayments(); setDrawerNewPayment({ amount: '', type: 'deposit', method: 'bank_transfer', paidAt: ymdInTz(Date.now()), notes: '' }); },
-    onError: () => toast.error('Failed to record payment'),
-  });
   const deleteDrawerPaymentMutation = trpc.payments.delete.useMutation({
     onSuccess: async () => { toast.success('Payment removed'); await refreshDrawerPayments(); },
     onError: () => toast.error('Failed to remove payment'),
   });
-  const [drawerNewPayment, setDrawerNewPayment] = React.useState({ amount: '', type: 'deposit', method: 'bank_transfer', paidAt: ymdInTz(Date.now()), notes: '' });
   const { data: venueSettings, refetch: refetchSettings, isFetched: venueSettingsFetched, isError: venueSettingsError, isFetching: venueSettingsFetching } = trpc.venue.get.useQuery(
     { ownerId: user?.id },
     { enabled: !!user?.id }
@@ -10496,67 +10491,10 @@ export default function Dashboard() {
                   {(!drawerPayments || drawerPayments.length === 0) && (
                     <div className="px-4 py-4 text-center font-dm text-xs text-ink/60">No payments recorded yet</div>
                   )}
-                  {/* Add payment form */}
-                  <div className="border-t border-gold/20 bg-white/50 p-4 space-y-2">
+                  {/* Add payment: the shared form, as in the Record payment dialog */}
+                  <div className="border-t border-gold/20 bg-white/50 p-4">
                     <div className="font-bebas tracking-widest text-[11px] text-ink/70 mb-2">RECORD PAYMENT</div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <Input
-                        type="number" step="0.01" min="0"
-                        value={drawerNewPayment.amount}
-                        onChange={e => setDrawerNewPayment(p => ({ ...p, amount: e.target.value }))}
-                        placeholder="Amount (NZD)"
-                        aria-label="Amount (NZD)"
-                        className="text-xs rounded-sm border-gold/30 focus-visible:ring-0 focus-visible:border-forest h-8"
-                      />
-                      <Input
-                        type="date"
-                        value={drawerNewPayment.paidAt}
-                        onChange={e => setDrawerNewPayment(p => ({ ...p, paidAt: e.target.value }))}
-                        aria-label="Date received"
-                        className="text-xs rounded-sm border-gold/30 focus-visible:ring-0 focus-visible:border-forest h-8"
-                      />
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <select value={drawerNewPayment.type} onChange={e => setDrawerNewPayment(p => ({ ...p, type: e.target.value }))} aria-label="Payment type"
-                        className="border border-gold/30 bg-white text-xs px-2 py-1.5 h-8 focus:outline-none focus:border-forest">
-                        <option value="deposit">Deposit</option>
-                        <option value="partial">Partial</option>
-                        <option value="final">Final</option>
-                        <option value="refund">Refund</option>
-                        <option value="other">Other</option>
-                      </select>
-                      <select value={drawerNewPayment.method} onChange={e => setDrawerNewPayment(p => ({ ...p, method: e.target.value }))} aria-label="Payment method"
-                        className="border border-gold/30 bg-white text-xs px-2 py-1.5 h-8 focus:outline-none focus:border-forest">
-                        <option value="bank_transfer">Bank Transfer</option>
-                        <option value="eftpos">EFTPOS</option>
-                        <option value="cash">Cash</option>
-                        <option value="credit_card">Credit Card</option>
-                        <option value="other">Other</option>
-                      </select>
-                    </div>
-                    <Input
-                      value={drawerNewPayment.notes}
-                      onChange={e => setDrawerNewPayment(p => ({ ...p, notes: e.target.value }))}
-                      placeholder="Notes (optional)"
-                      aria-label="Payment notes"
-                      className="text-xs rounded-sm border-gold/30 focus-visible:ring-0 focus-visible:border-forest h-8"
-                    />
-                    <button
-                      disabled={!drawerNewPayment.amount || addDrawerPaymentMutation.isPending}
-                      onClick={() => {
-                        if (!drawerBookingId || !drawerNewPayment.amount) return;
-                        addDrawerPaymentMutation.mutate({
-                          bookingId: drawerBookingId,
-                          amount: parseFloat(drawerNewPayment.amount),
-                          type: drawerNewPayment.type as any,
-                          method: drawerNewPayment.method as any,
-                          paidAt: drawerNewPayment.paidAt,
-                          notes: drawerNewPayment.notes || undefined,
-                        });
-                      }}
-                      className="w-full bg-forest hover:bg-forest/90 text-cream font-bebas tracking-widest text-xs py-2 transition-colors disabled:opacity-40">
-                      {addDrawerPaymentMutation.isPending ? 'SAVING...' : '+ RECORD PAYMENT'}
-                    </button>
+                    <RecordPaymentForm bookingId={selectedBooking.id} idPrefix="drawer-pay" onRecorded={() => refreshDrawerPayments()} />
                   </div>
                 </div>
               )}

@@ -1,35 +1,19 @@
 import React from "react";
 import { DollarSign, X, CheckCircle } from "lucide-react";
-import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { currency } from "@/lib/money";
 import { DialogShell, DialogShellContent } from "@/components/ui/dialog";
-import { noonInTzMs, ymdInTz } from "@shared/automatedTasks";
+import RecordPaymentForm, { type PaymentPrefill, type RecordedPayment } from "@/components/RecordPaymentForm";
+import { suggestedPayment } from "@shared/paymentForm";
 
 /**
  * "Record payment" without leaving where you are: a small dialog for the
  * booked-event drawer and the Event page. Opens on the payment you most likely
  * mean (the deposit while it is unpaid, otherwise the balance as the final
  * payment), and afterwards shows what is paid and what is still owing.
- * Sits above the event drawer (z 9999) and its popovers.
+ * Sits above the event drawer (z 9999) and its popovers. The form itself is
+ * the shared RecordPaymentForm, as on the Payments page and the drawer.
  */
-
-const TYPES = [
-  { value: "deposit", label: "Deposit" },
-  { value: "partial", label: "Partial payment" },
-  { value: "final", label: "Final payment" },
-  { value: "refund", label: "Refund" },
-] as const;
-const METHODS = [
-  { value: "bank_transfer", label: "Bank transfer" },
-  { value: "eftpos", label: "EFTPOS" },
-  { value: "cash", label: "Cash" },
-  { value: "credit_card", label: "Credit card" },
-  { value: "other", label: "Other" },
-] as const;
-
-const FIELD = "w-full border border-stone-300 bg-white px-3 min-h-[44px] font-dm text-sm text-ink focus:outline-none focus:border-forest";
-const LABEL = "font-bebas text-xs tracking-widest text-stone-600 block mb-1";
 
 type Result = { fullyPaid: boolean; totalPaid: number; outstanding: number; hasTotal: boolean };
 
@@ -41,79 +25,32 @@ export function RecordPaymentDialog({ bookingId, onClose, onRecorded }: {
   const utils = trpc.useUtils();
   const { data: booking } = trpc.bookings.getById.useQuery({ id: bookingId });
   const { data: summary } = trpc.payments.summary.useQuery({ bookingId });
-  const [amount, setAmount] = React.useState("");
-  const [type, setType] = React.useState<string>("deposit");
-  const [method, setMethod] = React.useState<string>("bank_transfer");
-  // Today in the venue's (NZ) time, not the browser's or the server's.
-  const [paidOn, setPaidOn] = React.useState(() => ymdInTz(Date.now()));
-  const [notes, setNotes] = React.useState("");
-  const [error, setError] = React.useState<string | null>(null);
   const [result, setResult] = React.useState<Result | null>(null);
-  const prefilled = React.useRef(false);
   const amountRef = React.useRef<HTMLInputElement>(null);
   const resultRef = React.useRef<HTMLParagraphElement>(null);
 
-  // Deposit while it is due; otherwise the outstanding balance as the final payment.
+  // Deposit while it is due; otherwise the outstanding balance as the final
+  // payment. Worked out once, when the event and its figures have loaded.
+  const [prefill, setPrefill] = React.useState<PaymentPrefill | null>(null);
   React.useEffect(() => {
-    if (prefilled.current || !booking || !summary) return;
-    prefilled.current = true;
-    const b: any = booking;
-    const dep = Number(b.depositNzd ?? 0);
-    const depositDue = b.depositRequired !== false && !b.depositPaid;
-    const outstanding = Number(summary.outstanding ?? 0);
-    const hasTotal = Number((summary as any).total ?? 0) > 0;
-    if (depositDue) {
-      setType("deposit");
-      setAmount(dep > 0 ? String(dep) : "");
-    } else {
-      setType("final");
-      setAmount(hasTotal && outstanding > 0 ? String(outstanding) : "");
-    }
-  }, [booking, summary]);
+    if (prefill || !booking || !summary) return;
+    setPrefill(suggestedPayment(booking as any, summary as any));
+  }, [booking, summary, prefill]);
 
   // The form is swapped for the result card: say what happened and keep
   // keyboard focus in the dialog (it was lost to <body>).
   React.useEffect(() => { if (result) resultRef.current?.focus(); }, [result]);
 
-  const add = trpc.payments.add.useMutation({
-    onSuccess: async (r: any) => {
-      // Fresh figures for the result card (and for everything else on screen).
-      const fresh = await utils.payments.summary.fetch({ bookingId });
-      utils.payments.invalidate();
-      utils.bookings.invalidate();
-      utils.dashboard.invalidate();
-      toast.success(r?.fullyPaid ? "Payment recorded. This event is now paid in full." : "Payment recorded");
-      setResult({
-        fullyPaid: !!r?.fullyPaid,
-        totalPaid: Number(fresh.totalPaid ?? 0),
-        outstanding: Number(fresh.outstanding ?? 0),
-        hasTotal: Number((fresh as any).total ?? 0) > 0,
-      });
-      onRecorded?.();
-    },
-    onError: (e) => toast.error(e.message || "Couldn't record the payment. Please try again."),
-  });
-
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const amt = Number(amount);
-    if (!amount || !Number.isFinite(amt) || amt <= 0) {
-      setError("Enter the amount, e.g. 575");
-      amountRef.current?.focus();
-      return;
-    }
-    if (Math.round(amt * 100) / 100 !== amt) { setError("Use dollars and cents, e.g. 575.50"); amountRef.current?.focus(); return; }
-    if (!paidOn) { setError("Pick the date the money came in"); return; }
-    setError(null);
-    add.mutate({
-      bookingId,
-      amount: amt,
-      type: type as any,
-      method: method as any,
-      // Noon on the chosen NZ day, so no timezone can nudge it onto the next date.
-      paidAt: new Date(noonInTzMs(paidOn)).toISOString(),
-      notes: notes.trim() || undefined,
+  const recorded = async (p: RecordedPayment) => {
+    // Fresh figures for the result card.
+    const fresh = await utils.payments.summary.fetch({ bookingId });
+    setResult({
+      fullyPaid: p.fullyPaid,
+      totalPaid: Number(fresh.totalPaid ?? 0),
+      outstanding: Number(fresh.outstanding ?? 0),
+      hasTotal: Number((fresh as any).total ?? 0) > 0,
     });
+    onRecorded?.();
   };
 
   const name = booking ? `${(booking as any).firstName ?? ""} ${(booking as any).lastName ?? ""}`.trim() : "";
@@ -160,51 +97,14 @@ export function RecordPaymentDialog({ bookingId, onClose, onRecorded }: {
             </div>
           </div>
         ) : (
-          <form onSubmit={submit} className="p-5 space-y-3" noValidate>
+          <div className="p-5 space-y-3">
             {summary && Number((summary as any).total ?? 0) > 0 && (
               <p className="font-dm text-xs text-ink/70">
                 Paid so far {currency(Number(summary.totalPaid))} · Outstanding {currency(Number(summary.outstanding))}
               </p>
             )}
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="rp-amount" className={LABEL}>AMOUNT (NZD)</label>
-                <input id="rp-amount" ref={amountRef} type="number" inputMode="decimal" step="0.01" min="0" value={amount}
-                  onChange={e => { setAmount(e.target.value); setError(null); }}
-                  aria-invalid={!!error && /amount|dollars/i.test(error)} aria-describedby={error ? "rp-error" : undefined}
-                  className={FIELD} />
-              </div>
-              <div>
-                <label htmlFor="rp-date" className={LABEL}>DATE RECEIVED</label>
-                <input id="rp-date" type="date" value={paidOn} onChange={e => setPaidOn(e.target.value)} className={FIELD} />
-              </div>
-              <div>
-                <label htmlFor="rp-type" className={LABEL}>TYPE</label>
-                <select id="rp-type" value={type} onChange={e => setType(e.target.value)} className={FIELD}>
-                  {TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
-                </select>
-              </div>
-              <div>
-                <label htmlFor="rp-method" className={LABEL}>METHOD</label>
-                <select id="rp-method" value={method} onChange={e => setMethod(e.target.value)} className={FIELD}>
-                  {METHODS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
-                </select>
-              </div>
-            </div>
-            <div>
-              <label htmlFor="rp-note" className={LABEL}>NOTE (OPTIONAL)</label>
-              <input id="rp-note" value={notes} maxLength={300} onChange={e => setNotes(e.target.value)} className={FIELD} placeholder="e.g. Ref: Smith wedding" />
-            </div>
-            {error && <p id="rp-error" role="alert" className="font-dm text-xs text-red-700">{error}</p>}
-            <div className="flex gap-2 justify-end pt-1">
-              <button type="button" onClick={onClose}
-                className="min-h-[44px] px-5 border border-stone-300 text-ink/70 hover:text-ink font-bebas tracking-widest text-xs">CANCEL</button>
-              <button type="submit" disabled={add.isPending}
-                className="min-h-[44px] px-5 bg-forest-dark text-cream hover:bg-forest transition-colors font-bebas tracking-widest text-xs disabled:opacity-50">
-                {add.isPending ? "SAVING…" : "RECORD PAYMENT"}
-              </button>
-            </div>
-          </form>
+            <RecordPaymentForm bookingId={bookingId} prefill={prefill} amountRef={amountRef} onRecorded={recorded} onCancel={onClose} />
+          </div>
         )}
       </DialogShellContent>
     </DialogShell>

@@ -1,37 +1,23 @@
 import { useEffect, useRef, useState } from "react";
-import { toLocalDateInput, fmtDate } from "@/lib/dateTime";
+import { fmtDate } from "@/lib/dateTime";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { invalidateMoney } from "@/lib/invalidateMoney";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { StatusBadge } from "@/components/ui/badge";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { toast } from "sonner";
-import { ArrowLeft, Plus, Trash2, DollarSign, Send, Mail } from "lucide-react";
+import { ArrowLeft, Plus, Trash2, Send, Mail } from "lucide-react";
 import { getLoginUrl } from "@/const";
 import { currency } from "@/lib/money";
 import NoTotalSet from "@/components/NoTotalSet";
 import BookingInvoices from "@/components/BookingInvoices";
 import { pageTitle } from "@shared/pageTitle";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
+import RecordPaymentForm, { type PaymentPrefill, type RecordedPayment } from "@/components/RecordPaymentForm";
+import { paymentMethodLabel, paymentTypeLabel } from "@shared/paymentForm";
 
-const PAYMENT_TYPES = [
-  { value: "deposit", label: "Deposit" },
-  { value: "partial", label: "Partial Payment" },
-  { value: "final", label: "Final Payment" },
-  { value: "refund", label: "Refund" },
-  { value: "other", label: "Other" },
-];
-
-const PAYMENT_METHODS = [
-  { value: "bank_transfer", label: "Bank Transfer" },
-  { value: "eftpos", label: "EFTPOS" },
-  { value: "cash", label: "Cash" },
-  { value: "credit_card", label: "Credit Card" },
-  { value: "other", label: "Other" },
-];
 
 export default function PaymentTracker() {
   const [, navigate] = useLocation();
@@ -49,18 +35,9 @@ export default function PaymentTracker() {
   // Arriving from the board's RECORD button (or a "record it" prompt) means
   // you came here to record a payment — open the form straight away.
   const autoOpen = params.get("record") === "1" || cameFromBoard;
-  // LOCAL date: toISOString() is UTC, so before 1pm in NZ it defaulted to
-  // yesterday's date.
-  const blankPayment = () => ({
-    amount: "",
-    type: "deposit",
-    method: "bank_transfer",
-    paidAt: toLocalDateInput(new Date()),
-    notes: "",
-  });
-  const [newPayment, setNewPayment] = useState(blankPayment);
+  // The suggested payment for the shared form (it won't overwrite typing).
+  const [prefill, setPrefill] = useState<PaymentPrefill | null>(null);
   const [adding, setAdding] = useState(autoOpen);
-  const [amountError, setAmountError] = useState<string | null>(null);
   const amountRef = useRef<HTMLInputElement>(null);
   const prefilled = useRef(false);
   // Notes of payments recorded in this visit (the list refetch can lag the
@@ -125,19 +102,19 @@ export default function PaymentTracker() {
       && !(i.invoiceNumber && recordedNotes.includes(String(i.invoiceNumber))));
     // With a total set, never suggest more than what's still outstanding.
     const useInv = inv && (!hasTotal || outstanding > 0);
-    setNewPayment(p => {
-      if (p.amount) return p; // never overwrite what someone has started typing
-      if (depositDue && dep > 0) return { ...p, type: "deposit", amount: String(dep) };
+    // (The form itself never overwrites what someone has started typing.)
+    setPrefill((() => {
+      if (depositDue && dep > 0) return { type: "deposit", amount: String(dep) };
       if (inv && useInv) {
         const amt = hasTotal ? Math.min(Number(inv.total), outstanding) : Number(inv.total);
         const type = inv.stream === "deposit" ? "deposit" : hasTotal && outstanding > 0 && amt >= outstanding ? "final" : "partial";
         const label = inv.stream === "deposit" ? "Deposit" : inv.stream === "food" ? "Food" : "Drinks";
-        return { ...p, type, amount: String(amt), notes: `${inv.invoiceNumber ?? "Xero invoice"} (${label})` };
+        return { type, amount: String(amt), notes: `${inv.invoiceNumber ?? "Xero invoice"} (${label})` };
       }
       return depositDue
-        ? { ...p, type: "deposit", amount: "" }
-        : { ...p, type: hasTotal && outstanding > 0 ? "final" : "partial", amount: hasTotal && outstanding > 0 ? String(outstanding) : "" };
-    });
+        ? { type: "deposit", amount: "" }
+        : { type: hasTotal && outstanding > 0 ? "final" : "partial", amount: hasTotal && outstanding > 0 ? String(outstanding) : "" };
+    })() as PaymentPrefill);
   }, [booking, summary, xeroInvoices, invoicesFetched, payments]);
 
   // With no total set, what's been invoiced is the next best figure to show.
@@ -146,19 +123,15 @@ export default function PaymentTracker() {
     .filter(i => ["AUTHORISED", "PAID"].includes(String(i.status ?? "")))
     .reduce((sum, i) => sum + Number(i.total ?? 0), 0);
 
-  const addMutation = trpc.payments.add.useMutation({
-    onSuccess: async (r: any, vars: any) => {
-      recordedThisVisit.current += ` ${String(vars?.notes ?? "")}`;
-      toast.success(r?.fullyPaid ? "Payment recorded — this booking is now paid in full" : "Payment recorded");
-      setNewPayment(blankPayment());
-      setAmountError(null);
-      setAdding(false);
-      // Re-run the prefill against the refreshed totals for the next payment.
-      prefilled.current = false;
-      await refreshAll();
-    },
-    onError: () => toast.error("Failed to record payment"),
-  });
+  // After the shared form has saved (and refreshed the money figures).
+  const onRecorded = async (p: RecordedPayment) => {
+    recordedThisVisit.current += ` ${String(p.notes ?? "")}`;
+    setAdding(false);
+    // Re-run the prefill against the refreshed totals for the next payment.
+    prefilled.current = false;
+    setPrefill(null);
+    await refreshAll();
+  };
 
   const deleteMutation = trpc.payments.delete.useMutation({
     onSuccess: async () => {
@@ -202,26 +175,6 @@ export default function PaymentTracker() {
       </div>
     </div>
   );
-
-  async function handleAdd() {
-    const amt = Number(newPayment.amount);
-    if (!newPayment.amount || isNaN(amt) || amt <= 0) {
-      setAmountError("Enter the amount received, e.g. 575");
-      amountRef.current?.focus();
-      return;
-    }
-    setAmountError(null);
-    await addMutation.mutateAsync({
-      bookingId: bookingId!,
-      amount: amt,
-      type: newPayment.type as any,
-      method: newPayment.method as any,
-      // Local midday on the chosen day, so no timezone can shift it onto the
-      // neighbouring date (a bare "YYYY-MM-DD" parses as UTC midnight).
-      paidAt: new Date(`${newPayment.paidAt}T12:00:00`).toISOString(),
-      notes: newPayment.notes || undefined,
-    });
-  }
 
   const fmtNZD = (n: number) => currency(n);
   const hasTotal = Number(summary?.total ?? 0) > 0;
@@ -344,90 +297,9 @@ export default function PaymentTracker() {
             </div>
           </button>
           {adding && (
-            <div id="record-payment-form" className="border-t border-border p-4 md:p-5 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
-                <div>
-                  <label htmlFor="pay-amount" className="font-bebas tracking-widest text-xs text-ink/70 block mb-1">AMOUNT (NZD) *</label>
-                  <Input
-                    id="pay-amount"
-                    ref={amountRef}
-                    type="number"
-                    inputMode="decimal"
-                    min={0}
-                    step={0.01}
-                    required
-                    value={newPayment.amount}
-                    onChange={e => { setNewPayment(p => ({ ...p, amount: e.target.value })); if (amountError) setAmountError(null); }}
-                    onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); handleAdd(); } }}
-                    aria-invalid={amountError ? true : undefined}
-                    aria-describedby={amountError ? "pay-amount-error" : undefined}
-                    placeholder="0.00"
-                    className="rounded-none border-2 focus-visible:ring-0 focus-visible:border-burgundy text-sm"
-                  />
-                  {amountError && (
-                    <p id="pay-amount-error" role="alert" className="font-dm text-xs text-red-700 mt-1">{amountError}</p>
-                  )}
-                </div>
-                <div>
-                  <label htmlFor="pay-date" className="font-bebas tracking-widest text-xs text-ink/70 block mb-1">DATE PAID *</label>
-                  <Input
-                    id="pay-date"
-                    type="date"
-                    value={newPayment.paidAt}
-                    onChange={e => setNewPayment(p => ({ ...p, paidAt: e.target.value }))}
-                    className="rounded-none border-2 focus-visible:ring-0 focus-visible:border-burgundy text-sm"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="pay-type" className="font-bebas tracking-widest text-xs text-ink/70 block mb-1">TYPE</label>
-                  <select
-                    id="pay-type"
-                    value={newPayment.type}
-                    onChange={e => setNewPayment(p => ({ ...p, type: e.target.value }))}
-                    className="w-full border-2 border-border rounded-none px-3 py-2 text-sm font-dm focus:outline-none focus:border-burgundy bg-white"
-                  >
-                    {PAYMENT_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="pay-method" className="font-bebas tracking-widest text-xs text-ink/70 block mb-1">METHOD</label>
-                  <select
-                    id="pay-method"
-                    value={newPayment.method}
-                    onChange={e => setNewPayment(p => ({ ...p, method: e.target.value }))}
-                    className="w-full border-2 border-border rounded-none px-3 py-2 text-sm font-dm focus:outline-none focus:border-burgundy bg-white"
-                  >
-                    {PAYMENT_METHODS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
-                  </select>
-                </div>
-              </div>
-              <div>
-                <label htmlFor="pay-notes" className="font-bebas tracking-widest text-xs text-ink/70 block mb-1">NOTES</label>
-                <Input
-                  id="pay-notes"
-                  value={newPayment.notes}
-                  onChange={e => setNewPayment(p => ({ ...p, notes: e.target.value }))}
-                  placeholder="Reference number, notes..."
-                  className="rounded-none border-2 focus-visible:ring-0 focus-visible:border-burgundy text-sm"
-                />
-              </div>
-              <div className="flex gap-3">
-                <Button
-                  onClick={handleAdd}
-                  disabled={addMutation.isPending}
-                  className="bg-burgundy hover:bg-burgundy/90 text-cream rounded-none font-bebas tracking-widest text-xs px-5 flex items-center gap-1.5"
-                >
-                  <DollarSign className="w-3.5 h-3.5" />
-                  {addMutation.isPending ? "SAVING..." : "RECORD PAYMENT"}
-                </Button>
-                <Button
-                  onClick={() => setAdding(false)}
-                  variant="outline"
-                  className="rounded-none font-bebas tracking-widest text-xs border-2"
-                >
-                  CANCEL
-                </Button>
-              </div>
+            <div id="record-payment-form" className="border-t border-border p-4 md:p-5">
+              <RecordPaymentForm bookingId={bookingId} prefill={prefill} amountRef={amountRef} idPrefix="pay"
+                onRecorded={onRecorded} onCancel={() => setAdding(false)} />
             </div>
           )}
         </div>
@@ -455,8 +327,8 @@ export default function PaymentTracker() {
                         {p.type === "refund" ? "−" : "+"}{fmtNZD(Number(p.amount))}
                       </div>
                       <div className="text-xs text-ink/70 font-dm">
-                        {PAYMENT_TYPES.find(t => t.value === p.type)?.label} ·{" "}
-                        {PAYMENT_METHODS.find(m => m.value === p.method)?.label} ·{" "}
+                        {paymentTypeLabel(p.type)} ·{" "}
+                        {paymentMethodLabel(p.method)} ·{" "}
                         {fmtDate(p.paidAt)}
                       </div>
                       {p.notes && <div className="text-xs text-ink/65 font-dm mt-0.5">{p.notes}</div>}
@@ -466,7 +338,7 @@ export default function PaymentTracker() {
                     <button
                       onClick={() => sendReceipt.mutate({ paymentId: p.id })}
                       disabled={sendReceipt.isPending}
-                      aria-label={`Email the client a receipt for this ${PAYMENT_TYPES.find(t => t.value === p.type)?.label ?? "payment"}`}
+                      aria-label={`Email the client a receipt for this ${paymentTypeLabel(p.type).toLowerCase()}`}
                       title="Email the client a receipt for this payment"
                       className="p-1.5 text-ink/65 hover:text-forest transition-colors disabled:opacity-50"
                     >
@@ -481,7 +353,7 @@ export default function PaymentTracker() {
                           tone: "destructive",
                         })) deleteMutation.mutate({ id: p.id });
                       }}
-                      aria-label={`Remove ${fmtNZD(Number(p.amount))} ${PAYMENT_TYPES.find(t => t.value === p.type)?.label ?? "payment"}`}
+                      aria-label={`Remove ${fmtNZD(Number(p.amount))} ${paymentTypeLabel(p.type).toLowerCase()}`}
                       className="p-1.5 text-ink/65 hover:text-red-500 transition-colors"
                     >
                       <Trash2 className="w-4 h-4" aria-hidden="true" />
