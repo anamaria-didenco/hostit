@@ -91,7 +91,8 @@ export interface EnquiryListCProps {
 
 /** What the quick reply knows about an enquiry once the server has answered
  *  (leads.getQuickReplyContext): its links (a proposal link only from one
- *  that has been sent, never a draft), and whether its date is free. */
+ *  still open for the client: never a draft, a declined or an expired one),
+ *  and whether its date is free. */
 type ReplyCtx = {
   links: Record<string, any> | null;
   proposalSent?: boolean;

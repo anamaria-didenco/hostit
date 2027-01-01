@@ -218,6 +218,35 @@ d("quick reply context (DB)", () => {
     expect(quickReplyChoices("followup", after.date.state, { proposalLink: after.proposalSent })[0].name).toBe("Proposal follow-up");
   });
 
+  it("doesn't follow up on a declined proposal while the next one is still a draft", async () => {
+    const db = (await getDb())!;
+    const l = await newLead({ eventDate: null, status: "negotiating" });
+    await db.insert(proposals).values([
+      { ownerId: OWNER, leadId: l.id, title: "v1", publicToken: `qr-declined-${OWNER}`, status: "declined", depositNzd: "900", createdAt: new Date("2026-11-01T00:00:00Z") },
+      { ownerId: OWNER, leadId: l.id, title: "v2", publicToken: `qr-v2-draft-${OWNER}`, status: "draft", depositNzd: "1200", createdAt: new Date("2026-12-01T00:00:00Z") },
+    ] as any);
+    const r = await caller.leads.getQuickReplyContext({ leadId: l.id });
+    expect(r.proposalSent).toBe(false);
+    expect(r.links.proposalLink).toBeNull();
+    expect(r.links.depositAmount).toBeNull();
+    expect(quickReplyChoices("followup", r.date.state, { proposalLink: r.proposalSent && !!r.links.proposalLink }).map(t => t.name)).toEqual(["Checking in"]);
+    const filled = fillQuickReply(starter("Proposal follow-up"), { firstName: "Quinn" } as any, { name: "Quick Reply Venue" }, r.links as any);
+    expect(filled.body).not.toContain("/proposal/");
+    expect(filled.body).not.toContain("$900");
+
+    // Once v2 goes out, it's the one followed up on, with its own deposit.
+    await db.update(proposals).set({ status: "viewed" } as any).where(eq(proposals.publicToken, `qr-v2-draft-${OWNER}`));
+    const sent = await caller.leads.getQuickReplyContext({ leadId: l.id });
+    expect(sent.proposalSent).toBe(true);
+    expect(sent.links.proposalLink).toContain(`/proposal/qr-v2-draft-${OWNER}`);
+    expect(sent.links.depositAmount).toBe("$1,200.00");
+
+    // Past its expiry it isn't open any more: no follow-up, no link, no deposit.
+    await db.update(proposals).set({ expiresAt: new Date(Date.now() - 86_400_000) } as any).where(eq(proposals.publicToken, `qr-v2-draft-${OWNER}`));
+    const expired = await caller.leads.getQuickReplyContext({ leadId: l.id });
+    expect(expired).toMatchObject({ proposalSent: false, links: { proposalLink: null, depositAmount: null } });
+  });
+
   it("refuses another venue's enquiry", async () => {
     const db = (await getDb())!;
     const [other] = await db.insert(leads).values({ ownerId: OWNER + 1, firstName: "Other", email: "other@example.test", status: "new", source: "manual" }).returning();

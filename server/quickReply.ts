@@ -1,8 +1,8 @@
 /**
  * What the enquiry list's quick reply needs before it fills a template in:
  * the enquiry's real links ({{proposalLink}}, {{portalLink}}…, as the full
- * email composer has them, except that only a sent proposal counts) and
- * whether its date is actually free.
+ * email composer has them, except that only a proposal still open for the
+ * client counts) and whether its date is actually free.
  *
  * "Free" comes from the same clash check that guards holds and bookings
  * (server/availability.ts): a booking, a live hold or a confirmed enquiry on
@@ -36,9 +36,12 @@ export async function getQuickReplyContext(ownerId: number, leadId: number) {
   const lead = await getLeadById(leadId, ownerId);
   if (!lead) throw new TRPCError({ code: "NOT_FOUND", message: "Enquiry not found" });
   const { resolveTemplateLinks } = await import("./leadRetention");
-  // Only a proposal that has gone out: a draft's link would show the client
-  // an unfinished proposal, and "Proposal follow-up" is offered only with a link.
-  const links = await resolveTemplateLinks(ownerId, lead, { sentProposalsOnly: true });
+  // Only a proposal still open for the client (sent or opened, not declined,
+  // accepted or past its expiry; leadRetention.proposalStillOpen): a draft's
+  // link would show an unfinished proposal, and a declined one's asks about a
+  // proposal they've said no to. "Proposal follow-up" is offered only with a
+  // link, and the deposit comes from that same proposal.
+  const links = await resolveTemplateLinks(ownerId, lead, { openProposalOnly: true });
 
   let clashes: Clash[] = [];
   if (lead.eventDate) {
@@ -58,7 +61,7 @@ export async function getQuickReplyContext(ownerId: number, leadId: number) {
   }
   return {
     links: { ...links, holdUntil: links.holdUntil ? links.holdUntil.toISOString() : null },
-    /** A proposal has been sent (not only drafted): the proposal follow-up can be offered. */
+    /** A proposal is out with the client and still open: the proposal follow-up can be offered. */
     proposalSent: !!links.proposalLink,
     date: quickReplyDate(!!lead.eventDate, clashes),
   };
