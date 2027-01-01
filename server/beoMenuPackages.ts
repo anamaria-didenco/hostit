@@ -16,6 +16,13 @@
  * goes by the enquiry's accepted proposal, else the latest one sent (opened or
  * expired too: see shared/eventProposal.ts and packageProposal below).
  *
+ * A proposal that lets the client choose one menu ("Garden or Tasting") is cut
+ * down to the chosen menu only when the client accepts online. One that
+ * wasn't (a venue-confirmed event) still offers them all, so none of those
+ * menus was bought as far as the proposal says: they come back `offered`, and
+ * the BEO lists them apart, without prices, for the venue to check which one
+ * the client chose.
+ *
  * Matching the run sheet's dishes by name is kept only for package items
  * typed in before the Settings editor (menu_items with no catalogueItemId)
  * and only for packages that haven't been deleted: that's how older BEOs
@@ -27,15 +34,18 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { menuItems, menuPackages, proposals, type MenuPackage } from "../drizzle/schema";
 import { EVENT_PROPOSAL_STATUSES, eventProposal } from "@shared/eventProposal";
 import { packageNameFromLine, packagesOnLines, packagePins, savedPackageMenus } from "@shared/proposalPackages";
+import { menuChoiceLines } from "@shared/proposalTotals";
 import { parseLines } from "./menuPackages";
 
 type Db = any;
 
 /** A package as the BEO prints it. `menuText` is the written menu, or for a
  *  package sold on the proposal without one, its ticked items (what the
- *  client's proposal listed). */
+ *  client's proposal listed). `offered`: one of a choice of menus the client
+ *  hasn't chosen from online, so not known to be the one bought. */
 export type BeoMenuPackage = Pick<MenuPackage, "id" | "name" | "description" | "pricePerHead" | "customPriceLabel" | "pdfUrl" | "pdfName"> & {
   menuText: string | null;
+  offered?: boolean;
 };
 
 const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
@@ -44,7 +54,20 @@ const printed = (p: MenuPackage, menuText: string | null): BeoMenuPackage => ({
   customPriceLabel: p.customPriceLabel, pdfUrl: p.pdfUrl, pdfName: p.pdfName, menuText,
 });
 
-type PackageProposal = { id: number; lineItems: string | null; packageMenus: unknown };
+/** Names as a choice, in words: "Garden menu or Tasting menu", "A, B or C". */
+export function menuChoiceWords(names: ReadonlyArray<string | null | undefined>): string | null {
+  const list = names.map(n => String(n ?? "").trim()).filter(Boolean);
+  if (list.length === 0) return null;
+  return list.length === 1 ? list[0] : `${list.slice(0, -1).join(", ")} or ${list[list.length - 1]}`;
+}
+
+/** The menus a proposal offers as a choice the client hasn't made online, by
+ *  the names the client was sent ("Garden menu or Tasting menu"), else null. */
+export function pendingMenuChoice(proposal: { lineItems?: string | null; menuChoice?: boolean | null } | null | undefined): string | null {
+  return menuChoiceWords(menuChoiceLines(parseLines(proposal?.lineItems), proposal?.menuChoice).map(packageNameFromLine));
+}
+
+type PackageProposal = { id: number; lineItems: string | null; packageMenus: unknown; menuChoice?: boolean | null };
 
 /**
  * The proposal whose package lines say what an event bought: the linked one
@@ -59,25 +82,30 @@ export async function packageProposal(db: Db, ownerId: number, booking: { leadId
   const rows = await db.select({
     id: proposals.id, status: proposals.status, sentAt: proposals.sentAt, respondedAt: proposals.respondedAt,
     createdAt: proposals.createdAt, lineItems: proposals.lineItems, packageMenus: proposals.packageMenus,
+    menuChoice: proposals.menuChoice,
   }).from(proposals).where(and(
     eq(proposals.ownerId, ownerId), eq(proposals.leadId, booking.leadId),
     inArray(proposals.status, [...EVENT_PROPOSAL_STATUSES]),
   ));
   const pick = eventProposal(rows as Array<PackageProposal & { status: string; sentAt: Date | null; respondedAt: Date | null; createdAt: Date }>);
-  return pick ? { id: pick.id, lineItems: pick.lineItems, packageMenus: pick.packageMenus } : null;
+  return pick ? { id: pick.id, lineItems: pick.lineItems, packageMenus: pick.packageMenus, menuChoice: pick.menuChoice } : null;
 }
 
 export async function beoMenuPackages(db: Db, ownerId: number, opts: {
   fnbList: Array<{ dishName?: string | null }>;
-  /** The event's proposal: its pricing lines and saved copies (proposals.packageMenus). */
-  proposal?: { lineItems?: string | null; packageMenus?: unknown } | null;
+  /** The event's proposal: its pricing lines, saved copies (proposals.packageMenus)
+   *  and whether the client is to choose one of its menus. */
+  proposal?: { lineItems?: string | null; packageMenus?: unknown; menuChoice?: boolean | null } | null;
 }): Promise<BeoMenuPackage[]> {
   const pkgs: MenuPackage[] = await db.select().from(menuPackages).where(eq(menuPackages.ownerId, ownerId));
   if (pkgs.length === 0) return [];
 
   // Sold on the proposal (one package per line, in line order).
   const copies = savedPackageMenus(opts.proposal?.packageMenus);
-  const sold = packagesOnLines(pkgs, parseLines(opts.proposal?.lineItems), packagePins(opts.proposal?.packageMenus));
+  const lines = parseLines(opts.proposal?.lineItems);
+  const sold = packagesOnLines(pkgs, lines, packagePins(opts.proposal?.packageMenus));
+  // A choice of menus nobody chose online: each is offered, not sold.
+  const offered = new Set(menuChoiceLines(lines, opts.proposal?.menuChoice));
   const soldIds = new Set(sold.map(m => m.pkg.id));
 
   // Older packages found by a run sheet dish matching one of their hand-typed items.
@@ -101,12 +129,14 @@ export async function beoMenuPackages(db: Db, ownerId: number, opts: {
   const itemsFor = (id: number) => itemRows.filter(r => r.packageId === id).map(r => r.name).join("\n");
 
   return [
-    ...sold.map(({ line, pkg }) => {
+    ...sold.map(({ line, pkg }): BeoMenuPackage => {
       const copy = copies.get(line);
-      if (!copy) return printed(pkg, String(pkg.chefNotes ?? "").trim() || itemsFor(pkg.id) || null);
+      const choice = offered.has(line) ? { offered: true } : {};
+      if (!copy) return { ...printed(pkg, String(pkg.chefNotes ?? "").trim() || itemsFor(pkg.id) || null), ...choice };
       // What the proposal showed when it went out, under the name it was sold as.
       return {
         ...printed(pkg, copy.kitchenMenu !== undefined ? copy.kitchenMenu : copy.menu),
+        ...choice,
         name: packageNameFromLine(line),
         description: copy.description,
         ...(copy.pricePerHead !== undefined ? { pricePerHead: copy.pricePerHead } : {}),

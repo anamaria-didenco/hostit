@@ -21,6 +21,15 @@ describe("BEO run sheet (6a)", () => {
     expect(sectionsOf(renderRunSheetHtml(d, { title: "t" }))).toEqual(["event", "floor", "kitchen", "bar", "billing"]);
   });
 
+  it("names a choice of menus not made yet, and shows the kitchen for it alone", () => {
+    const d = base();
+    d.kitchen!.menuChoice = "Garden menu or Tasting menu";
+    const html = renderRunSheetHtml(d, { title: "t" });
+    expect(sectionsOf(html)).toEqual(["event", "floor", "kitchen"]);
+    expect(html).toContain(`<span class="severe"><b>To be confirmed:</b></span> <b>Garden menu or Tasting menu</b>`);
+    expect(html).toContain("Check which menu they chose before prepping.");
+  });
+
   it("gives counted dishes their quantity and a shared course none", () => {
     const d = base();
     d.kitchen!.courses = [

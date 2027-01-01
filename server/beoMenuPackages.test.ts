@@ -12,7 +12,8 @@ import { eq } from "drizzle-orm";
 import { appRouter } from "./routers";
 import type { TrpcContext } from "./_core/context";
 import { getDb } from "./db";
-import { beoMenuPackages, packageProposal } from "./beoMenuPackages";
+import { beoMenuPackages, menuChoiceWords, packageProposal, pendingMenuChoice } from "./beoMenuPackages";
+import { menuChoiceLines } from "../shared/proposalTotals";
 import { handleBeoPdf } from "./beoPdf";
 import { proposalMenus } from "./proposalMenus";
 import { expireOverdueProposals } from "./proposalExpiry";
@@ -52,6 +53,25 @@ async function beoHtml(bookingId: number, query: Record<string, string> = {}): P
   expect(status).toBe(200);
   return body;
 }
+
+describe("a choice of menus on the BEO", () => {
+  const ga = packageLineDescription({ type: "food", name: "Garden menu" });
+  const ta = packageLineDescription({ type: "food", name: "Tasting menu" });
+  const lines = (...ds: string[]) => JSON.stringify(ds.map(description => ({ description, qty: 10, unitPrice: 50, total: 500 })));
+
+  it("is pending while the proposal offers two or more menus to choose from", () => {
+    expect(menuChoiceLines([{ description: "Room hire" }, { description: ga }, { description: ta }, { description: ga }], true)).toEqual([ga, ta]);
+    expect(pendingMenuChoice({ lineItems: lines("Room hire", ga, ta), menuChoice: true })).toBe("Garden menu or Tasting menu");
+    expect(menuChoiceWords(["A", "B", "C"])).toBe("A, B or C");
+  });
+
+  it("isn't when the menus add up, or only one is left", () => {
+    expect(pendingMenuChoice({ lineItems: lines(ga, ta), menuChoice: false })).toBeNull();
+    expect(pendingMenuChoice({ lineItems: lines("Room hire", ga), menuChoice: true })).toBeNull();
+    expect(pendingMenuChoice(null)).toBeNull();
+    expect(menuChoiceLines([{ description: ga }], true)).toEqual([]);
+  });
+});
 
 describe.skipIf(!HAS_DB)("BEO menu packages (DB)", () => {
   const caller = appRouter.createCaller(ctx());
@@ -364,6 +384,70 @@ describe.skipIf(!HAS_DB)("BEO menu packages (DB)", () => {
     expect(await packageProposal(db, OWNER, row, null)).toBeNull();
     expect(await beoHtml(booking.id)).not.toContain("Gnocchi");
     await caller.menu.deletePackage({ id });
+  });
+
+  it("a choice of menus nobody chose online prints as to be confirmed, not as bought", async () => {
+    const db = (await getDb())!;
+    const { id: garden } = await caller.menu.createPackage({ name: "Garden menu", type: "food", pricePerHead: 60, chefNotes: "Focaccia\nLamb shoulder" });
+    const { id: tasting } = await caller.menu.createPackage({ name: "Tasting menu", type: "food", pricePerHead: 85, chefNotes: "Oysters\nBeef fillet" });
+    const ga = packageLineDescription({ type: "food", name: "Garden menu" });
+    const ta = packageLineDescription({ type: "food", name: "Tasting menu" });
+    const [vic] = await db.insert(leads).values({
+      ownerId: OWNER, firstName: "Vic", email: `vic-${OWNER}@example.test`, source: "manual", status: "booked",
+      spaceName: "Main", eventDate: new Date("2027-10-01T07:00:00Z"), guestCount: 20,
+    }).returning();
+    const p = await caller.proposals.create({
+      leadId: vic.id, title: "Vic's dinner", spaceName: "Main", eventDate: "2027-10-01", menuChoice: true,
+      lineItems: [
+        { description: "Room hire", qty: 1, unitPrice: 300, total: 300 },
+        { description: ga, qty: 20, unitPrice: 60, total: 1200 },
+        { description: ta, qty: 20, unitPrice: 85, total: 1700 },
+      ],
+    });
+    await caller.proposals.send({ id: p.id });
+    // The client picks one by phone; the venue confirms the event itself.
+    const booking = await caller.bookings.ensureForLead({ leadId: vic.id });
+    expect(booking.proposalId ?? null).toBeNull();
+
+    const [row] = await db.select().from(bookings).where(eq(bookings.id, booking.id));
+    const soldOn = await packageProposal(db, OWNER, row, null);
+    expect(soldOn?.id).toBe(p.id);
+    expect(pendingMenuChoice(soldOn)).toBe("Garden menu or Tasting menu");
+    expect((await beoMenuPackages(db, OWNER, { fnbList: [], proposal: soldOn })).map(x => [x.id, x.offered ?? false]))
+      .toEqual([[garden, true], [tasting, true]]);
+
+    // The kitchen's sheet names the choice and preps neither menu.
+    const team = await beoHtml(booking.id);
+    expect(team).toContain("To be confirmed:");
+    expect(team).toContain("Garden menu or Tasting menu");
+    expect(team).toContain("Check which menu they chose before prepping.");
+    for (const dish of ["Lamb shoulder", "Beef fillet", "Oysters", "Focaccia"]) expect(team).not.toContain(dish);
+    // The client's copy says the same in its words, with no per-head prices.
+    const client = await beoHtml(booking.id, { copy: "client" });
+    expect(client).toContain("Menu to be confirmed");
+    expect(client).toContain("A choice of Garden menu or Tasting menu.");
+    for (const bit of ["Lamb shoulder", "Beef fillet", "$60.00 pp", "$85.00 pp"]) expect(client).not.toContain(bit);
+
+    // The venue takes the menu the client didn't choose off the proposal:
+    // the one left is the event's menu.
+    await caller.proposals.update({
+      id: p.id,
+      lineItems: [
+        { description: "Room hire", qty: 1, unitPrice: 300, total: 300 },
+        { description: ga, qty: 20, unitPrice: 60, total: 1200 },
+      ],
+    });
+    const [edited] = await db.select().from(proposals).where(eq(proposals.id, p.id));
+    expect(pendingMenuChoice(edited)).toBeNull();
+    expect((await beoMenuPackages(db, OWNER, { fnbList: [], proposal: edited })).map(x => [x.id, x.offered ?? false]))
+      .toEqual([[garden, false]]);
+    const now = await beoHtml(booking.id);
+    expect(now).toContain("Lamb shoulder");
+    expect(now).not.toContain("Beef fillet");
+    expect(now).not.toContain("To be confirmed:");
+    expect(await beoHtml(booking.id, { copy: "client" })).not.toContain("Menu to be confirmed");
+    await caller.menu.deletePackage({ id: garden });
+    await caller.menu.deletePackage({ id: tasting });
   });
 
   it("accepting saves the menu of a proposal sent before copies were kept", async () => {

@@ -52,7 +52,7 @@ import { isSharedMenu, SET_MENUS, setMenuCoursesText, setMenuSummary } from "@sh
 import { eventBillingSteps, allQuantitiesOne, dishQuantity } from "@shared/nowNext";
 import { paidTowardBookingBill } from "./eventPayments";
 import { renderRunSheetHtml, type RunSheetData, type RunSheetDish, type RunSheetFloorRow } from "./beoRunSheet";
-import { beoMenuPackages, packageProposal, type BeoMenuPackage } from "./beoMenuPackages";
+import { beoMenuPackages, packageProposal, pendingMenuChoice, type BeoMenuPackage } from "./beoMenuPackages";
 
 const VENUE_AREA_LABELS: Record<string, string> = {
   bar: "Bar",
@@ -584,15 +584,20 @@ async function _renderBeo(req: Request, res: Response, mode: "auth" | "token" | 
     // A proposal that went out prints what it showed the client then. An
     // event the venue confirmed itself has no linked proposal: its packages
     // come from the enquiry's accepted (else latest sent, expired or not)
-    // proposal.
+    // proposal. Menus that proposal offered as a choice the client hasn't
+    // made online aren't known to be bought: they're named as "to be
+    // confirmed", never printed, prepped or attached as the event's menu.
     let linkedPackages: BeoMenuPackage[] = [];
+    let menuChoice: string | null = null;
     try {
       const soldOn = await packageProposal(db, userId, booking, proposal);
       linkedPackages = await beoMenuPackages(db, userId, { fnbList, proposal: soldOn });
+      menuChoice = pendingMenuChoice(soldOn);
     } catch (err: any) {
       console.warn("[BEO] linked menu lookup failed:", err?.message ?? err);
     }
-    const linkedMenus = linkedPackages
+    const soldPackages = linkedPackages.filter(p => !p.offered);
+    const linkedMenus = soldPackages
       .filter(p => String(p.description ?? "").trim() || String(p.menuText ?? "").trim())
       .map(p => ({
         name: p.name, description: p.description, menuText: p.menuText,
@@ -958,7 +963,7 @@ async function _renderBeo(req: Request, res: Response, mode: "auth" | "token" | 
     // parser the pasted-menu path uses so it prints as a menu with course
     // headings rather than a wall of text. Falls back to preserved line
     // breaks when it isn't structured enough to parse.
-    const linkedMenuSection = linkedMenus.length === 0 ? "" : linkedMenus.map(pkg => {
+    const linkedMenuSection = linkedMenus.map(pkg => {
       const body = (pkg.menuText ?? "").trim();
       // Normalise course headings to the standard names (Entrée / Main /
       // Sides / Dessert) so every menu prints consistently, whatever the
@@ -984,7 +989,14 @@ async function _renderBeo(req: Request, res: Response, mode: "auth" | "token" | 
           </div>`).join("")}</div>`
         : (body ? `<div style="font-size:12.5px;color:var(--ink);line-height:1.5;white-space:pre-wrap">${escHtml(body)}</div>` : "");
       return `<div class="section" style="break-inside:avoid;page-break-inside:avoid">${head}${desc}${bodyHtml}</div>`;
-    }).join("");
+    }).join("") + (!menuChoice ? "" : `
+    <div class="section" style="break-inside:avoid;page-break-inside:avoid">
+      <div class="sec-head">
+        <span class="sec-title">Menu to be confirmed</span>
+        <span class="sec-line"></span>
+      </div>
+      <div style="font-size:12.5px;color:var(--ink);line-height:1.5">A choice of ${escHtml(menuChoice)}.</div>
+    </div>`);
 
     // ── Run of night (page 2) — time gutter + dot-and-rail timeline ───────
     // Flag (red dot) the arrival & dinner moments, matching the reference.
@@ -2030,6 +2042,7 @@ ${sheetsHtml}
         dietary,
         // Not needed when a summary line already says "Shared Menu".
         serviceNote: (!hideSet.has("food") && sharedDetected && !foodItems.some(isSummarised)) ? `Shared to the table${Number(guestCount) > 0 ? ` · for ${guestCount} guests` : ""}` : undefined,
+        menuChoice: hideSet.has("food") ? undefined : menuChoice ?? undefined,
         courses: [
           ...coursesShown, ...linkedCourses,
           // F&B rows filed under "Kitchen — prep & production".
@@ -2201,7 +2214,7 @@ ${sheetsHtml}
       let finalPdf: Uint8Array = pdf;
       if (!isPublic && !hideSet.has('menus')) {
         try {
-          finalPdf = await appendLinkedMenuPdfs({ beoPdfBytes: pdf, pkgs: linkedPackages });
+          finalPdf = await appendLinkedMenuPdfs({ beoPdfBytes: pdf, pkgs: soldPackages });
         } catch (mergeErr) {
           console.warn("[BEO PDF] menu merge failed, sending BEO without menus:", mergeErr);
         }

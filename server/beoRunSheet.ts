@@ -35,6 +35,9 @@ export type RunSheetData = {
     dietary: { qty: number; label: string; detail?: string; severe: boolean }[];
     /** e.g. "Shared to the table · for 15 guests" */
     serviceNote?: string;
+    /** The menus the proposal offered as a choice the client hasn't made
+     *  online, in words ("Garden menu or Tasting menu"): none is prepped. */
+    menuChoice?: string;
     courses: { name: string; time?: string; note?: string; items: RunSheetDish[] }[];
     notes: string[];
   } | null;
@@ -115,6 +118,10 @@ function kitchenSection(k: NonNullable<RunSheetData["kitchen"]>): string {
   if (k.serviceNote) {
     rows.push(`<div class="row"><div class="lbl">Service</div><div class="entry"><b>${esc(k.serviceNote)}</b></div></div>`);
   }
+  if (k.menuChoice) {
+    rows.push(`<div class="row top"><div class="lbl">Menu</div><div class="entry"><span class="severe"><b>To be confirmed:</b></span> <b>${esc(k.menuChoice)}</b>`
+      + `<div class="muted">The client was offered a choice and hasn't picked one online. Check which menu they chose before prepping. Take the others off the proposal and this sheet will show that menu.</div></div></div>`);
+  }
   for (const c of k.courses) {
     // A course with no counts at all (a shared menu) drops the count column
     // rather than leaving an empty indent.
@@ -187,7 +194,7 @@ export function renderRunSheetHtml(data: RunSheetData, opts: RunSheetOptions): s
   const sections = [
     `<section class="sec event" data-sec="event"><div class="event-head"><div class="event-name"><span>${esc(e.name)}</span>${e.notFinal ? `<b class="not-final">Not final</b>` : ""}</div>${factsHtml}</div>${notesText ? `<div class="notes-row"><div class="lbl">Notes &amp; set up</div><div>${notesText}</div></div>` : ""}</section>`,
     data.floor && (data.floor.rows.length || data.floor.remember.length) ? floorSection(data.floor) : "",
-    data.kitchen && (data.kitchen.dietary.length || data.kitchen.courses.length || data.kitchen.notes.length) ? kitchenSection(data.kitchen) : "",
+    data.kitchen && (data.kitchen.dietary.length || data.kitchen.courses.length || data.kitchen.notes.length || data.kitchen.menuChoice) ? kitchenSection(data.kitchen) : "",
     data.bar && (data.bar.tab || data.bar.tabDetail || data.bar.pours.length) ? barSection(data.bar) : "",
     data.billing ? billingSection(data.billing) : "",
   ].filter(Boolean).join("\n");
