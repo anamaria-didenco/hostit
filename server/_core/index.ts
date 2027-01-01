@@ -208,8 +208,9 @@ async function startServer() {
   app.use(express.json({ limit: "10mb" }));
   app.use(express.urlencoded({ limit: "10mb", extended: true }));
 
-  // OAuth callback under /api/oauth/callback
-  registerOAuthRoutes(app);
+  // The old Manus OAuth callback (/api/oauth/callback) exists only when an
+  // OAuth server is configured; sign-in is the password login otherwise.
+  if (ENV.oAuthServerUrl) registerOAuthRoutes(app);
 
   // Tiny in-memory rate limiter (per IP) for the public login endpoint to slow
   // down brute-force attempts against ADMIN_PASSWORD. 10 failed attempts / 5 min
@@ -589,14 +590,11 @@ async function startServer() {
     startXeroSyncScheduler();
     // Follow-ups, reply-overdue alerts, hold expiry, inbox polling… (server/backgroundJobs.ts)
     void (async () => { const { startBackgroundJobs } = await import("../backgroundJobs"); await startBackgroundJobs(); })();
-    // Bar Franco's Event menus 2026 (once per venue), then the general backfill
-    // of missing beer / non-alcoholic categories — in that order, so the
-    // backfill sees the updated catalogue.
+    // Bar Franco's Event menus 2026 (once, Bar Franco only). There is no boot
+    // job that adds drinks to other venues' catalogues any more.
     void (async () => {
       const { runEventMenus2026Backfill } = await import("../eventMenus2026Backfill");
       await runEventMenus2026Backfill();
-      const { seedDrinksCatalog } = await import("../seedDrinksCatalog");
-      await seedDrinksCatalog();
     })();
   });
 }
