@@ -32,6 +32,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { getLoginUrl } from "@/const";
 import { toast } from "sonner";
 import { substituteTemplateVars, blankTemplateVars } from "@/lib/templateVars";
+import { emailAccountReady } from "@/lib/quickReply";
 import LostReasonDialog from "@/components/LostReasonDialog";
 import EmailTemplatesSettings from "@/components/EmailTemplatesSettings";
 import LeadClientPanel, { LeadRowBadges } from "@/components/LeadClientPanel";
@@ -3259,6 +3260,25 @@ export default function Dashboard() {
     onError: (err) => toast.error(err.message || "Failed to send email"),
   });
 
+  // The quick reply under an enquiry row (EnquiryListC). Unlike the compose
+  // window it shows a failed send in the reply itself, with the text kept,
+  // so there's no error toast here.
+  const quickReplySend = trpc.email.send.useMutation({
+    onSuccess: (data, vars) => {
+      utils.followUps.leadStatus.invalidate();
+      if (data?.lead) {
+        const first = ((allLeads ?? []).find((l: any) => l?.id === data.lead!.id)?.firstName ?? vars.toName?.split(' ')[0] ?? '').trim();
+        afterReply(data.lead.id, data, first ? `Sent to ${first}.` : 'Email sent.');
+        return;
+      }
+      toast.success('Email sent.');
+      refetchLeads();
+    },
+  });
+  // Email is set up (Settings › Email). Unknown while settings load: assume so,
+  // and the server says if not.
+  const venueEmailReady = !venueSettings || emailAccountReady(venueSettings as any);
+
   const createMenuPackage = trpc.menu.createPackage.useMutation({
     onSuccess: () => { refetchMenuPackages(); setShowMenuForm(false); setMenuForm({ name: "", type: "food", description: "", pricePerHead: "", customPriceLabel: "", chefNotes: "", pdfUrl: "", pdfName: "" }); toast.success("Menu package added!"); },
     onError: () => toast.error("Failed to add menu package"),
@@ -4587,11 +4607,15 @@ export default function Dashboard() {
                       // so a confirmed enquiry reads "Confirmed", not raw "confirmed".
                       statusInfo={(st: any) => { const s = getStatusInfo(String(st ?? '')); return { label: s?.label ?? String(st ?? '').replace(/_/g, ' '), dot: s?.swatch ?? '#8a8073' }; }}
                       onOpen={(lead: any) => { if (lead && !lead.readAt) markRead.mutate({ id: lead.id }); openEventDrawer({ ...lead, _isLead: true }); }}
+                      // The quick reply waits for this: it closes only once the email
+                      // has gone, and shows the problem (keeping the text) if not.
                       onSend={({ lead, subject, body }: any) => {
-                        if (!lead.email) { toast.error('No email on file for this enquiry.'); return; }
-                        sendEmail.mutate({ to: lead.email, toName: `${lead.firstName ?? ''} ${lead.lastName ?? ''}`.trim() || undefined, subject, body, leadId: lead.id });
+                        if (!lead.email) return Promise.reject(new Error('There is no email address on this enquiry. Add one from the enquiry first.'));
+                        return quickReplySend.mutateAsync({ to: lead.email, toName: `${lead.firstName ?? ''} ${lead.lastName ?? ''}`.trim() || undefined, subject, body, leadId: lead.id });
                       }}
-                      sending={sendEmail.isPending}
+                      sending={quickReplySend.isPending}
+                      emailReady={venueEmailReady}
+                      onSetUpEmail={isStaff ? undefined : () => { setTab("settings"); setSettingsSubTab("email"); }}
                       onMarkedReplied={isStaff ? undefined : (lead: any, res: MarkRepliedResult) => afterReply(lead.id, res, `Marked ${(lead.firstName ?? '').trim() || 'the enquiry'} as replied.`)}
                       onRowsChange={setEnquiryOrder}
                       layoutRef={enquiryLayoutRef}

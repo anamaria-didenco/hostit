@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { eq } from "drizzle-orm";
-import { fillQuickReply, leftOutText, ownTemplates, quickReplyChoices, unfilledPlaceholder, FIRST_REPLY } from "../client/src/lib/quickReply";
+import { emailAccountReady, fillQuickReply, leftOutText, ownTemplates, quickReplyChoices, sendFailedText, unfilledPlaceholder, FIRST_REPLY } from "../client/src/lib/quickReply";
+import { EMAIL_NOT_SET_UP } from "../shared/emailDelivery";
 import { STARTER_TEMPLATES } from "../shared/starterTemplates";
 import { quickReplyDate } from "./quickReply";
 import { appRouter } from "./routers";
@@ -11,6 +12,27 @@ import { bookings, leads, proposals, venueSettings } from "../drizzle/schema";
 const starter = (name: string) => STARTER_TEMPLATES.find(t => t.name === name)!;
 const lead = { firstName: "Mia", lastName: "Example", eventDate: "2027-03-13T07:00:00.000Z" };
 const venue = { name: "Harbour Rooms" };
+
+describe("quick reply: when Send fails", () => {
+  it("says why, and that the reply is still there to try again", () => {
+    expect(sendFailedText({ message: "Connection timed out", data: { code: "INTERNAL_SERVER_ERROR" } }))
+      .toBe("Your reply wasn't sent: Connection timed out. It's still here, so you can try again.");
+    expect(sendFailedText({ message: "There is no email address on this enquiry. Add one from the enquiry first." }))
+      .toBe("Your reply wasn't sent: There is no email address on this enquiry. Add one from the enquiry first. It's still here, so you can try again.");
+    expect(sendFailedText(null)).toBe("Your reply wasn't sent. It's still here, so you can try again.");
+  });
+
+  it("says plainly that email isn't set up", () => {
+    expect(sendFailedText({ message: EMAIL_NOT_SET_UP, data: { code: "PRECONDITION_FAILED" } })).toBe(EMAIL_NOT_SET_UP);
+  });
+
+  it("offers Send only once the email account is set up", () => {
+    expect(emailAccountReady({ smtpHost: "smtp.example.test", smtpUser: "events@example.test", smtpPasswordSet: true })).toBe(true);
+    expect(emailAccountReady({ smtpHost: "smtp.example.test", smtpUser: "events@example.test", smtpPasswordSet: false })).toBe(false);
+    expect(emailAccountReady({ smtpHost: null, smtpUser: null, smtpPasswordSet: false })).toBe(false);
+    expect(emailAccountReady(null)).toBe(false);
+  });
+});
 
 describe("quick reply: filling a template", () => {
   it("fills a real link when the enquiry has one", () => {
