@@ -11108,8 +11108,8 @@ export default function Dashboard() {
                   <div className="font-dm text-sm text-ink/80 whitespace-pre-wrap">{selectedBooking.notes}</div>
                 </DrawerSection>
               )}
-              {/* Event Spend — bookings only */}
-              {!selectedBooking._isLead && (
+              {/* Event Spend — bookings only, not for staff logins (costs and profit) */}
+              {!selectedBooking._isLead && !isStaff && (
                 <DrawerSection id="spend" title="EVENT SPEND" icon={<TrendingUp />}
                   open={secOpen('spend')} onToggle={() => toggleDrawerSection('spend')}>
                   <EventSpendSection bookingId={selectedBooking.id} hideHeading />
