@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { eq } from "drizzle-orm";
-import { fillQuickReply, leftOutText, ownTemplates, quickReplyChoices, unfilledPlaceholder, FIRST_REPLY } from "../client/src/lib/quickReply";
+import { emailAccountReady, fillQuickReply, leftOutText, ownTemplates, quickReplyChoices, sendFailedText, unfilledPlaceholder, unfilledPlaceholderProblem, FIRST_REPLY } from "../client/src/lib/quickReply";
+import { EMAIL_NOT_SET_UP } from "../shared/emailDelivery";
 import { STARTER_TEMPLATES } from "../shared/starterTemplates";
 import { quickReplyDate } from "./quickReply";
 import { appRouter } from "./routers";
@@ -11,6 +12,27 @@ import { bookings, leads, proposals, venueSettings } from "../drizzle/schema";
 const starter = (name: string) => STARTER_TEMPLATES.find(t => t.name === name)!;
 const lead = { firstName: "Mia", lastName: "Example", eventDate: "2027-03-13T07:00:00.000Z" };
 const venue = { name: "Harbour Rooms" };
+
+describe("quick reply: when Send fails", () => {
+  it("says why, and that the reply is still there to try again", () => {
+    expect(sendFailedText({ message: "Connection timed out", data: { code: "INTERNAL_SERVER_ERROR" } }))
+      .toBe("Your reply wasn't sent: Connection timed out. It's still here, so you can try again.");
+    expect(sendFailedText({ message: "There is no email address on this enquiry. Add one from the enquiry first." }))
+      .toBe("Your reply wasn't sent: There is no email address on this enquiry. Add one from the enquiry first. It's still here, so you can try again.");
+    expect(sendFailedText(null)).toBe("Your reply wasn't sent. It's still here, so you can try again.");
+  });
+
+  it("says plainly that email isn't set up", () => {
+    expect(sendFailedText({ message: EMAIL_NOT_SET_UP, data: { code: "PRECONDITION_FAILED" } })).toBe(EMAIL_NOT_SET_UP);
+  });
+
+  it("offers Send only once the email account is set up", () => {
+    expect(emailAccountReady({ smtpHost: "smtp.example.test", smtpUser: "events@example.test", smtpPasswordSet: true })).toBe(true);
+    expect(emailAccountReady({ smtpHost: "smtp.example.test", smtpUser: "events@example.test", smtpPasswordSet: false })).toBe(false);
+    expect(emailAccountReady({ smtpHost: null, smtpUser: null, smtpPasswordSet: false })).toBe(false);
+    expect(emailAccountReady(null)).toBe(false);
+  });
+});
 
 describe("quick reply: filling a template", () => {
   it("fills a real link when the enquiry has one", () => {
@@ -63,7 +85,16 @@ describe("quick reply: filling a template", () => {
   it("spots text that must not be sent as is", () => {
     expect(unfilledPlaceholder("Here: [your proposal link]")).toBe("[your proposal link]");
     expect(unfilledPlaceholder("Hi {{firstName}}")).toBe("{{firstName}}");
-    expect(unfilledPlaceholder("All good [see below]")).toBeNull();
+    // Any [ … ] made of words is a cue for the sender, not just a fixed list.
+    for (const cue of ["[Insert your name]", "[Name]", "[date]", "[ add menu link ]", "[Venue manager, phone]", "[ingoa o te wāhi]", "[Day 2: times TBC]"]) {
+      expect(unfilledPlaceholder(`Kind regards,\n${cue}`), cue).toBe(cue);
+    }
+    expect(unfilledPlaceholder("All good [see below]")).toBe("[see below]");
+    // Not cues: a footnote, a link written [text](address), an address or email.
+    for (const ok of ["See note [1].", "Our [menu](https://example.test/menu) is attached.", "[https://example.test/p]", "[events@example.test]", "[www.example.test]", "Plain text.", "[]"]) {
+      expect(unfilledPlaceholder(ok), ok).toBeNull();
+    }
+    expect(unfilledPlaceholderProblem("[Name]")).toBe("Replace [Name] with the real details, or take it out, before sending.");
   });
 });
 
@@ -194,6 +225,56 @@ d("quick reply context (DB)", () => {
     expect(after.proposalSent).toBe(true);
     expect(after.links.proposalLink).toContain(`/proposal/qr-draft-${OWNER}`);
     expect(quickReplyChoices("followup", after.date.state, { proposalLink: after.proposalSent })[0].name).toBe("Proposal follow-up");
+  });
+
+  it("doesn't follow up on a declined proposal while the next one is still a draft", async () => {
+    const db = (await getDb())!;
+    const l = await newLead({ eventDate: null, status: "negotiating" });
+    await db.insert(proposals).values([
+      { ownerId: OWNER, leadId: l.id, title: "v1", publicToken: `qr-declined-${OWNER}`, status: "declined", depositNzd: "900", createdAt: new Date("2026-11-01T00:00:00Z") },
+      { ownerId: OWNER, leadId: l.id, title: "v2", publicToken: `qr-v2-draft-${OWNER}`, status: "draft", depositNzd: "1200", createdAt: new Date("2026-12-01T00:00:00Z") },
+    ] as any);
+    const r = await caller.leads.getQuickReplyContext({ leadId: l.id });
+    expect(r.proposalSent).toBe(false);
+    expect(r.links.proposalLink).toBeNull();
+    expect(r.links.depositAmount).toBeNull();
+    expect(quickReplyChoices("followup", r.date.state, { proposalLink: r.proposalSent && !!r.links.proposalLink }).map(t => t.name)).toEqual(["Checking in"]);
+    const filled = fillQuickReply(starter("Proposal follow-up"), { firstName: "Quinn" } as any, { name: "Quick Reply Venue" }, r.links as any);
+    expect(filled.body).not.toContain("/proposal/");
+    expect(filled.body).not.toContain("$900");
+
+    // Once v2 goes out, it's the one followed up on, with its own deposit.
+    await db.update(proposals).set({ status: "viewed" } as any).where(eq(proposals.publicToken, `qr-v2-draft-${OWNER}`));
+    const sent = await caller.leads.getQuickReplyContext({ leadId: l.id });
+    expect(sent.proposalSent).toBe(true);
+    expect(sent.links.proposalLink).toContain(`/proposal/qr-v2-draft-${OWNER}`);
+    expect(sent.links.depositAmount).toBe("$1,200.00");
+
+    // Past its expiry it isn't open any more: no follow-up, no link, no deposit.
+    await db.update(proposals).set({ expiresAt: new Date(Date.now() - 86_400_000) } as any).where(eq(proposals.publicToken, `qr-v2-draft-${OWNER}`));
+    const expired = await caller.leads.getQuickReplyContext({ leadId: l.id });
+    expect(expired).toMatchObject({ proposalSent: false, links: { proposalLink: null, depositAmount: null } });
+  });
+
+  it("email.send refuses a quick reply with a [ … ] cue left in, but not an ordinary email", async () => {
+    const l = await newLead({ status: "contacted" });
+    const send = (body: string, quickReply?: boolean) =>
+      caller.email.send({ to: "quinn@example.test", subject: "Your enquiry", body, leadId: l.id, ...(quickReply ? { quickReply } : {}) });
+    await expect(send("Hi Quinn,\nKind regards,\n[Insert your name]", true)).rejects.toMatchObject({
+      code: "BAD_REQUEST", message: "Replace [Insert your name] with the real details, or take it out, before sending.",
+    });
+    await expect(send("Hi {{firstName}}", true)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    // The subject is checked too.
+    await expect(caller.email.send({ to: "quinn@example.test", subject: "About [event name]", body: "Hi Quinn", quickReply: true }))
+      .rejects.toMatchObject({ code: "BAD_REQUEST" });
+    // Without the flag (the full composer), brackets are the owner's call: this
+    // one only stops because the test venue has no email account set up.
+    await expect(send("Hi Quinn,\nKind regards,\n[Insert your name]")).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    // A clean quick reply gets as far as the email account too.
+    await expect(send("Hi Quinn,\nThanks for getting in touch.", true)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    // And the quick reply says why, keeping the text.
+    expect(sendFailedText({ message: "Replace [Insert your name] with the real details, or take it out, before sending.", data: { code: "BAD_REQUEST" } }))
+      .toBe("Your reply wasn't sent: Replace [Insert your name] with the real details, or take it out, before sending. It's still here, so you can try again.");
   });
 
   it("refuses another venue's enquiry", async () => {

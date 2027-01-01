@@ -32,6 +32,15 @@ describe("one colour scheme setting", () => {
     expect(dash).not.toMatch(/setAttribute\(\s*['"]data-theme/);
     expect(dash).toContain("COLOUR_THEMES.map(");
   });
+
+  it("each font in the header's Font dialog has its own name", () => {
+    const ctxSrc = src("client/src/contexts/ThemeContext.tsx");
+    const list = ctxSrc.slice(ctxSrc.indexOf("export const FONT_THEMES"), ctxSrc.indexOf("];", ctxSrc.indexOf("export const FONT_THEMES")));
+    const labels = Array.from(list.matchAll(/label:\s*"([^"]+)"/g), m => m[1]);
+    expect(labels.length).toBeGreaterThan(1);
+    expect(new Set(labels).size).toBe(labels.length);
+    expect(list).toMatch(/id: "modern",\s*label: "Modern"/);
+  });
 });
 
 const HAS_DB = !!process.env.DATABASE_URL;

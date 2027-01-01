@@ -28,7 +28,7 @@ function Toggle({ on, onChange, label, disabled }: { on: boolean; onChange: (v: 
       onClick={() => onChange(!on)}
       className="flex items-center gap-2 shrink-0 rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 disabled:opacity-50"
     >
-      <span aria-hidden="true" className="relative inline-block w-9 h-5 rounded-full transition-colors" style={{ background: on ? "#2f5488" : "#d6d0c4" }}>
+      <span aria-hidden="true" className="relative inline-block w-9 h-5 rounded-full transition-colors" style={{ background: on ? "var(--primary)" : "#d6d0c4" }}>
         <span className="absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all" style={{ left: on ? 18 : 2 }} />
       </span>
       <span aria-hidden="true" className="font-bebas text-[11px] text-ink w-7 text-left">{on ? "On" : "Off"}</span>
@@ -281,7 +281,9 @@ export default function FollowUpSettings({ onOpenEmailSettings, onOpenVenueSetti
           <div className="border-t border-stone-200 pt-5 flex items-start justify-between gap-4">
             <div className="min-w-0">
               <h3 className="font-serif text-lg font-semibold text-ink leading-tight">Enquiry waiting for a reply</h3>
-              <p className="font-dm text-sm text-stone-700 mt-1">Alert me when a new enquiry has had no reply for this many business hours. {data.ownOpeningHours === false
+              <p className="font-dm text-sm text-stone-700 mt-1">Alert me when a new enquiry has had no reply for this many business hours. {data.ownOpeningHours === false && data.allDaysClosed
+                ? `Your opening hours have every day closed, so business hours are ${data.businessHoursText || "Monday to Saturday, 9am–6pm"}, in your venue's time zone. Open at least one day in Settings › Venue › Profile to use your own.`
+                : data.ownOpeningHours === false
                 ? `You haven't set your opening hours yet, so business hours are ${data.businessHoursText || "Monday to Saturday, 9am–6pm"}, in your venue's time zone. An enquiry that comes in overnight counts from when you open. Set your own hours in Settings › Venue › Profile.`
                 : `Business hours are your opening hours${data.businessHoursText && data.businessHoursText !== "your opening hours" ? ` (${data.businessHoursText})` : ""} in your venue's time zone, so an enquiry that comes in overnight counts from when you open. You can change them in Settings › Venue › Profile.`} Replying by email from VenueFlow, sending a proposal or changing its status all count as a reply.</p>
               <div className="mt-3 flex items-end gap-2">

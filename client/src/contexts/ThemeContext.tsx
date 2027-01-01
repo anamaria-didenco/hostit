@@ -9,7 +9,7 @@ export { COLOUR_THEMES, normaliseThemeKey, type ColourTheme };
 
 // ─── Font Themes ─────────────────────────────────────────────────────────────
 export type FontTheme =
-  | "modern"      // Inter (current default)
+  | "modern"      // Spectral + Hanken Grotesk (the default)
   | "editorial"   // Playfair Display + Lato
   | "luxe"        // Cormorant Garamond + Jost
   | "dm"          // DM Serif Display + DM Sans
@@ -18,7 +18,7 @@ export type FontTheme =
   | "bold"        // Bebas Neue + Montserrat
 
 export const FONT_THEMES: { id: FontTheme; label: string; heading: string; body: string }[] = [
-  { id: "modern",    label: "Editorial", heading: "Spectral",            body: "Hanken Grotesk" },
+  { id: "modern",    label: "Modern",    heading: "Spectral",            body: "Hanken Grotesk" },
   { id: "editorial", label: "Editorial", heading: "Playfair Display",    body: "Lato" },
   { id: "luxe",      label: "Luxe",      heading: "Cormorant Garamond",  body: "Jost" },
   { id: "dm",        label: "DM",        heading: "DM Serif Display",    body: "DM Sans" },

@@ -32,6 +32,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { getLoginUrl } from "@/const";
 import { toast } from "sonner";
 import { substituteTemplateVars, blankTemplateVars } from "@/lib/templateVars";
+import { emailAccountReady } from "@/lib/quickReply";
 import LostReasonDialog from "@/components/LostReasonDialog";
 import EmailTemplatesSettings from "@/components/EmailTemplatesSettings";
 import LeadClientPanel, { LeadRowBadges } from "@/components/LeadClientPanel";
@@ -65,7 +66,7 @@ import { LeadResponseInfo } from "@/components/LeadResponseInfo";
 import InboxSettingsCard from "@/components/InboxSettingsCard";
 import LeadConversation, { ClientWroteChip, useReplyStatus, type buildReply } from "@/components/LeadConversation";
 import { PARTIAL_LEAD_NOTE } from "@shared/leadConstants";
-import { hasOwnOpeningHours, openingHoursForForm, venueFormToSave } from "@shared/businessHours";
+import { openingHoursForForm, openingHoursState, venueFormToSave } from "@shared/businessHours";
 import { DEFAULT_PROPOSAL_TEMPLATE, PROPOSAL_SCALAR_TOKENS, PROPOSAL_BLOCK_TOKENS } from "@shared/proposalTemplate";
 import { leadFollowUpState, followUpDateArrived, CLOSED_LEAD_STATUSES as CLOSED_FOLLOWUP_STATUSES } from "@shared/followUp";
 import { awaitingVenue } from "@shared/needsReply";
@@ -858,7 +859,8 @@ export default function Dashboard() {
   // out here rather than by moving the login afterwards, which counted as a
   // new choice and left Back stuck on Settings (lib/settingsSections.ts).
   const [askedSettingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>(_initSubTab);
-  const settingsWho = { canManageAccount, role: user?.role };
+  // canSeeWaitlist comes with the user from auth.me: unknown until it loads.
+  const settingsWho = { canManageAccount, canSeeWaitlist: user ? canSeeWaitlist : undefined };
   const settingsSubTab = shownSettingsSection(askedSettingsSubTab, SETTINGS_SUB_TABS, settingsWho, "venue");
   // Integrations: the "Connect Now Book It" button opens its key set-up form.
   const [newApiConnection, setNewApiConnection] = useState(0);
@@ -3177,6 +3179,25 @@ export default function Dashboard() {
     onError: (err) => toast.error(err.message || "Failed to send email"),
   });
 
+  // The quick reply under an enquiry row (EnquiryListC). Unlike the compose
+  // window it shows a failed send in the reply itself, with the text kept,
+  // so there's no error toast here.
+  const quickReplySend = trpc.email.send.useMutation({
+    onSuccess: (data, vars) => {
+      utils.followUps.leadStatus.invalidate();
+      if (data?.lead) {
+        const first = ((allLeads ?? []).find((l: any) => l?.id === data.lead!.id)?.firstName ?? vars.toName?.split(' ')[0] ?? '').trim();
+        afterReply(data.lead.id, data, first ? `Sent to ${first}.` : 'Email sent.');
+        return;
+      }
+      toast.success('Email sent.');
+      refetchLeads();
+    },
+  });
+  // Email is set up (Settings › Email). Unknown while settings load: assume so,
+  // and the server says if not.
+  const venueEmailReady = !venueSettings || emailAccountReady(venueSettings as any);
+
   // Checklist templates
   const { data: checklistTemplates, refetch: refetchChecklistTemplates } = trpc.checklists.listTemplates.useQuery(undefined, { enabled: isAuthenticated });
   const createChecklistTemplate = trpc.checklists.createTemplate.useMutation({
@@ -4028,8 +4049,12 @@ export default function Dashboard() {
         })}
       </nav>
 
-      {/* ── DESKTOP SIDEBAR (deep-blue editorial) ───────────────────────────── */}
-      <aside aria-label="Main sidebar" className="vf-sidebar hidden md:flex w-[236px] flex-shrink-0 flex-col h-full text-[#eef2f8]" style={{ background: '#2f5488' }}>
+      {/* ── DESKTOP SIDEBAR ─────────────────────────────────────────────────
+          The colour scheme's own sidebar colour (--sidebar): VenueFlow blue in
+          the default, a deep shade of the scheme in the others. It's dark in
+          every scheme, so the light text and white pill read on all of them
+          (server/themeClasses.test.ts). */}
+      <aside aria-label="Main sidebar" className="vf-sidebar hidden md:flex w-[236px] flex-shrink-0 flex-col h-full bg-sidebar text-sidebar-foreground">
         {/* Logo */}
         <div className="h-[62px] flex items-center px-[18px] border-b" style={{ borderColor: 'rgba(255,255,255,0.10)' }}>
           <button onClick={() => setTab("overview" as any)} aria-label="VenueFlow — go to dashboard" className="flex items-center focus:outline-none">
@@ -4037,7 +4062,7 @@ export default function Dashboard() {
           </button>
           <button onClick={() => setFinderOpen(true)} aria-label="Find an enquiry or event (Ctrl or Cmd + K)" title="Find (Ctrl/Cmd + K)"
             className="ml-auto w-8 h-8 flex items-center justify-center rounded-md hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white transition-colors">
-            <Search className="w-4 h-4" aria-hidden="true" style={{ color: '#d6deea' }} />
+            <Search className="w-4 h-4 text-sidebar-muted" aria-hidden="true" />
           </button>
         </div>
         {/* Nav */}
@@ -4047,7 +4072,7 @@ export default function Dashboard() {
           {canInvoice && (
             <button onClick={() => setInvoiceLauncherOpen(true)}
               aria-label="Send an invoice"
-              className="mb-2 flex items-center justify-center gap-2 px-3 py-2.5 rounded-md font-bebas tracking-widest text-sm text-[#2f5488] bg-white hover:bg-[#f3f6fb] transition-colors">
+              className="mb-2 flex items-center justify-center gap-2 px-3 py-2.5 rounded-md font-bebas tracking-widest text-sm text-sidebar bg-white hover:bg-[color-mix(in_oklab,var(--sidebar)_5%,white)] transition-colors">
               <FileText className="w-4 h-4" aria-hidden="true" /> INVOICE
             </button>
           )}
@@ -4070,7 +4095,7 @@ export default function Dashboard() {
             const active = tab === item.id;
             return (
               <button key={item.id} onClick={() => navTo(item.id)} aria-current={active ? "page" : undefined}
-                className={`flex items-center gap-2.5 px-3 py-2 rounded-md text-sm transition-colors ${active ? "font-bold text-white" : "font-medium text-[#d6deea] hover:text-white hover:bg-white/[0.08]"}`}
+                className={`flex items-center gap-2.5 px-3 py-2 rounded-md text-sm transition-colors ${active ? "font-bold text-white" : "font-medium text-sidebar-muted hover:text-white hover:bg-white/[0.08]"}`}
                 style={active ? { background: "rgba(255,255,255,0.14)" } : undefined}>
                 <span className="grid place-items-center" aria-hidden="true" style={{ opacity: active ? 1 : 0.85 }}>{item.icon}</span>
                 <span className="flex-1 text-left">{item.label}</span>
@@ -4097,11 +4122,11 @@ export default function Dashboard() {
             </span>
             <div className="min-w-0 flex-1">
               <div className="text-[13px] font-semibold text-white truncate">{user?.name ?? "User"}</div>
-              <div className="text-[12px] truncate" style={{ color: '#d6deea' }}>{venueSettings?.name ?? "Your Venue"}</div>
+              <div className="text-[12px] truncate text-sidebar-muted">{venueSettings?.name ?? "Your Venue"}</div>
             </div>
             <button onClick={handleSignOut} aria-label="Sign out" title="Sign out"
               className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors flex-shrink-0">
-              <LogOut className="w-4 h-4" aria-hidden="true" style={{ color: '#d6deea' }} />
+              <LogOut className="w-4 h-4 text-sidebar-muted" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -4467,11 +4492,16 @@ export default function Dashboard() {
                       // so a confirmed enquiry reads "Confirmed", not raw "confirmed".
                       statusInfo={(st: any) => { const s = getStatusInfo(String(st ?? '')); return { label: s?.label ?? String(st ?? '').replace(/_/g, ' '), dot: s?.swatch ?? '#8a8073' }; }}
                       onOpen={(lead: any) => { if (lead && !lead.readAt) markRead.mutate({ id: lead.id }); openEventDrawer({ ...lead, _isLead: true }); }}
+                      // The quick reply waits for this: it closes only once the email
+                      // has gone, and shows the problem (keeping the text) if not.
                       onSend={({ lead, subject, body }: any) => {
-                        if (!lead.email) { toast.error('No email on file for this enquiry.'); return; }
-                        sendEmail.mutate({ to: lead.email, toName: `${lead.firstName ?? ''} ${lead.lastName ?? ''}`.trim() || undefined, subject, body, leadId: lead.id });
+                        if (!lead.email) return Promise.reject(new Error('There is no email address on this enquiry. Add one from the enquiry first.'));
+                        // quickReply: the server refuses it too if a [ … ] cue is left in.
+                        return quickReplySend.mutateAsync({ to: lead.email, toName: `${lead.firstName ?? ''} ${lead.lastName ?? ''}`.trim() || undefined, subject, body, leadId: lead.id, quickReply: true });
                       }}
-                      sending={sendEmail.isPending}
+                      sending={quickReplySend.isPending}
+                      emailReady={venueEmailReady}
+                      onSetUpEmail={isStaff ? undefined : () => { setTab("settings"); setSettingsSubTab("email"); }}
                       onMarkedReplied={isStaff ? undefined : (lead: any, res: MarkRepliedResult) => afterReply(lead.id, res, `Marked ${(lead.firstName ?? '').trim() || 'the enquiry'} as replied.`)}
                       onRowsChange={setEnquiryOrder}
                       layoutRef={enquiryLayoutRef}
@@ -4605,7 +4635,7 @@ export default function Dashboard() {
                                         <div className="mt-1 empty:hidden"><LeadRowBadges lead={lead} teamById={teamById} /></div>
                                       </div>
                                       {lead.status === 'booked' && (
-                                        <span className="font-sans text-[11px] font-extrabold uppercase tracking-[0.1em] px-2 py-[3px] rounded-[3px] flex-shrink-0" style={{ background: '#e8edf6', color: '#2f5488' }}>BEO</span>
+                                        <span className="font-sans text-[11px] font-extrabold uppercase tracking-[0.1em] px-2 py-[3px] rounded-[3px] flex-shrink-0 bg-sage-tint text-sage-dark">BEO</span>
                                       )}
                                     </div>
                                     {/* Meta — date + guests */}
@@ -6209,7 +6239,7 @@ export default function Dashboard() {
                       <div>
                         <label htmlFor="vs-postcode" className="font-bebas text-xs tracking-widest text-sage block mb-1">POSTCODE</label>
                         <Input id="vs-postcode" inputMode="numeric" autoComplete="postal-code" value={settingsForm.postcode} onChange={e => setSettingsForm((f: any) => ({ ...f, postcode: e.target.value }))}
-                          placeholder="8011" className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
+                          placeholder="e.g. 1010" className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
                       </div>
                       <div>
                         <label htmlFor="vs-country" className="font-bebas text-xs tracking-widest text-sage block mb-1">COUNTRY</label>
@@ -6539,9 +6569,11 @@ export default function Dashboard() {
                   <div className="dante-card p-6">
                     <h2 className="font-bebas text-xs tracking-widest text-sage mb-2">OPERATING HOURS</h2>
                     <p className="font-dm text-sm text-ink/70 mb-4">
-                      {hasOwnOpeningHours((venueSettings as any)?.operatingHours)
-                        ? "Reply-time alerts count business hours within these hours."
-                        : "You haven't set your hours yet. Until you do, reply-time alerts count Monday to Saturday, 9am–6pm, as shown. Change any day and save to use your own."}
+                      {{
+                        own: "Reply-time alerts count business hours within these hours.",
+                        closed: "Every day is marked closed. Reply-time alerts need some open hours to count in, so until you open a day they count Monday to Saturday, 9am–6pm.",
+                        unset: "You haven't set your hours yet. Until you do, reply-time alerts count Monday to Saturday, 9am–6pm, as shown. Change any day and save to use your own.",
+                      }[openingHoursState((venueSettings as any)?.operatingHours)]}
                     </p>
                     <div className="space-y-3">
                       {(() => {
@@ -10325,13 +10357,13 @@ export default function Dashboard() {
                       {!isStaff && (
                       <button onClick={() => { setSelectedBooking(null); setLocation(`/proposals/new?leadId=${selectedBooking.id}`); }}
                         className="flex items-center gap-2 px-3 py-2 bg-forest-dark text-cream hover:bg-forest transition-colors font-bebas tracking-widest text-xs">
-                        <FileText className="w-3 h-3 text-gold" /> CREATE PROPOSAL
+                        <FileText className="w-3 h-3 text-gold-bright" /> CREATE PROPOSAL
                       </button>
                       )}
                       {drawerLeadRunsheets && drawerLeadRunsheets.length > 0 ? (
                         <button onClick={() => { setSelectedBooking(null); setLocation(`/runsheet?id=${drawerLeadRunsheets[drawerLeadRunsheets.length - 1].id}&leadId=${selectedBooking.id}`); }}
                           className="flex items-center gap-2 px-3 py-2 bg-forest-dark text-cream hover:bg-forest transition-colors font-bebas tracking-widest text-xs">
-                          <Clock className="w-3 h-3 text-gold" /> {isStaff ? 'VIEW RUNSHEET' : 'EDIT RUNSHEET'}
+                          <Clock className="w-3 h-3 text-gold-bright" /> {isStaff ? 'VIEW RUNSHEET' : 'EDIT RUNSHEET'}
                         </button>
                       ) : !isStaff && ['booked','confirmed'].includes(selectedBooking.status) ? (
                         <button
@@ -10493,10 +10525,10 @@ export default function Dashboard() {
                 <div className="border border-gold/30 bg-linen/30 overflow-hidden">
                   <div className="bg-forest-dark px-4 py-2.5 flex items-center justify-between">
                     <div className="flex items-center gap-2">
-                      <DollarSign className="w-3.5 h-3.5 text-gold" />
+                      <DollarSign className="w-3.5 h-3.5 text-gold-bright" />
                       <span className="font-bebas tracking-widest text-sm text-cream">PAYMENTS</span>
                     </div>
-                    <button aria-label="Close payments panel" onClick={() => setDrawerPaymentsOpen(false)} className="text-cream/50 hover:text-cream"><X className="w-4 h-4" /></button>
+                    <button aria-label="Close payments panel" onClick={() => setDrawerPaymentsOpen(false)} className="text-cream hover:bg-white/10 rounded-sm w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0"><X className="w-4 h-4" /></button>
                   </div>
                   {drawerPaymentSummary && (() => {
                     // No total → nothing to be outstanding against; "$0.00"
@@ -10916,7 +10948,7 @@ export default function Dashboard() {
                 Add enquiry
               </DialogTitle>
               {quickCreateDate && (
-                <p className="font-inter text-sm text-white/80 mt-0.5">
+                <p className="font-inter text-sm text-white mt-0.5">
                   {new Date(quickCreateDate + 'T12:00:00').toLocaleDateString('en-NZ', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
                 </p>
               )}
@@ -11069,6 +11101,7 @@ export default function Dashboard() {
       {showCsvImport && (
         <CsvImportModal
           timeZone={(venueSettings as any)?.timezone}
+          statuses={customStatusDefs}
           onClose={() => setShowCsvImport(false)}
           onImported={() => { refetchLeads(); utils.bookings.invalidate(); utils.dashboard.invalidate(); utils.leads.invalidate(); }}
         />
@@ -11084,10 +11117,10 @@ export default function Dashboard() {
             <div className="bg-forest px-5 py-4 flex items-center justify-between flex-shrink-0">
               <div>
                 <div className="font-bebas tracking-widest text-cream text-base">EMAIL STAFF BRIEFING — WEEKLY</div>
-                <p className="font-dm text-cream/80 text-xs mt-0.5">Sends live runsheet links + BEO PDFs for the whole week</p>
+                <p className="font-dm text-cream text-xs mt-0.5">Sends live runsheet links + BEO PDFs for the whole week</p>
               </div>
               <button aria-label="Close" onClick={() => { setShowWeeklyModal(false); setWeeklyEventsData(null); setWeeklySubject(''); setWeeklyBody(''); setWeeklyExtraEmails(''); }}
-                className="text-cream/60 hover:text-cream transition-colors ml-4 flex-shrink-0">
+                className="text-cream hover:bg-black/15 rounded-sm transition-colors ml-2 w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0">
                 <X className="w-5 h-5" />
               </button>
             </div>

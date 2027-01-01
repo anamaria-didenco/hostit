@@ -416,7 +416,7 @@ export default function DailyChecklistLive() {
                     aria-label={`Edit item: ${item.text}`}
                     title="Edit item"
                   >
-                    <Pencil className="w-3.5 h-3.5 text-stone-500 [button:hover>&]:text-[#2f5488]" aria-hidden="true" />
+                    <Pencil className="w-3.5 h-3.5 text-stone-500 [button:hover>&]:text-primary" aria-hidden="true" />
                   </button>
                   {isConfirmDelete ? (
                     <button

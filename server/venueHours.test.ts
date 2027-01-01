@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { eq, inArray } from "drizzle-orm";
 import {
-  addBusinessHours, describeBusinessHours, hasOwnOpeningHours, openingHoursForForm, openingHoursToSave, venueBusinessHours,
+  addBusinessHours, describeBusinessHours, hasOwnOpeningHours, openingHoursForForm, openingHoursState, openingHoursToSave, venueBusinessHours,
   venueFormToSave, zonedTimeToUtcMs, DEFAULT_BUSINESS_HOURS, OLD_FORM_DEFAULT_HOURS, UNSET_FORM_HOURS,
 } from "../shared/businessHours";
 import { classifyClashes, findClashes, venueTimeZone } from "./availability";
@@ -108,12 +108,40 @@ describe("hours nobody chose", () => {
     expect(venueFormToSave({ name: "Harbour Rooms", operatingHours: edited }, formDefault)).toEqual({ name: "Harbour Rooms", operatingHours: edited });
   });
 
+  it("every day closed on purpose is kept as saved, not shown as 'not set'", () => {
+    // From today's form: untick every day and save (e.g. events by appointment only).
+    const closed = JSON.stringify(UNSET_FORM_HOURS.map(r => ({ ...r, enabled: false })));
+    expect(openingHoursToSave(closed, null)).toBe(closed);
+    expect(openingHoursState(closed)).toBe("closed");
+    expect(hasOwnOpeningHours(closed)).toBe(false);
+    // The form reopens with every day unticked, as saved: not Mon–Sat 9–6.
+    expect(openingHoursForForm(closed)).toBe(closed);
+    expect(JSON.parse(openingHoursForForm(closed)).some((r: any) => r.enabled)).toBe(false);
+    // Saving the address afterwards doesn't touch them.
+    expect(openingHoursToSave(closed, closed)).toBeUndefined();
+    // Reply-time alerts need open time to count in: Mon–Sat 9–6, in the venue's zone.
+    expect(venueBusinessHours({ operatingHours: closed, timezone: "Australia/Perth" }))
+      .toEqual({ ...DEFAULT_BUSINESS_HOURS, timeZone: "Australia/Perth" });
+    // Sunday-first (older saves) reads the same.
+    expect(openingHoursState(allWeek("09:00", "17:00", DAYS))).toBe("closed");
+
+    // Still "not set": nothing saved, unreadable, or the old untouched default.
+    for (const raw of [null, "", "not json", "{}", "[]", formDefault, JSON.stringify([{ day: "Someday", enabled: false }])]) {
+      expect(openingHoursState(raw), String(raw)).toBe("unset");
+      expect(openingHoursForForm(raw), String(raw)).toBe(JSON.stringify(UNSET_FORM_HOURS));
+    }
+    expect(openingHoursState(allWeek("10:00", "16:00", ["Monday"]))).toBe("own");
+  });
+
   it("the Dashboard seeds and saves the Venue forms through these helpers", async () => {
     const { readFileSync } = await import("node:fs");
     const dash = readFileSync(new URL("../client/src/pages/Dashboard.tsx", import.meta.url), "utf8");
     expect(dash).toContain("operatingHours: openingHoursForForm(vs?.operatingHours)");
     expect(dash).not.toContain("updateSettings.mutate(settingsForm)");
     expect(dash.match(/updateSettings\.mutate\(venueFormToSave\(settingsForm,/g)?.length).toBe(2);
+    // The note above the form tells "every day closed" apart from "not set".
+    expect(dash).toContain("[openingHoursState((venueSettings as any)?.operatingHours)]");
+    expect(dash).toContain("Every day is marked closed.");
   });
 });
 
@@ -186,5 +214,33 @@ d("opening hours and time zone (DB)", () => {
     const found = await findClashes(OWNER, { start: fri, spaceName: "Hall" });
     expect(found.filter(c => c.certainty === "clash")).toHaveLength(1);
     expect(found[0].summary).toMatch(/^Friday 8 Oct: Hall is already booked for Fri Night/);
+  });
+});
+
+d("Follow-ups settings say when every day is marked closed (DB)", () => {
+  const OWNER2 = OWNER + 5;
+  const caller = async () => {
+    const { appRouter } = await import("./routers");
+    return appRouter.createCaller({
+      user: { id: OWNER2, openId: `hours-${OWNER2}`, email: "owner@example.test", name: "Hours Test", loginMethod: "local", role: "admin", createdAt: new Date(), updatedAt: new Date(), lastSignedIn: new Date() } as any,
+      isTeamMember: false,
+      req: { protocol: "https", headers: {} } as any,
+      res: { clearCookie: () => {} } as any,
+    } as any);
+  };
+  afterAll(async () => {
+    await (await getDb())!.delete(venueSettings).where(eq(venueSettings.ownerId, OWNER2));
+  });
+
+  it("all closed on purpose: not 'not set', and Mon–Sat 9–6 is what's counted", async () => {
+    const db = (await getDb())!;
+    await db.insert(venueSettings).values({
+      id: OWNER2 as any, ownerId: OWNER2, name: "By Appointment", slug: `appt-${OWNER2}`,
+      operatingHours: JSON.stringify(UNSET_FORM_HOURS.map(r => ({ ...r, enabled: false }))),
+    } as any);
+    const s = await (await caller()).followUps.settings();
+    expect(s).toMatchObject({ ownOpeningHours: false, allDaysClosed: true, businessHoursText: "Monday to Saturday, 9am–6pm" });
+    await db.update(venueSettings).set({ operatingHours: null }).where(eq(venueSettings.ownerId, OWNER2));
+    expect(await (await caller()).followUps.settings()).toMatchObject({ ownOpeningHours: false, allDaysClosed: false });
   });
 });

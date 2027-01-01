@@ -152,7 +152,7 @@ export default function NowNext({
           {tabs.map(([key, name]) => (
             <button key={key} id={`vf-nn-tab-${key}`} role="tab" type="button" aria-selected={screen === key} aria-controls={`vf-nn-${key}`}
               onClick={() => setScreen(key)}
-              className={`min-h-[52px] font-dm text-[14px] font-bold ${screen === key ? "text-forest shadow-[inset_0_3px_0_#2f5488]" : "text-stone"}`}>
+              className={`min-h-[52px] font-dm text-[14px] font-bold ${screen === key ? "text-forest shadow-[inset_0_3px_0_var(--primary)]" : "text-stone"}`}>
               {name}
             </button>
           ))}

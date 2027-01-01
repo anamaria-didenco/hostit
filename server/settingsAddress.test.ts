@@ -5,7 +5,7 @@ import {
   readSettingsPlace, settingsAddressUpdate, settingsHistoryStep, settingsPlace, settingsPlaceKey, settingsSearch,
   type SettingsAddressMemo,
 } from "../client/src/lib/settingsAddress";
-import { logoSettingsLink, shownSettingsSection } from "../client/src/lib/settingsSections";
+import { logoSettingsLink, shownSettingsSection, type SettingsWho } from "../client/src/lib/settingsSections";
 
 describe("the Settings section is in the address", () => {
   it("writes ?sub= for the section chosen, keeping the other params", () => {
@@ -69,16 +69,23 @@ function fakeBrowser(start: string) {
   };
 }
 
-function dashboard(start: string, who: { canManageAccount: boolean; role: string | null }) {
+type VenuePart = "details" | "profile" | "spaces";
+const VENUE_PARTS: readonly string[] = ["details", "profile", "spaces"];
+
+function dashboard(start: string, who: SettingsWho) {
   const h = fakeBrowser(start);
   const isSub = (v: string | null): v is Sub => v !== null && (KNOWN as readonly string[]).includes(v);
-  let asked: Sub = isSub(readSettingsPlace(h.loc().search).sub) ? readSettingsPlace(h.loc().search).sub as Sub : "venue";
+  const r0 = readSettingsPlace(h.loc().search);
+  let asked: Sub = isSub(r0.sub) ? r0.sub : "venue";
+  // Venue's part (Details, Profile, Spaces), as Dashboard's venueSettingsSection.
+  let venuePart: VenuePart = asked === "venue" && VENUE_PARTS.includes(r0.stab ?? "") ? r0.stab as VenuePart : "details";
+  const partOf = (sub: Sub) => (sub === "venue" ? venuePart : null);
   let last: SettingsAddressMemo = { active: false, shown: "", asked: "" };
   const shownSub = () => shownSettingsSection<Sub>(asked, KNOWN, who, "venue");
   const draw = () => {
     if (!h.loc().search.includes("tab=settings")) return;
-    const place = settingsPlace(shownSub(), null);
-    const now = { active: true, shown: settingsPlaceKey(place), asked: settingsPlaceKey(settingsPlace(asked, null)) };
+    const place = settingsPlace(shownSub(), partOf(shownSub()));
+    const now = { active: true, shown: settingsPlaceKey(place), asked: settingsPlaceKey(settingsPlace(asked, partOf(asked))) };
     const was = last;
     last = now;
     const change = settingsAddressUpdate(was, now, place, h.loc());
@@ -89,25 +96,31 @@ function dashboard(start: string, who: { canManageAccount: boolean; role: string
   return {
     h,
     shown: shownSub,
+    get part() { return venuePart; },
     choose(sub: Sub) { asked = sub; draw(); },
+    /** Venue's Details / Profile / Spaces buttons. */
+    choosePart(part: VenuePart) { venuePart = part; draw(); },
     back() {
       h.back();
       const r = readSettingsPlace(h.loc().search);
       if (h.loc().search.includes("tab=settings")) {
+        // Dashboard's onRestore.
         asked = isSub(r.sub) ? r.sub : "venue";
         const s = shownSettingsSection<Sub>(asked, KNOWN, who, "venue");
-        last = { active: true, shown: settingsPlaceKey(settingsPlace(s, null)), asked: settingsPlaceKey(settingsPlace(s, null)) };
+        venuePart = s === "venue" && asked === "venue" && VENUE_PARTS.includes(r.stab ?? "") ? r.stab as VenuePart : "details";
+        const showing = settingsPlaceKey(settingsPlace(s, partOf(s)));
+        last = { active: true, shown: showing, asked: showing };
       }
       draw();
     },
-    /** The login's role arrives after the first draw. */
+    /** What the login may open arrives after the first draw. */
     setWho(next: typeof who) { who = next; draw(); },
   };
 }
 
 describe("Back from a Settings section this login can't open", () => {
-  const manager = { canManageAccount: false, role: "user" };
-  const owner = { canManageAccount: true, role: "user" };
+  const manager = { canManageAccount: false, canSeeWaitlist: false };
+  const owner = { canManageAccount: true, canSeeWaitlist: false };
 
   it("a manager sent to Brand Pack sees Venue, and Back leaves Settings", () => {
     const d = dashboard("/dashboard?tab=overview", manager);
@@ -162,5 +175,53 @@ describe("Back from a Settings section this login can't open", () => {
     expect(settingsHistoryStep(m("brand-pack|", "brand-pack|"), m("venue|", "brand-pack|"))).toBe("replace");
     expect(settingsHistoryStep(m("venue|", "venue|"), m("venue|", "integrations|"))).toBe("replace");
     expect(settingsHistoryStep(m("", "", false), m("email|", "email|"))).toBe("replace");
+    // Still on a refused section's Venue: a new part is a choice.
+    expect(settingsHistoryStep(m("venue|", "integrations|"), m("venue|spaces", "integrations|"))).toBe("push");
+  });
+
+  it("an owner moving between Venue's parts gets a Back step for each", () => {
+    const d = dashboard("/dashboard?tab=overview", owner);
+    d.h.push("/dashboard?tab=settings&sub=venue");
+    d.back(); d.h.push("/dashboard?tab=settings&sub=venue"); d.choose("venue");
+    d.choosePart("spaces");
+    d.choosePart("profile");
+    expect(d.h.entries).toEqual([
+      "/dashboard?tab=overview", "/dashboard?tab=settings&sub=venue",
+      "/dashboard?tab=settings&sub=venue&stab=spaces", "/dashboard?tab=settings&sub=venue&stab=profile",
+    ]);
+  });
+
+  it("after landing on a refused section, Venue's parts still get a Back step each, as for an owner", () => {
+    // A manager follows a Xero or NowBookIt link (?sub=integrations) from the Overview.
+    const d = dashboard("/dashboard?tab=overview", manager);
+    d.h.push("/dashboard?tab=settings&sub=integrations");
+    d.back(); d.h.push("/dashboard?tab=settings&sub=integrations"); d.choose("integrations");
+    expect(d.shown()).toBe("venue");
+    d.choosePart("spaces");
+    d.choosePart("profile");
+    expect(d.h.entries).toEqual([
+      "/dashboard?tab=overview", "/dashboard?tab=settings&sub=venue",
+      "/dashboard?tab=settings&sub=venue&stab=spaces", "/dashboard?tab=settings&sub=venue&stab=profile",
+    ]);
+    d.back();
+    expect([d.shown(), d.part]).toEqual(["venue", "spaces"]);
+    d.back();
+    expect([d.shown(), d.part]).toEqual(["venue", "details"]);
+    d.back();
+    expect(d.h.loc().search).toBe("?tab=overview");
+  });
+
+  it("a page loaded at a refused section, then Venue's parts: Back walks through them", () => {
+    const d = dashboard("/dashboard?tab=settings&sub=integrations", manager);
+    d.choosePart("profile");
+    d.choosePart("details");
+    expect(d.h.entries).toEqual([
+      "/dashboard?tab=settings&sub=venue", "/dashboard?tab=settings&sub=venue&stab=profile", "/dashboard?tab=settings&sub=venue",
+    ]);
+    d.back();
+    expect(d.part).toBe("profile");
+    d.back();
+    expect(d.part).toBe("details");
+    expect(d.h.index).toBe(0);
   });
 });

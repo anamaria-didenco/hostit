@@ -48,9 +48,10 @@ const inTab = (i: Inv, t: Tab) =>
 type SortKey = "number" | "to" | "date" | "due" | "paid" | "amountDue";
 
 // Xero's own palette for this screen.
-// Links and headers in the app's own blue, so this tab reads as part of
-// VenueFlow rather than an embedded Xero screen.
-const XERO_BLUE = "#2f5488";
+// Links and headers in the colour scheme's primary (4.5:1 or more on white in
+// every scheme), so this tab reads as part of VenueFlow rather than an
+// embedded Xero screen.
+const LINK_COLOUR = "var(--primary)";
 const XERO_RED = "#d1342f";
 const XERO_GREEN = "#14783a";
 
@@ -113,7 +114,7 @@ export default function XeroEventInvoices({ q }: { q: string }) {
   const sortBy = (key: SortKey) => setSort(s => ({ key, desc: s.key === key ? !s.desc : key === "date" || key === "due" }));
   const Th = ({ k, children, right }: { k?: SortKey; children: React.ReactNode; right?: boolean }) => (
     <th scope="col" aria-sort={k && sort.key === k ? (sort.desc ? "descending" : "ascending") : undefined}
-      className={`px-3 py-2.5 font-semibold text-[13px] whitespace-nowrap ${right ? "text-right" : "text-left"}`} style={{ color: XERO_BLUE }}>
+      className={`px-3 py-2.5 font-semibold text-[13px] whitespace-nowrap ${right ? "text-right" : "text-left"}`} style={{ color: LINK_COLOUR }}>
       {k ? (
         <button type="button" onClick={() => sortBy(k)} className="hover:underline">
           {children}{sort.key === k ? (sort.desc ? " ▾" : " ▴") : ""}
@@ -207,13 +208,13 @@ export default function XeroEventInvoices({ q }: { q: string }) {
                           <div className="leading-snug">{i.reference}</div>
                           {i.bookingId != null && (
                             <button type="button" onClick={() => navigate(`/event/${i.bookingId}`)}
-                              className="mt-0.5 text-[12px] hover:underline" style={{ color: XERO_BLUE }}>
+                              className="mt-0.5 text-[12px] hover:underline" style={{ color: LINK_COLOUR }}>
                               View event
                             </button>
                           )}
                         </td>
                         <td className="px-3 py-3 max-w-[240px]">
-                          <a href={xeroUrl(i)} target="_blank" rel="noreferrer" className="hover:underline leading-snug" style={{ color: XERO_BLUE }}>{i.contactName}</a>
+                          <a href={xeroUrl(i)} target="_blank" rel="noreferrer" className="hover:underline leading-snug" style={{ color: LINK_COLOUR }}>{i.contactName}</a>
                         </td>
                         <td className="px-3 py-3 whitespace-nowrap">{fmtDay(i.date)}</td>
                         <td className="px-3 py-3 whitespace-nowrap" style={overdue ? { color: XERO_RED } : undefined}>{fmtDay(i.dueDate)}</td>
@@ -242,7 +243,7 @@ export default function XeroEventInvoices({ q }: { q: string }) {
                   <li key={i.invoiceId} className="px-3 py-3">
                     <div className="flex items-start justify-between gap-3">
                       <a href={xeroUrl(i)} target="_blank" rel="noreferrer" className="min-w-0">
-                        <div className="text-[14px] font-medium truncate" style={{ color: XERO_BLUE }}>{i.contactName}</div>
+                        <div className="text-[14px] font-medium truncate" style={{ color: LINK_COLOUR }}>{i.contactName}</div>
                         <div className="text-[12px] text-stone-600">{i.number ?? "Draft"} · {fmtDay(i.date)}</div>
                       </a>
                       <div className="text-right">
@@ -258,9 +259,9 @@ export default function XeroEventInvoices({ q }: { q: string }) {
                         {i.status === "DRAFT" ? "Draft" : i.status === "SUBMITTED" ? "Awaiting approval" : i.status === "PAID" ? "" : i.sentToContact ? "Sent" : "Not sent"}
                       </span>
                       {i.bookingId != null && (
-                        <button type="button" onClick={() => navigate(`/event/${i.bookingId}`)} className="hover:underline" style={{ color: XERO_BLUE }}>View event</button>
+                        <button type="button" onClick={() => navigate(`/event/${i.bookingId}`)} className="hover:underline" style={{ color: LINK_COLOUR }}>View event</button>
                       )}
-                      <a href={xeroUrl(i)} target="_blank" rel="noreferrer" className="ml-auto inline-flex items-center gap-1 hover:underline" style={{ color: XERO_BLUE }}>
+                      <a href={xeroUrl(i)} target="_blank" rel="noreferrer" className="ml-auto inline-flex items-center gap-1 hover:underline" style={{ color: LINK_COLOUR }}>
                         Open in Xero <ExternalLink className="w-3 h-3" aria-hidden />
                       </a>
                     </div>

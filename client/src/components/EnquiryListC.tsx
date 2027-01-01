@@ -7,7 +7,7 @@ import {
 } from "@shared/enquiryFilters";
 import { groupLane, type Lane } from "@shared/enquiryLane";
 import { trpc } from "@/lib/trpc";
-import { fillQuickReply, leftOutText, ownTemplates, quickReplyChoices, unfilledPlaceholder, type QuickReplyDateState, type QuickTemplate } from "@/lib/quickReply";
+import { fillQuickReply, leftOutText, ownTemplates, quickReplyChoices, sendFailedText, unfilledPlaceholder, unfilledPlaceholderProblem, type QuickReplyDateState, type QuickTemplate } from "@/lib/quickReply";
 import type { VenueVarData } from "@/lib/templateVars";
 import { allShownSelected } from "@shared/bulkSelection";
 import MovedNote from "@/components/MovedNote";
@@ -49,8 +49,16 @@ export interface EnquiryListCProps {
   /** Owner initials on the rows. */
   teamById?: Map<number, { name: string }>;
   onOpen: (lead: any) => void;
-  onSend: (args: { lead: any; subject: string; body: string }) => void;
+  /**
+   * Send a quick reply. The reply stays open, with its text, until this
+   * settles: it closes when the send worked and shows why when it didn't.
+   */
+  onSend: (args: { lead: any; subject: string; body: string }) => Promise<unknown> | void;
   sending?: boolean;
+  /** The venue's email account is set up. When it isn't, the quick reply offers "Set up email" in place of Send. */
+  emailReady?: boolean;
+  /** Opens Settings › Email (the "Set up email" button). */
+  onSetUpEmail?: () => void;
   /** "Replied another way?" in the quick reply: Mark as replied was saved. Omit to hide it. */
   onMarkedReplied?: (lead: any, result: MarkRepliedResult) => void;
   isStaff?: boolean;
@@ -83,7 +91,8 @@ export interface EnquiryListCProps {
 
 /** What the quick reply knows about an enquiry once the server has answered
  *  (leads.getQuickReplyContext): its links (a proposal link only from one
- *  that has been sent, never a draft), and whether its date is free. */
+ *  still open for the client: never a draft, a declined or an expired one),
+ *  and whether its date is free. */
 type ReplyCtx = {
   links: Record<string, any> | null;
   proposalSent?: boolean;
@@ -348,12 +357,18 @@ export default function EnquiryListC(props: EnquiryListCProps) {
 
   const doSend = (lead: any, group: string) => {
     if (!draft.trim()) return;
-    const left = unfilledPlaceholder(draft);
-    if (left) { setSendProblem(`Replace ${left} with the real details, or take it out, before sending.`); return; }
     const tpl = [...choicesFor(group, replyCtx), ...ownList].find((t) => t.key === tplKey);
     const subject = tpl ? fillFor(tpl, lead, replyCtx).subject : `Your enquiry with ${venueName || "us"}`;
-    onSend({ lead, subject: subject || `Your enquiry with ${venueName || "us"}`, body: draft });
-    closeReply();
+    // Any [ … ] cue or {{placeholder}} left in the subject or the text.
+    const left = unfilledPlaceholder(`${subject}\n${draft}`);
+    if (left) { setSendProblem(unfilledPlaceholderProblem(left)); return; }
+    // Keep the reply open until the send has worked: if it fails, the text
+    // is still there and the reason shows under it.
+    const req = replyReq.current;
+    setSendProblem(null);
+    Promise.resolve(onSend({ lead, subject: subject || `Your enquiry with ${venueName || "us"}`, body: draft }))
+      .then(() => { if (replyReq.current === req) closeReply(); })
+      .catch((err: any) => { if (replyReq.current === req) setSendProblem(sendFailedText(err)); });
   };
 
   // Reply / Nudge: open (or close) the quick reply under the row.
@@ -586,6 +601,7 @@ export default function EnquiryListC(props: EnquiryListCProps) {
                         choices={replyCtx ? choicesFor(row.signal.group, replyCtx) : []} own={ownList}
                         loading={!replyCtx} date={replyCtx?.date ?? null} leftOut={leftOut} problem={sendProblem}
                         tplKey={tplKey} draft={draft} setDraft={(t) => { setDraft(t); setSendProblem(null); }} sending={sending}
+                        emailReady={props.emailReady !== false} onSetUpEmail={props.onSetUpEmail}
                         onPick={(tpl) => pickTemplate(lead, tpl)} onCancel={closeReply}
                         onOpen={() => onOpen(lead)} onSend={() => doSend(lead, row.signal.group)} tz={ctx.tz}
                         onMarkedReplied={onMarkedReplied ? (res) => { closeReply(); onMarkedReplied(lead, res); } : undefined}
@@ -638,7 +654,7 @@ export default function EnquiryListC(props: EnquiryListCProps) {
 const NO_IDS: ReadonlySet<number> = new Set();
 
 /** The inline quick reply under a row: template chips, the text, Send. */
-function QuickReply({ panelRef, boxRef, lead, choices, own, loading, date, leftOut, problem, tplKey, draft, setDraft, sending, onPick, onCancel, onOpen, onSend, onMarkedReplied, markedFocus, tz }: {
+function QuickReply({ panelRef, boxRef, lead, choices, own, loading, date, leftOut, problem, tplKey, draft, setDraft, sending, emailReady, onSetUpEmail, onPick, onCancel, onOpen, onSend, onMarkedReplied, markedFocus, tz }: {
   panelRef: React.Ref<HTMLDivElement>; boxRef: React.Ref<HTMLTextAreaElement>; lead: any;
   /** Our templates for this row (the first is filled in), and the venue's own. */
   choices: QuickTemplate[]; own: QuickTemplate[];
@@ -648,6 +664,8 @@ function QuickReply({ panelRef, boxRef, lead, choices, own, loading, date, leftO
   leftOut: string[];
   problem: string | null;
   tplKey: string; draft: string; setDraft: (s: string) => void; sending?: boolean;
+  /** False: no email account yet, so "Set up email" shows in place of Send. */
+  emailReady: boolean; onSetUpEmail?: () => void;
   onPick: (tpl: QuickTemplate) => void; onCancel: () => void; onOpen: () => void; onSend: () => void;
   onMarkedReplied?: (result: MarkRepliedResult) => void;
   markedFocus?: () => HTMLElement | null;
@@ -658,6 +676,7 @@ function QuickReply({ panelRef, boxRef, lead, choices, own, loading, date, leftO
   const followUpArrived = followUpDateArrived(lead.followUpDate, Date.now(), tz);
   const ownId = React.useId();
   const noteId = React.useId();
+  const noEmailId = React.useId();
   const ownPicked = own.find((t) => t.key === tplKey);
   const dateNote = date?.state === "taken"
     ? `Heads up: ${date.summary} This reply doesn't say the date is free.`
@@ -713,12 +732,25 @@ function QuickReply({ panelRef, boxRef, lead, choices, own, loading, date, leftO
         )}
         <button onClick={onCancel} className="h-[30px] px-3 rounded-[4px] font-sans text-[12px] font-semibold text-muted-foreground hover:text-foreground">Cancel</button>
         <button onClick={onOpen} className="h-[30px] px-3 rounded-[4px] font-sans text-[12px] font-semibold border-[1.5px]" style={{ borderColor: "var(--input)", background: "var(--card)", color: "var(--foreground)" }}>Open enquiry</button>
-        <button onClick={onSend} disabled={sending || loading || !draft.trim()}
-          className="inline-flex items-center gap-1.5 h-[30px] px-3 rounded-[4px] font-sans text-[12px] font-bold disabled:opacity-50"
-          style={{ background: "var(--primary)", color: "#fff" }}>
-          <Send style={{ width: 14, height: 14 }} />{sending ? "Sending…" : "Send"}
-        </button>
+        {emailReady ? (
+          <button onClick={onSend} disabled={sending || loading || !draft.trim()}
+            className="inline-flex items-center gap-1.5 h-[30px] px-3 rounded-[4px] font-sans text-[12px] font-bold disabled:opacity-50"
+            style={{ background: "var(--primary)", color: "#fff" }}>
+            <Send style={{ width: 14, height: 14 }} />{sending ? "Sending…" : "Send"}
+          </button>
+        ) : onSetUpEmail ? (
+          <button type="button" onClick={onSetUpEmail} aria-describedby={noEmailId}
+            className="inline-flex items-center gap-1.5 h-[30px] px-3 rounded-[4px] font-sans text-[12px] font-bold"
+            style={{ background: "var(--primary)", color: "#fff" }}>
+            Set up email
+          </button>
+        ) : null}
       </div>
+      {!emailReady && (
+        <p id={noEmailId} className="mt-1.5 text-right font-sans text-[12px] text-muted-foreground">
+          Your email isn't set up yet, so replies can't be sent from here.{onSetUpEmail ? "" : " It's set up in Settings › Email."}
+        </p>
+      )}
     </div>
   );
 }

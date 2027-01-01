@@ -70,10 +70,10 @@ export function PrintWeekModal({ open, onClose, initialDate }: { open: boolean; 
         <div className="bg-forest px-5 py-4 flex items-center justify-between flex-shrink-0">
           <div>
             <div id="print-week-title" className="font-bebas tracking-widest text-cream text-base">PRINT THE WEEK</div>
-            <p className="font-dm text-cream/70 text-xs mt-0.5">Every event's run sheet in one PDF, in date order</p>
+            <p className="font-dm text-cream text-xs mt-0.5">Every event's run sheet in one PDF, in date order</p>
           </div>
           <button aria-label="Close" onClick={onClose} disabled={busy}
-            className="text-cream/70 hover:text-cream transition-colors ml-4 flex-shrink-0 w-11 h-11 inline-flex items-center justify-center disabled:opacity-50">
+            className="text-cream hover:bg-black/15 rounded-sm transition-colors ml-4 flex-shrink-0 w-11 h-11 inline-flex items-center justify-center disabled:opacity-50">
             <X className="w-5 h-5" />
           </button>
         </div>

@@ -6,7 +6,8 @@
  *  - Nothing in brackets or braces goes out. A link the enquiry doesn't have
  *    yet (no proposal, no client portal…) leaves its line out, along with the
  *    "here's the link:" lead-in before it, instead of sending "[your proposal
- *    link]".
+ *    link]"; and a reply with any [ … ] cue left in is refused, here and by
+ *    the server.
  *  - "Good news: your date is available" is only offered once the server's
  *    clash check (holds, bookings and confirmed enquiries on that date) found
  *    nothing. Otherwise the first reply says nothing about availability.
@@ -123,15 +124,31 @@ export function fillQuickReply(
   return { subject, body, leftOut };
 }
 
-/** Any {{placeholder}} or [bracketed cue] still in the text, so it isn't sent as is. */
-export function unfilledPlaceholder(text: string): string | null {
-  const m = text.match(/\{\{\s*\w+\s*\}\}/) ?? text.match(/\[(your [^\]]+|hold date|deposit|enquiry form|alternative dates)\]/i);
-  return m ? m[0] : null;
-}
+/**
+ * Any {{placeholder}} or [bracketed cue] still in the text, so it isn't sent
+ * as is (shared/unfilledCue.ts; email.send checks the same for quick replies).
+ */
+export { unfilledPlaceholder, unfilledPlaceholderProblem } from "@shared/unfilledCue";
 
 /** "the proposal link" / "the proposal link and client portal link". */
 export function leftOutText(leftOut: readonly string[]): string {
   if (leftOut.length === 0) return "";
   const list = leftOut.length === 1 ? leftOut[0] : `${leftOut.slice(0, -1).join(", ")} and ${leftOut[leftOut.length - 1]}`;
   return `This enquiry has no ${list} yet, so ${leftOut.length === 1 ? "that line was" : "those lines were"} left out.`;
+}
+
+/** The venue's email account is set up (Settings › Email), so a reply can be sent. */
+export function emailAccountReady(vs: { smtpHost?: string | null; smtpUser?: string | null; smtpPasswordSet?: boolean | null } | null | undefined): boolean {
+  return !!(vs?.smtpHost && vs?.smtpUser && vs?.smtpPasswordSet);
+}
+
+/**
+ * What the quick reply says under the text when Send failed. The reply stays
+ * open with the text, so it says so; "email isn't set up" is already the
+ * whole story.
+ */
+export function sendFailedText(err: { message?: string; data?: { code?: string } | null } | null | undefined): string {
+  const why = String(err?.message ?? "").trim();
+  if (err?.data?.code === "PRECONDITION_FAILED" && why) return why;
+  return `Your reply wasn't sent${why ? `: ${why.replace(/[.!]?$/, ".")}` : "."} It's still here, so you can try again.`;
 }

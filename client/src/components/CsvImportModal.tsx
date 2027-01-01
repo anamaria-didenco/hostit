@@ -4,8 +4,11 @@ import * as XLSX from "xlsx";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import { X, Upload, FileText, AlertCircle, CheckCircle2, ChevronDown } from "lucide-react";
-import { importDateOrder, readImportDate, type ImportDate } from "@shared/importDate";
+import { importDateOrder, readImportDate, wrongWayRound, type ImportDate } from "@shared/importDate";
 import { DEFAULT_VENUE_TZ } from "@shared/eventDate";
+import { importStatusKey, importStatusLabel } from "@shared/importStatus";
+import { DEFAULT_STATUSES, type StatusDef } from "@shared/enquiryStatuses";
+import { IMPORT_PREVIEW_ROWS, importPreviewCount } from "@/lib/importPreview";
 
 type LeadField = {
   key: string;
@@ -23,37 +26,6 @@ const LEAD_FIELDS: LeadField[] = [
   { key: "status", label: "Status" },
   { key: "email", label: "Contact Email Address" },
 ];
-
-const STATUS_VALUES = ["new", "contacted", "proposal_sent", "negotiating", "booked", "lost", "cancelled"];
-
-function normalizeStatus(raw: string): typeof STATUS_VALUES[number] {
-  const s = raw.toLowerCase().replace(/[\s_\-]+/g, "");
-  const map: Record<string, typeof STATUS_VALUES[number]> = {
-    new: "new", enquiry: "new", newenquiry: "new", newinquiry: "new",
-    inquiry: "new", open: "new", received: "new", pending: "new",
-    contacted: "contacted", inprogress: "contacted", followup: "contacted",
-    followingup: "contacted", intouch: "contacted", active: "contacted",
-    proposalsent: "proposal_sent", proposal: "proposal_sent", quoted: "proposal_sent",
-    quote: "proposal_sent", quotesent: "proposal_sent", sent: "proposal_sent",
-    negotiating: "negotiating", negotiation: "negotiating", reviewing: "negotiating",
-    underreview: "negotiating", considering: "negotiating",
-    booked: "booked", confirmed: "booked", won: "booked", closed: "booked",
-    booking: "booked", secured: "booked", accepted: "booked",
-    functionpacksent: "proposal_sent", packsent: "proposal_sent", functionpack: "proposal_sent",
-    sitevisit: "negotiating", sitevisitscheduled: "negotiating", sitevisitbooked: "negotiating",
-    followedup: "contacted",
-    lost: "lost", declined: "lost", rejected: "lost", notproceeding: "lost",
-    noproceeding: "lost", unsuccessful: "lost",
-    cancelled: "cancelled", canceled: "cancelled", withdrawn: "cancelled",
-  };
-  return map[s] ?? "new";
-}
-
-/** How each status reads in the preview. */
-const STATUS_LABEL: Record<string, string> = {
-  new: "New Enquiry", contacted: "Contacted", proposal_sent: "Proposal Sent", negotiating: "Negotiating",
-  booked: "Confirmed", lost: "Lost", cancelled: "Lost (cancelled)",
-};
 
 function normalizeHeader(h: string): string {
   return h.toLowerCase().replace(/[\s_\-\.&]+/g, "");
@@ -86,6 +58,8 @@ interface Props {
   onImported: () => void;
   /** The venue's time zone: a date with a time is a time at the venue. */
   timeZone?: string | null;
+  /** The venue's statuses, so the file's status names match them. */
+  statuses?: readonly StatusDef[];
 }
 
 /** The preview's date cell: the date the import will use, or why it can't. */
@@ -94,7 +68,11 @@ function DateCell({ d }: { d: ImportDate }) {
   if (d.kind === "date") return <>{d.label}</>;
   return (
     <span className="text-amber-900">
-      {d.kind === "ambiguous" ? `"${d.text}" could be ${d.readings[0]} or ${d.readings[1]}: no date` : `Can't read "${d.text}": no date`}
+      {d.kind === "ambiguous"
+        ? `"${d.text}" could be ${d.readings[0]} or ${d.readings[1]}: no date`
+        : d.fileOrder
+          ? `Can't read "${d.text}" (${d.fileOrder === "dmy" ? "month first, unlike the rest of the file" : "day first, unlike the rest of the file"}): no date`
+          : `Can't read "${d.text}": no date`}
     </span>
   );
 }
@@ -107,7 +85,7 @@ function splitFullName(full: string): { firstName: string; lastName?: string } {
   return { firstName, lastName };
 }
 
-export default function CsvImportModal({ onClose, onImported, timeZone }: Props) {
+export default function CsvImportModal({ onClose, onImported, timeZone, statuses = DEFAULT_STATUSES }: Props) {
   const [step, setStep] = useState<"upload" | "map" | "preview" | "done">("upload");
   const [rows, setRows] = useState<ParsedRow[]>([]);
   const [headers, setHeaders] = useState<string[]>([]);
@@ -186,7 +164,8 @@ export default function CsvImportModal({ onClose, onImported, timeZone }: Props)
       const fullNameRaw = getMappedValue(row, "fullName").trim();
       const { firstName, lastName } = splitFullName(fullNameRaw || "Unknown");
       const guestStr = getMappedValue(row, "guestCount").replace(/[^0-9]/g, "");
-      const status = normalizeStatus(getMappedValue(row, "status"));
+      // A status we don't know is sent as it is, so the server can say so on the enquiry.
+      const status = importStatusKey(getMappedValue(row, "status"), statuses);
       const eventTitle = getMappedValue(row, "eventTitle").trim();
       const occasion = getMappedValue(row, "occasion").trim();
       const eventSpace = getMappedValue(row, "eventSpace").trim();
@@ -221,15 +200,19 @@ export default function CsvImportModal({ onClose, onImported, timeZone }: Props)
   }
 
   const allLeads = buildLeads();
-  const previewLeads = allLeads.slice(0, 5);
+  const previewLeads = allLeads.slice(0, IMPORT_PREVIEW_ROWS);
   const totalValid = allLeads.length;
   // Dates are read as the import will read them (shared/importDate.ts): day
-  // first unless the file shows it puts the month first.
+  // first unless the file's rows clearly put the month first.
   const dateRules = { ...importDateOrder(allLeads.map(l => l.eventDate)), timeZone: timeZone || DEFAULT_VENUE_TZ };
-  const unusableDates = allLeads.filter(l => {
-    const k = readImportDate(l.eventDate, dateRules).kind;
-    return k === "unreadable" || k === "ambiguous";
-  }).length;
+  const readDates = allLeads.map(l => readImportDate(l.eventDate, dateRules));
+  // The few rows written the other way round from the rest of the file (often
+  // typos): listed by name, as they may not be in the first 5 shown.
+  const oddRows = allLeads.flatMap((l, i) => {
+    const d = readDates[i];
+    return d.kind === "unreadable" && d.fileOrder ? [{ name: [l.firstName, l.lastName].filter(Boolean).join(" ") || l.email || "", text: d.text }] : [];
+  });
+  const unusableDates = readDates.filter(d => (d.kind === "unreadable" && !d.fileOrder) || d.kind === "ambiguous").length;
 
   const templateCsv =
     "data:text/csv;charset=utf-8," +
@@ -249,7 +232,7 @@ export default function CsvImportModal({ onClose, onImported, timeZone }: Props)
             <p className="text-sm text-gray-500 mt-0.5">
               {step === "upload" && "Upload a CSV, XLS or XLSX file"}
               {step === "map" && `${rows.length} rows found — map your columns below`}
-              {step === "preview" && `Preview ${totalValid} valid rows before importing`}
+              {step === "preview" && `Preview ${totalValid} valid ${totalValid === 1 ? "row" : "rows"} before importing`}
               {step === "done" && "Import complete"}
             </p>
           </div>
@@ -321,11 +304,12 @@ export default function CsvImportModal({ onClose, onImported, timeZone }: Props)
           {step === "preview" && (
             <div className="space-y-4">
               <div className="bg-blue-50 border border-blue-100 rounded-xl px-4 py-3 text-sm text-blue-800 space-y-1">
-                <p>Showing first 5 of <strong>{totalValid}</strong> rows that will be imported.</p>
-                <p>A row marked Confirmed becomes an event (and blocks its date) when its space is one of your spaces, it has a date and that date is free. Otherwise it comes in as Negotiating, with a note on the enquiry saying what to fix, and no automatic follow-up emails go to that client.</p>
+                {(() => { const c = importPreviewCount(totalValid); return <p>{c.lead}{c.count != null && <> <strong>{c.count}</strong> {c.rest}</>}</p>; })()}
+                <p>A row marked Confirmed becomes an event (and blocks its date) when its space is one of your spaces, it has a date and that date is free. Otherwise it comes in as Negotiating, with a note on the enquiry saying what to fix, and no automatic follow-up emails go to that client. A row on hold comes in as Negotiating the same way, with a note to place the hold.</p>
                 <p>{dateRules.order === "mdy"
                   ? "This file puts the month first (like 12/25/2027), so 3/4/2027 is read as 4 March 2027."
                   : "Dates are read day first, so 3/4/2027 is 3 April 2027."} Check the Event Date column below.</p>
+                <p>No automatic follow-up email goes to a client whose event date has already passed.</p>
               </div>
               {unusableDates > 0 && (
                 <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-sm text-amber-900 flex gap-2">
@@ -334,8 +318,24 @@ export default function CsvImportModal({ onClose, onImported, timeZone }: Props)
                     {dateRules.mixed
                       ? `${unusableDates} ${unusableDates === 1 ? "date" : "dates"} can't be used: either unreadable, or this file writes dates both ways round (like 25/12/2027 and 12/25/2027), so 3/4/2027 could be two different days.`
                       : `${unusableDates} ${unusableDates === 1 ? "date" : "dates"} couldn't be read.`}
-                    {" "}{unusableDates === 1 ? "That row comes" : "Those rows come"} in with no date and a note quoting what the file had, and never as a confirmed event. Fix the file and import again if you'd rather.
+                    {" "}{unusableDates === 1 ? "That row comes" : "Those rows come"} in with no date and a note quoting what the file had, and never as a confirmed event. As {unusableDates === 1 ? "it" : "they"} may be past events, automatic follow-up emails are stopped for {unusableDates === 1 ? "it" : "them"} if {unusableDates === 1 ? "it's" : "they're"} Contacted, Proposal Sent or Negotiating. Fix the file and import again if you'd rather.
                   </span>
+                </div>
+              )}
+              {oddRows.length > 0 && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-sm text-amber-900 flex gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="space-y-1">
+                    <p>
+                      {oddRows.length === 1 ? "1 row writes its date" : `${oddRows.length} rows write their dates`} the other way round from the rest of this file
+                      {" "}({wrongWayRound(dateRules.order).replace(/^it only works/, oddRows.length === 1 ? "it only works" : "they only work")}).
+                      {" "}{oddRows.length === 1 ? "It comes" : "They come"} in with no date and a note quoting what the file had, and no automatic follow-up emails if Contacted, Proposal Sent or Negotiating. Check {oddRows.length === 1 ? "it" : "them"}:
+                    </p>
+                    <ul className="list-disc pl-5">
+                      {oddRows.slice(0, 10).map((r, i) => <li key={i}>{r.name}: "{r.text}"</li>)}
+                      {oddRows.length > 10 && <li>…and {oddRows.length - 10} more</li>}
+                    </ul>
+                  </div>
                 </div>
               )}
               <div className="overflow-x-auto rounded-xl border border-gray-100">
@@ -357,11 +357,11 @@ export default function CsvImportModal({ onClose, onImported, timeZone }: Props)
                         <td className="px-3 py-2 font-medium text-gray-900">{r.firstName} {r.lastName}</td>
                         <td className="px-3 py-2 text-gray-500">{r.email || "—"}</td>
                         <td className="px-3 py-2 text-gray-500">{r.eventType || "—"}</td>
-                        <td className="px-3 py-2 text-gray-500"><DateCell d={readImportDate(r.eventDate, dateRules)} /></td>
+                        <td className="px-3 py-2 text-gray-500"><DateCell d={readDates[i]} /></td>
                         <td className="px-3 py-2 text-gray-500">{r.guestCount ?? "—"}</td>
                         <td className="px-3 py-2 text-gray-500">{r.spaceName || "—"}</td>
                         <td className="px-3 py-2">
-                          <span className="bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded text-xs">{STATUS_LABEL[r.status] ?? r.status}</span>
+                          <span className="bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded text-xs">{importStatusLabel(r.status, statuses)}</span>
                         </td>
                       </tr>
                     ))}

@@ -139,7 +139,7 @@ export function ClashDialogHost() {
             ref={cancelRef}
             type="button"
             onClick={close}
-            className="font-bebas tracking-widest text-xs px-4 py-2.5 border border-forest text-forest hover:bg-linen rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2f5488]"
+            className="font-bebas tracking-widest text-xs px-4 py-2.5 border border-forest text-forest hover:bg-linen rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           >
             GO BACK
           </button>

@@ -10,12 +10,16 @@
  * never as a Confirmed enquiry with no event behind it. Those rows (and rows
  * on hold) have their automatic follow-up emails stopped: Negotiating is one
  * of the statuses the "still thinking about it?" email goes to, and a client
- * whose booking was confirmed elsewhere mustn't get it.
+ * whose booking was confirmed elsewhere mustn't get it. So do open rows whose
+ * date couldn't be read, which may well be past events. A row whose date has
+ * passed gets no automatic email anyway (server/followUpSchedule.ts), which
+ * is what keeps an imported history quiet.
  *
  * Dates are read by shared/importDate.ts: day first as in New Zealand (unless
- * the file shows it puts the month first), in the venue's time zone. A date
- * that can't be read, or could be read two ways, is never guessed: the row
- * comes in with no date and a note quoting the text.
+ * the file's rows clearly put the month first), in the venue's time zone. A
+ * date that can't be read, only works the other way round from the rest of
+ * the file, or could be read two ways, is never guessed: the row comes in
+ * with no date and a note quoting the text.
  */
 import { parseCustomStatuses } from "@shared/enquiryStatuses";
 import { importDateOrder, importDateProblem, readImportDate, type ImportDateRules } from "@shared/importDate";
@@ -47,18 +51,23 @@ export type ImportPlan = {
   makeEvent: boolean;
   /** Said on the enquiry (internal notes) when the row couldn't come in as given. */
   note: string | null;
-  /** Stop its automatic follow-up emails (a Confirmed or on-hold row that came in as Negotiating). */
+  /**
+   * Stop its automatic follow-up emails: a Confirmed or on-hold row that came
+   * in as Negotiating, or an open row whose date couldn't be read.
+   */
   pauseFollowUps: boolean;
 };
 
 const EVENT_STATUSES = new Set(["booked", "finished"]);
+/** The statuses the automatic follow-up emails chase (server/followUpSchedule.ts). */
+const CHASED_STATUSES = new Set(["contacted", "proposal_sent", "negotiating"]);
 const FALLBACK = "negotiating";
 /** Said on every row that came in as Negotiating instead of Confirmed or on hold. */
 export const FOLLOW_UPS_STOPPED_NOTE =
   "Automatic follow-up emails are stopped for this enquiry, so the client isn't emailed while you sort it out. You can turn them back on from the enquiry.";
 
-function confirmedNote(reason: string): string {
-  return `Imported as Confirmed, but ${reason} Fix that, then mark it Confirmed to create the event. ${FOLLOW_UPS_STOPPED_NOTE}`;
+function confirmedNote(reason: string, status: string): string {
+  return `Imported as ${status === "finished" ? "Finished" : "Confirmed"}, but ${reason} Fix that, then mark it Confirmed to create the event. ${FOLLOW_UPS_STOPPED_NOTE}`;
 }
 
 const DEFAULT_DATE_RULES: ImportDateRules = { order: "dmy", mixed: false, timeZone: DEFAULT_VENUE_TZ };
@@ -104,8 +113,17 @@ export function planImportRow(
   const dateProblem = importDateProblem(read);
 
   if (!EVENT_STATUSES.has(status)) {
-    const dateNote = dateProblem ? `${dateProblem[0].toUpperCase()}${dateProblem.slice(1)}, so it came in with no date.` : null;
-    return { status, spaceName, eventDate, makeEvent: false, note: [note, dateNote].filter(Boolean).join(" ") || null, pauseFollowUps };
+    // An open row with a date we couldn't read may be a past event: no
+    // automatic email until someone has looked at it.
+    const pauseForDate = !!dateProblem && CHASED_STATUSES.has(status) && !pauseFollowUps;
+    const dateNote = dateProblem
+      ? `${dateProblem[0].toUpperCase()}${dateProblem.slice(1)}, so it came in with no date.${pauseForDate ? ` ${FOLLOW_UPS_STOPPED_NOTE}` : ""}`
+      : null;
+    return {
+      status, spaceName, eventDate, makeEvent: false,
+      note: [note, dateNote].filter(Boolean).join(" ") || null,
+      pauseFollowUps: pauseFollowUps || pauseForDate,
+    };
   }
 
   const problems = [
@@ -113,7 +131,7 @@ export function planImportRow(
     dateProblem ? dateProblem.replace(/^the date/, "its date") : !eventDate ? "it has no event date" : null,
   ].filter(Boolean);
   if (problems.length) {
-    return { status: FALLBACK, spaceName, eventDate, makeEvent: false, note: confirmedNote(`${problems.join(", and ")}.`), pauseFollowUps: true };
+    return { status: FALLBACK, spaceName, eventDate, makeEvent: false, note: confirmedNote(`${problems.join(", and ")}.`, status), pauseFollowUps: true };
   }
   return { status, spaceName, eventDate, makeEvent: true, note, pauseFollowUps: false };
 }
@@ -149,10 +167,10 @@ export async function importLeads(ownerId: number, rows: readonly ImportRow[]): 
         const clash = (await findClashes(ownerId, { start: plan.eventDate!, spaceName: plan.spaceName }))
           .find(c => c.certainty === "clash");
         if (clash) {
+          plan.note = confirmedNote(`the date is taken: ${clash.summary}`, plan.status);
           plan.makeEvent = false;
           plan.status = FALLBACK;
           plan.pauseFollowUps = true;
-          plan.note = confirmedNote(`the date is taken: ${clash.summary}`);
         }
       }
       const notes = [row.internalNotes?.trim(), plan.note].filter(Boolean).join("\n\n") || undefined;

@@ -10,7 +10,7 @@ import { enforceRateLimit, getRequestIp, rateLimit } from "./_core/rateLimit";
 import { PARTIAL_LEAD_NOTE, POSSIBLE_SPAM_NOTE } from "@shared/leadConstants";
 import { fitFnbItems } from "@shared/fnbFit";
 import { smtpTls } from "./smtpTls";
-import { SMTP_TIMEOUTS } from "@shared/emailDelivery";
+import { EMAIL_NOT_SET_UP, SMTP_TIMEOUTS } from "@shared/emailDelivery";
 import { leadAccessToken, isValidLeadAccessToken } from "./leadToken";
 import { publicBaseUrl } from "./publicUrl";
 import { followUpsRouter } from "./followUpsRouter";
@@ -3248,6 +3248,11 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         // "Reply" button): the Message-ID being answered, and its chain.
         inReplyTo: z.string().max(500).regex(/^<[^<>\s]+>$/).optional(),
         references: z.array(z.string().max(500).regex(/^<[^<>\s]+>$/)).max(30).optional(),
+        // Sent by the enquiry list's quick reply, which fills a template and
+        // sends without the full composer: refused if a {{placeholder}} or a
+        // [ … ] cue is still in it. Ordinary composer emails aren't checked,
+        // as they may mean their brackets.
+        quickReply: z.boolean().optional(),
       }))
       .mutation(async ({ input, ctx }) => {
         // Block ephemeral team-link sessions (which mark isTeamMember=true),
@@ -3255,6 +3260,11 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         // created via Settings → Team, which resolve to the workspace owner.
         if (ctx.isTeamMember && ctx.teamRole !== 'admin') {
           throw new Error('Team members cannot send emails. Contact your venue manager.');
+        }
+        if (input.quickReply) {
+          const { unfilledPlaceholder, unfilledPlaceholderProblem } = await import('@shared/unfilledCue');
+          const left = unfilledPlaceholder(`${input.subject}\n${input.body}`);
+          if (left) throw new TRPCError({ code: 'BAD_REQUEST', message: unfilledPlaceholderProblem(left) });
         }
         const { getDb } = await import('./db');
         const { venueSettings, bookings: bookingsTable } = await import('../drizzle/schema');
@@ -3267,7 +3277,8 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         const [settings] = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, ctx.user.id)).limit(1);
         const smtpPass = mailPassword(settings, 'smtp');
         if (!settings?.smtpHost || !settings?.smtpUser || !smtpPass) {
-          throw new Error('SMTP not configured. Please add your email settings in Settings → Email.');
+          // Not a server fault: the venue hasn't connected its email yet.
+          throw new TRPCError({ code: 'PRECONDITION_FAILED', message: EMAIL_NOT_SET_UP });
         }
 
         const transporter = nodemailer.default.createTransport({

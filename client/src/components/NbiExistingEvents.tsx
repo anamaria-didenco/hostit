@@ -88,7 +88,7 @@ export default function NbiExistingEvents({ live }: { live: boolean }) {
                   return (
                     <li key={e.bookingId} className="px-3 py-2">
                       <label htmlFor={id} className={`flex items-start gap-3 min-h-[44px] ${e.canSend ? "cursor-pointer" : "cursor-default"}`}>
-                        <input id={id} type="checkbox" className="w-5 h-5 mt-0.5 accent-[#2f5488] flex-shrink-0"
+                        <input id={id} type="checkbox" className="w-5 h-5 mt-0.5 accent-primary flex-shrink-0"
                           checked={picked.has(e.bookingId)} disabled={!e.canSend || busy || (!picked.has(e.bookingId) && picked.size >= MAX)}
                           onChange={ev => toggle(e.bookingId, ev.target.checked)}
                           aria-describedby={`${id}-state`} />
@@ -107,7 +107,7 @@ export default function NbiExistingEvents({ live }: { live: boolean }) {
             </fieldset>
             <div className="flex flex-wrap gap-2">
               <button type="button" disabled={busy || ids.length === 0} onClick={() => { setResults(null); check.mutate({ bookingIds: ids }); }}
-                className={`${BTN} border border-[#2f5488] text-[#2f5488] hover:bg-[#2f5488]/10`}>
+                className={`${BTN} border border-primary text-primary hover:bg-primary/10 hover:text-primary-dark`}>
                 {check.isPending ? "Checking…" : `Check ${ids.length || ""} with Now Book It`.replace("  ", " ")}
               </button>
               {live && (
