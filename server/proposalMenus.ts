@@ -5,7 +5,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { menuItems, menuPackages } from "../drizzle/schema";
 import { getDb } from "./db";
-import { isPackageLine, lineIsPackage, packageNameFromLine } from "@shared/proposalPackages";
+import { isPackageLine, packageForLine, packageNameFromLine } from "@shared/proposalPackages";
 
 export type ProposalMenu = { line: string; name: string; description: string | null; menu: string | null };
 
@@ -20,13 +20,12 @@ export async function proposalMenus(ownerId: number, lineItemsJson: string | nul
     id: menuPackages.id, name: menuPackages.name, type: menuPackages.type, description: menuPackages.description,
     chefNotes: menuPackages.chefNotes, previousLines: menuPackages.previousLines, archivedAt: menuPackages.archivedAt,
   }).from(menuPackages).where(and(eq(menuPackages.ownerId, ownerId)));
-  // A package deleted in Settings is kept for the proposals that have it; a
+  // One package per line, picked the same way everywhere (packageForLine): a
+  // package deleted in Settings is kept for the proposals that have it, and a
   // live one with the same name wins.
-  pkgs.sort((a, b) => Number(!!a.archivedAt) - Number(!!b.archivedAt));
   const matched: Array<{ line: string; pkg: (typeof pkgs)[number] }> = [];
   for (const line of Array.from(wanted)) {
-    // The current name first, then one the package had when this was sent.
-    const pkg = pkgs.find(p => lineIsPackage({ type: p.type, name: p.name }, line)) ?? pkgs.find(p => lineIsPackage(p, line));
+    const pkg = packageForLine(pkgs, line);
     if (pkg) matched.push({ line, pkg });
   }
   // With no written menu, the items picked for it in Settings are the menu.

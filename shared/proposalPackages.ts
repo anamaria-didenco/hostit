@@ -74,3 +74,52 @@ export function previousLinesAfterEdit(
   const all = packageLines(before);
   return Array.from(new Set(all)).filter(l => l !== now);
 }
+
+/** What the line resolver needs to know about a package. */
+export type LinePackage = { id: number; type?: string | null; name: string; previousLines?: unknown; archivedAt?: Date | string | null };
+
+const archivedTime = (p: LinePackage) => (p.archivedAt ? new Date(p.archivedAt).getTime() || 0 : 0);
+
+/**
+ * The one package a proposal's pricing line stands for. More than one can
+ * claim a line: a deleted package and a new one given the same name, a
+ * package renamed away from a name another one now has, or two packages
+ * saved with the same name before that was refused. The order is fixed:
+ * a live package under its current name, then a live one under an earlier
+ * name, then a deleted one under its name at the time, then under an earlier
+ * one (most recently deleted first). Ties go to the oldest package.
+ *
+ * The proposal builder, the client's proposal page and PDF, the BEO and the
+ * "already on N proposals" count all use this, so they agree on it.
+ */
+export function packageForLine<T extends LinePackage>(pkgs: readonly T[], line: string): T | null {
+  if (!isPackageLine(line)) return null;
+  const live = pkgs.filter(p => !p.archivedAt).sort((a, b) => a.id - b.id);
+  const deleted = pkgs.filter(p => p.archivedAt).sort((a, b) => archivedTime(b) - archivedTime(a) || a.id - b.id);
+  const current = (p: T) => packageLineDescription(p) === line;
+  return live.find(current) ?? live.find(p => lineIsPackage(p, line))
+    ?? deleted.find(current) ?? deleted.find(p => lineIsPackage(p, line)) ?? null;
+}
+
+/** The packages a proposal's lines stand for, one per package line, in line order (each package once). */
+export function packagesOnLines<T extends LinePackage>(pkgs: readonly T[], lines: ReadonlyArray<{ description?: string | null }>): Array<{ line: string; pkg: T }> {
+  const out: Array<{ line: string; pkg: T }> = [];
+  const seen = new Set<number>();
+  for (const l of lines) {
+    const line = String(l?.description ?? "");
+    const pkg = packageForLine(pkgs, line);
+    if (pkg && !seen.has(pkg.id)) { seen.add(pkg.id); out.push({ line, pkg }); }
+  }
+  return out;
+}
+
+/** Why a package can't take this name and kind: another live package already has it. */
+export function duplicatePackageNameError(
+  pkgs: ReadonlyArray<LinePackage>, candidate: { id?: number; type?: string | null; name: string },
+): string | null {
+  const norm = (v: string) => v.trim().replace(/\s+/g, " ").toLowerCase();
+  const name = norm(candidate.name);
+  const kind = candidate.type ?? "food_and_beverages";
+  const clash = pkgs.find(p => !p.archivedAt && p.id !== candidate.id && (p.type ?? "food_and_beverages") === kind && norm(p.name) === name);
+  return clash ? `You already have a package called "${clash.name.trim()}". Give this one a different name.` : null;
+}

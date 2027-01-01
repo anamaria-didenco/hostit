@@ -3075,8 +3075,11 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         if (Object.keys(errors).length) throw new TRPCError({ code: 'BAD_REQUEST', message: Object.values(errors)[0] });
         const db = await getDb();
         if (!db) throw new Error('DB not available');
-        const { syncPackageItems } = await import('./menuPackages');
+        const { syncPackageItems, lockPackages, assertPackageNameFree } = await import('./menuPackages');
         const id = await db.transaction(async (tx) => {
+          await lockPackages(tx, ctx.user.id);
+          // Two live packages with one name would both claim the same proposals.
+          await assertPackageNameFree(tx, ctx.user.id, { type: input.type, name: input.name });
           const [result] = await tx.insert(menuPackages).values({
             ownerId: ctx.user.id,
             name: input.name.trim(),
@@ -3122,8 +3125,9 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         if (problem) throw new TRPCError({ code: 'BAD_REQUEST', message: problem });
         const db = await getDb();
         if (!db) throw new Error('DB not available');
-        const { syncPackageItems } = await import('./menuPackages');
+        const { syncPackageItems, lockPackages, assertPackageNameFree } = await import('./menuPackages');
         await db.transaction(async (tx) => {
+          await lockPackages(tx, ctx.user.id);
           const [before] = await tx.select().from(menuPackages)
             .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id), isNull(menuPackages.archivedAt)))
             .for('update').limit(1);
@@ -3140,6 +3144,9 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           if (input.isActive !== undefined) updates.isActive = input.isActive;
           const after = { name: (updates.name as string | undefined) ?? before.name, type: (updates.type as string | undefined) ?? before.type };
           if (packageLineDescription(after) !== packageLineDescription(before)) {
+            // Only a change of name or kind is checked, so a package saved
+            // twice under one name before this check can still be edited.
+            await assertPackageNameFree(tx, ctx.user.id, { id: before.id, ...after });
             updates.previousLines = previousLinesAfterEdit(before, after);
           }
           await tx.update(menuPackages).set(updates).where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id)));

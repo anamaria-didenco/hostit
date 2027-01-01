@@ -15,7 +15,9 @@ import { getDb } from "./db";
 import { proposalMenus } from "./proposalMenus";
 import { proposalsUsingPackage } from "./menuPackages";
 import { leads, menuCategories, menuCategoryItems, menuItems, menuPackages, proposals } from "../drizzle/schema";
-import { lineIsPackage, packageLineDescription, packageLines, previousLinesAfterEdit } from "../shared/proposalPackages";
+import {
+  duplicatePackageNameError, lineIsPackage, packageForLine, packageLineDescription, packageLines, packagesOnLines, previousLinesAfterEdit,
+} from "../shared/proposalPackages";
 import { menuPackageErrors, packagePriceError } from "../shared/menuPackageForm";
 
 describe("package line helpers", () => {
@@ -43,6 +45,41 @@ describe("package line helpers", () => {
   });
 });
 
+describe("one package per proposal line", () => {
+  const line = packageLineDescription({ type: "food", name: "Canapés" });
+  const deleted = { id: 1, type: "food", name: "Canapés", archivedAt: new Date("2026-03-01") };
+  const live = { id: 5, type: "food", name: "Canapés", archivedAt: null };
+  const renamedAway = { id: 3, type: "food", name: "Finger food", previousLines: [line], archivedAt: null };
+
+  it("a deleted package and a new one with its name: the live one, once", () => {
+    expect(packageForLine([deleted, live], line)?.id).toBe(5);
+    expect(packagesOnLines([deleted, live], [{ description: line }]).map(m => m.pkg.id)).toEqual([5]);
+    // With only the deleted one, the old proposal still finds it.
+    expect(packageForLine([deleted], line)?.id).toBe(1);
+  });
+
+  it("current name first, then an earlier one; live before deleted", () => {
+    // Renamed away from "Canapés" while another now has that name.
+    expect(packageForLine([renamedAway, live], line)?.id).toBe(5);
+    expect(packageForLine([renamedAway, deleted], line)?.id).toBe(3);
+    // Two deleted: the most recently deleted.
+    const deletedLater = { ...deleted, id: 2, archivedAt: new Date("2026-05-01") };
+    expect(packageForLine([deleted, deletedLater], line)?.id).toBe(2);
+    // Two live with one name (saved before that was refused): the oldest.
+    expect(packageForLine([{ ...live, id: 9 }, live], line)?.id).toBe(5);
+    expect(packageForLine([live], "Venue hire")).toBeNull();
+    expect(packageForLine([live], packageLineDescription({ type: "beverages", name: "Canapés" }))).toBeNull();
+  });
+
+  it("refuses a second live package with the same name and kind", () => {
+    const pkgs = [deleted, live];
+    expect(duplicatePackageNameError(pkgs, { type: "food", name: "  canapés " })).toBe('You already have a package called "Canapés". Give this one a different name.');
+    expect(duplicatePackageNameError(pkgs, { id: 5, type: "food", name: "Canapés" })).toBeNull();
+    expect(duplicatePackageNameError(pkgs, { type: "beverages", name: "Canapés" })).toBeNull();
+    expect(duplicatePackageNameError([deleted], { type: "food", name: "Canapés" })).toBeNull();
+  });
+});
+
 describe("menu package form checks", () => {
   it("needs a name and a price in dollars and cents", () => {
     expect(menuPackageErrors({ name: "  " }).name).toBe("Give the package a name.");
@@ -64,6 +101,15 @@ describe("Settings › Menu & Catalogue has the package editor", () => {
     for (const dead of ["createMenuPackage", "updateMenuPackage", "deleteMenuPackage", "togglePackageActive", "setShowMenuForm"]) {
       expect(dashboard, dead).not.toContain(dead);
     }
+  });
+});
+
+describe("the proposal builder ticks one card per package line", () => {
+  const builder = fs.readFileSync(path.resolve(__dirname, "../client/src/pages/ProposalBuilder.tsx"), "utf8");
+  it("resolves lines with the shared helper the client's page and BEO use", () => {
+    expect(builder).toContain("packagesOnLines(menuPackages ?? [], lineItems)");
+    expect(builder).toContain("packageForLine(menuPackages ?? [], li.description)?.id !== pkg.id");
+    expect(builder).not.toMatch(/lineIsPackage\(/);
   });
 });
 
@@ -267,15 +313,51 @@ describe.skipIf(!HAS_DB)("menu packages (DB)", () => {
 
   it("counts only this venue's proposals that have the package", async () => {
     const db = (await getDb())!;
-    const pkg = { type: "food", name: "Counted", previousLines: [packageLineDescription({ type: "food", name: "Was counted" })] };
+    const { id } = await caller.menu.createPackage({ name: "Was counted", type: "food" });
+    await caller.menu.updatePackage({ id, name: "Counted" });
+    const pkg = { id, type: "food", name: "Counted" };
     await proposalWith([{ description: packageLineDescription(pkg), qty: 1, unitPrice: 1, total: 1 }], 3);
     await proposalWith([{ description: "🍽 Food Package: Was counted", qty: 1, unitPrice: 1, total: 1 }], 4);
     await proposalWith([{ description: "Room hire", qty: 1, unitPrice: 1, total: 1 }], 5);
     await db.insert(proposals).values({ ownerId: OWNER, leadId, title: "Broken", status: "draft", lineItems: "not json", publicToken: `pkg-${OWNER}-6` } as any);
     expect(await proposalsUsingPackage(db, OWNER, pkg)).toBe(2);
     expect(await proposalsUsingPackage(db, OTHER, pkg)).toBe(0);
+    expect((await caller.menu.getPackage({ id })).proposalCount).toBe(2);
     const ids = (await db.select({ id: proposals.id }).from(proposals).where(eq(proposals.ownerId, OWNER))).map(r => r.id);
     expect(ids.length).toBeGreaterThan(0);
     await db.delete(proposals).where(inArray(proposals.id, ids));
+  });
+
+  it("one name, one live package; a deleted one's proposals count for the new one only", async () => {
+    const db = (await getDb())!;
+    const { id: first } = await caller.menu.createPackage({ name: "Long table", type: "food", pricePerHead: 60 });
+    // Same name and kind, any spacing or capitals: refused, nothing saved.
+    await expect(caller.menu.createPackage({ name: " long TABLE ", type: "food" })).rejects.toMatchObject({ code: "CONFLICT", message: expect.stringContaining('called "Long table"') });
+    expect(await db.select().from(menuPackages).where(and(eq(menuPackages.ownerId, OWNER), eq(menuPackages.name, "long TABLE")))).toHaveLength(0);
+    // Same name as a drinks package is fine: it's a different line.
+    const { id: drinks } = await caller.menu.createPackage({ name: "Long table", type: "beverages" });
+    // Renaming another package to it is refused; renaming to itself is fine.
+    const { id: other } = await caller.menu.createPackage({ name: "Short table", type: "food" });
+    await expect(caller.menu.updatePackage({ id: other, name: "Long Table" })).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(caller.menu.updatePackage({ id: drinks, type: "food" })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect((await caller.menu.getPackage({ id: other })).name).toBe("Short table");
+    await caller.menu.updatePackage({ id: first, name: "Long table", description: "Same name, new words" });
+
+    // Delete it and start over under the same name: allowed.
+    const line = packageLineDescription({ type: "food", name: "Long table" });
+    await proposalWith([{ description: line, qty: 20, unitPrice: 60, total: 1200 }], 7);
+    await caller.menu.deletePackage({ id: first });
+    const { id: again } = await caller.menu.createPackage({ name: "Long table", type: "food", pricePerHead: 70 });
+    // The proposal's line now stands for the live package alone.
+    expect((await caller.menu.getPackage({ id: again })).proposalCount).toBe(1);
+    expect(await proposalsUsingPackage(db, OWNER, { id: first })).toBe(0);
+    const all = await caller.menu.listPackages({ includeArchived: true });
+    expect(packagesOnLines(all, [{ description: line }]).map(m => m.pkg.id)).toEqual([again]);
+
+    // Two live ones saved with one name before the check: either can still be
+    // edited as long as the name stays.
+    const [dup] = await db.insert(menuPackages).values({ ownerId: OWNER, name: "Short table", type: "food" }).returning();
+    await expect(caller.menu.updatePackage({ id: dup.id, pricePerHead: 20, name: "Short table" })).resolves.toEqual({ success: true });
+    await db.delete(proposals).where(eq(proposals.publicToken, `pkg-${OWNER}-7`));
   });
 });

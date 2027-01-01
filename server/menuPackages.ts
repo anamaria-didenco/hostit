@@ -5,27 +5,34 @@
  * read the package's wording and items from here.
  */
 import { TRPCError } from "@trpc/server";
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
-import { menuCategories, menuCategoryItems, menuItems, proposals } from "../drizzle/schema";
-import { packageLines } from "@shared/proposalPackages";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { menuCategories, menuCategoryItems, menuItems, menuPackages, proposals } from "../drizzle/schema";
+import { duplicatePackageNameError, packagesOnLines, type LinePackage } from "@shared/proposalPackages";
 
 type Db = any;
 
-/** How many of this venue's proposals have the package on them (under its
- *  current or an earlier name). */
-export async function proposalsUsingPackage(
-  db: Db, ownerId: number, pkg: { type?: string | null; name: string; previousLines?: unknown },
-): Promise<number> {
-  const lines = new Set(packageLines(pkg));
+/** How many of this venue's proposals have the package on them: a line that
+ *  stands for it (its current or an earlier name; see packageForLine). */
+export async function proposalsUsingPackage(db: Db, ownerId: number, pkg: { id: number }): Promise<number> {
+  const pkgs: LinePackage[] = await db.select({
+    id: menuPackages.id, type: menuPackages.type, name: menuPackages.name,
+    previousLines: menuPackages.previousLines, archivedAt: menuPackages.archivedAt,
+  }).from(menuPackages).where(eq(menuPackages.ownerId, ownerId));
   const rows: Array<{ lineItems: string | null }> = await db.select({ lineItems: proposals.lineItems })
     .from(proposals).where(eq(proposals.ownerId, ownerId));
   let n = 0;
   for (const r of rows) {
-    let parsed: unknown;
-    try { parsed = JSON.parse(r.lineItems ?? "[]"); } catch { continue; }
-    if (Array.isArray(parsed) && parsed.some((l: any) => lines.has(String(l?.description ?? "")))) n++;
+    if (packagesOnLines(pkgs, parseLines(r.lineItems)).some(m => m.pkg.id === pkg.id)) n++;
   }
   return n;
+}
+
+/** A proposal's saved pricing lines; junk reads as none. */
+export function parseLines(json: string | null | undefined): Array<{ description: string }> {
+  try {
+    const parsed = JSON.parse(json ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter(l => l && typeof l === "object").map(l => ({ ...l, description: String(l.description ?? "") })) : [];
+  } catch { return []; }
 }
 
 /** One of a package's picked items. `inCatalogue` is false once the dish or
@@ -100,4 +107,21 @@ export async function syncPackageItems(db: Db, ownerId: number, packageId: numbe
     if (rowId) await db.update(menuItems).set(values).where(and(eq(menuItems.id, rowId), eq(menuItems.ownerId, ownerId)));
     else await db.insert(menuItems).values({ ...values, packageId, ownerId, catalogueItemId: id });
   }
+}
+
+/**
+ * Takes this venue's package lock for the rest of the transaction, so two
+ * saves at once can't both pass the same-name check (or both work out what
+ * sent proposals show before the other's change).
+ */
+export async function lockPackages(tx: Db, ownerId: number): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('menu-packages'), ${ownerId}::int)`);
+}
+
+/** Refuses a name and kind another of this venue's live packages already has. */
+export async function assertPackageNameFree(tx: Db, ownerId: number, candidate: { id?: number; type?: string | null; name: string }): Promise<void> {
+  const pkgs: LinePackage[] = await tx.select({ id: menuPackages.id, type: menuPackages.type, name: menuPackages.name, archivedAt: menuPackages.archivedAt })
+    .from(menuPackages).where(and(eq(menuPackages.ownerId, ownerId), isNull(menuPackages.archivedAt)));
+  const problem = duplicatePackageNameError(pkgs, candidate);
+  if (problem) throw new TRPCError({ code: "CONFLICT", message: problem });
 }

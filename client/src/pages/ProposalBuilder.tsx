@@ -14,7 +14,7 @@ import { DRINKS_MENU, DRINKS_BY_KEY, drinkPriceLabel, selectedDrinkItems } from 
 import { SHARED_MENU_SECTIONS, selectedSharedMenuSections } from "@shared/proposalSharedMenu";
 import { catalogueDefaultQty, catalogueLineDescription, cataloguePriceLabel } from "@shared/menuCatalogue";
 import { toLocalDateInput } from "@/lib/dateTime";
-import { duplicatePackageLines, isPackageLine, lineIsPackage, packageLineDescription, packageNameFromLine, withoutDuplicatePackageLines } from "@shared/proposalPackages";
+import { duplicatePackageLines, isPackageLine, packageForLine, packageLineDescription, packageNameFromLine, packagesOnLines, withoutDuplicatePackageLines } from "@shared/proposalPackages";
 import { isProposalLocked, proposalMoney } from "@shared/proposalTotals";
 import { percentError } from "@shared/settingsValidation";
 import { GST_PERCENT } from "@shared/gst";
@@ -262,18 +262,18 @@ export default function ProposalBuilder() {
   // the line straight away (so the total updates as you pick) and unpicking
   // removes it. Saving used to append picked packages to lines that already
   // held them, so a package could be charged twice.
-  // A renamed package still matches a line sent under its old name.
-  const packageOnProposal = (p: { type?: string | null; name: string; previousLines?: unknown }) =>
-    lineItems.some(li => lineIsPackage(p, li.description));
-  const selectedMenuPackageIds = (menuPackages ?? [])
-    .filter(p => packageOnProposal(p))
-    .map(p => p.id);
+  // Each package line stands for one package, picked the same way the
+  // client's page and the BEO pick it (packageForLine): a renamed package
+  // still matches a line sent under its old name, and a deleted package that
+  // shares a name with a live one doesn't show as a second ticked card.
+  const selectedMenuPackageIds = packagesOnLines(menuPackages ?? [], lineItems).map(m => m.pkg.id);
+  const packageOnProposal = (p: { id: number }) => selectedMenuPackageIds.includes(p.id);
   const toggleMenuPackage = (id: number) => {
     const pkg = (menuPackages ?? []).find(p => p.id === id);
     if (!pkg) return;
     const description = packageLineDescription(pkg);
     if (packageOnProposal(pkg)) {
-      setLineItems(prev => prev.filter(li => !lineIsPackage(pkg, li.description)));
+      setLineItems(prev => prev.filter(li => packageForLine(menuPackages ?? [], li.description)?.id !== pkg.id));
     } else {
       // A second menu of the same kind is almost always an alternative
       // ("Shared Franco or Tutto Franco"), so offer them as a choice.
@@ -285,8 +285,12 @@ export default function ProposalBuilder() {
       addPricingLine(description, covers || 1, pkg.pricePerHead ? Number(pkg.pricePerHead) : 0);
     }
   };
-  // Retired and deleted packages stay on file for past events but aren't offered.
-  const offeredPackages = (menuPackages ?? []).filter(p => (p.isActive && !p.archivedAt) || selectedMenuPackageIds.includes(p.id));
+  // Retired and deleted packages stay on file for past events but aren't
+  // offered. Nor is a live one whose line another package already stands for
+  // (two saved with the same name before that was refused): ticking it would
+  // only tick the other.
+  const offeredPackages = (menuPackages ?? []).filter(p => selectedMenuPackageIds.includes(p.id)
+    || (p.isActive && !p.archivedAt && packageForLine(menuPackages ?? [], packageLineDescription(p))?.id === p.id));
   // Proposals saved before the fix can hold a package twice.
   const doubledPackages = duplicatePackageLines(lineItems);
   // Packages are priced per head: keep their quantity on the guest count, as

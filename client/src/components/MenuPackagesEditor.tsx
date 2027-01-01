@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { scrollBehavior } from "@/lib/scrollBehavior";
 import { MENU_PACKAGE_KINDS, menuPackageErrors, type MenuPackageKind } from "@shared/menuPackageForm";
+import { duplicatePackageNameError } from "@shared/proposalPackages";
 
 type Form = {
   name: string;
@@ -90,13 +91,22 @@ export default function MenuPackagesEditor({ scrollOnOpen = false }: { scrollOnO
   };
   const refresh = () => utils.menu.listPackages.invalidate();
 
+  // A name another package already has is shown on the name field.
+  const saveError = (fallback: string) => (e: { message: string; data?: { code?: string } | null }) => {
+    if (e.data?.code === "CONFLICT") {
+      setErrors(x => ({ ...x, name: e.message }));
+      nameRef.current?.focus();
+      return;
+    }
+    toast.error(e.message || fallback);
+  };
   const create = trpc.menu.createPackage.useMutation({
     onSuccess: () => { refresh(); toast.success("Package added"); close(); },
-    onError: (e) => toast.error(e.message || "Couldn't add the package. Try again."),
+    onError: saveError("Couldn't add the package. Try again."),
   });
   const update = trpc.menu.updatePackage.useMutation({
     onSuccess: () => { refresh(); utils.menu.getPackage.invalidate(); toast.success("Package saved"); close(); },
-    onError: (e) => toast.error(e.message || "Couldn't save the package. Try again."),
+    onError: saveError("Couldn't save the package. Try again."),
   });
   const remove = trpc.menu.deletePackage.useMutation({
     onSuccess: () => { refresh(); toast.success("Package deleted. Proposals that already have it keep it."); },
@@ -125,9 +135,17 @@ export default function MenuPackagesEditor({ scrollOnOpen = false }: { scrollOnO
   const toggleItem = (id: number) =>
     setForm(f => ({ ...f, catalogueItemIds: f.catalogueItemIds.includes(id) ? f.catalogueItemIds.filter(x => x !== id) : [...f.catalogueItemIds, id] }));
 
+  const list = packages ?? [];
   const save = (e: React.FormEvent) => {
     e.preventDefault();
     const found = menuPackageErrors(form);
+    if (!found.name) {
+      // Checked again on the server; this just says so before sending.
+      const before = list.find((p: any) => p.id === editingId);
+      const renamed = !before || before.name.trim() !== form.name.trim() || before.type !== form.type;
+      const clash = renamed ? duplicatePackageNameError(list, { id: editingId || undefined, type: form.type, name: form.name }) : null;
+      if (clash) found.name = clash;
+    }
     setErrors(found);
     if (found.name) { nameRef.current?.focus(); return; }
     if (found.price) { priceRef.current?.focus(); return; }
@@ -146,7 +164,6 @@ export default function MenuPackagesEditor({ scrollOnOpen = false }: { scrollOnO
   };
 
   const saving = create.isPending || update.isPending;
-  const list = packages ?? [];
   const proposalCount = editingId ? details?.proposalCount ?? 0 : 0;
 
   return (
