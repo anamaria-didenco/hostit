@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import { CheckCircle2, Link2, Unlink } from "lucide-react";
+import { useAuth } from "@/_core/hooks/useAuth";
 
 /**
  * Settings → Integrations card for Xero.
@@ -11,6 +12,9 @@ import { CheckCircle2, Link2, Unlink } from "lucide-react";
  */
 export default function XeroSettingsCard() {
   const utils = trpc.useUtils();
+  // Server set-up (app keys, the webhook) is only for whoever runs VenueFlow:
+  // a venue owner sees plain words instead.
+  const { isPlatformOwner } = useAuth();
   const { data: status, isLoading } = trpc.xero.status.useQuery();
   const [accountCode, setAccountCode] = useState("");
   const [inclusive, setInclusive] = useState(true);
@@ -69,7 +73,9 @@ export default function XeroSettingsCard() {
             </div>
             <div className="font-dm text-xs text-ink/60">
               {isLoading ? "Checking connection…"
-                : !status?.configured ? "Needs XERO_CLIENT_ID + XERO_CLIENT_SECRET set on the server (developer.xero.com app)."
+                : !status?.configured ? (isPlatformOwner
+                  ? "Needs XERO_CLIENT_ID + XERO_CLIENT_SECRET set on the server (developer.xero.com app)."
+                  : "Connecting to Xero isn't available yet. Send event invoices to Xero as drafts once it is.")
                 : status?.connected ? <>Sending draft invoices to <b>{status.tenantName ?? "your Xero organisation"}</b>. Drafts are approved inside Xero before clients see them.</>
                 : "Send event invoices (food & drinks) straight to Xero as drafts."}
             </div>
@@ -100,10 +106,12 @@ export default function XeroSettingsCard() {
           : "text-ink/60 bg-linen/50 border-gold/20"}`}>
           {status?.webhookConfigured ? (
             <>⚡ <b>Instant updates are on.</b> Approvals and payments in Xero reach the Payments board within seconds.</>
-          ) : (
+          ) : isPlatformOwner ? (
             <>Updates from Xero arrive when the Payments board opens, and hourly in the background. For instant updates, add a webhook on your Xero app
               (developer.xero.com → your app → Webhooks): set the Delivery URL to <b>{`${window.location.origin}/api/xero/webhook`}</b>, tick <b>Invoices</b>,
               then copy the Webhooks key into the server env as <b>XERO_WEBHOOK_KEY</b> and press &ldquo;Send intent to receive&rdquo;.</>
+          ) : (
+            <>Updates from Xero (approvals and payments) arrive when the Payments board opens, and hourly in the background.</>
           )}
         </div>
       )}

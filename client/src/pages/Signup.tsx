@@ -6,6 +6,7 @@ import { Link, useLocation } from "wouter";
 // the two screens read as a pair. The existing login flow is untouched.
 export default function Signup() {
   const [name, setName] = useState("");
+  const [venueName, setVenueName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -56,7 +57,7 @@ export default function Signup() {
       const res = await fetch("/api/auth/signup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: email.trim().toLowerCase(), password, name: name.trim() || undefined }),
+        body: JSON.stringify({ email: email.trim().toLowerCase(), password, name: name.trim() || undefined, venueName: venueName.trim() || undefined }),
         credentials: "include",
       });
       const data = await res.json();
@@ -99,6 +100,22 @@ export default function Signup() {
               autoComplete="name"
               className="w-full px-3 py-2.5 rounded-[4px] border-[1.5px] border-[#e6dccb] text-sm text-[#211d18] placeholder-[#7e7466] focus:outline-none focus:ring-[3px] focus:ring-[#2f5488]/20 focus:border-[#2f5488] transition"
             />
+          </div>
+          <div>
+            <label htmlFor="venue-name" className="block font-sans text-[9px] font-extrabold uppercase tracking-[0.16em] text-[#6a6256] mb-1.5">
+              Venue name <span className="text-[#7e7466] font-medium normal-case tracking-normal">(you can change it later)</span>
+            </label>
+            <input
+              id="venue-name"
+              type="text"
+              value={venueName}
+              onChange={e => { setVenueName(e.target.value); clearError(); }}
+              aria-describedby="signup-venue-help"
+              autoComplete="organization"
+              maxLength={120}
+              className="w-full px-3 py-2.5 rounded-[4px] border-[1.5px] border-[#e6dccb] text-sm text-[#211d18] placeholder-[#7e7466] focus:outline-none focus:ring-[3px] focus:ring-[#2f5488]/20 focus:border-[#2f5488] transition"
+            />
+            <p id="signup-venue-help" className="text-xs text-[#6a6256] mt-1.5">Guests see it on your enquiry form.</p>
           </div>
           <div>
             <label htmlFor="email" className="block font-sans text-[9px] font-extrabold uppercase tracking-[0.16em] text-[#6a6256] mb-1.5">

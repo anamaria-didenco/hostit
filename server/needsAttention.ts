@@ -15,7 +15,7 @@ const NBI_OVERVIEW_KINDS = ["nbi_area_open", "nbi_conflict", "nbi_move_failed", 
 import { zonedYmd, zonedMidnight } from "./availability";
 import { eventDayKey, startTimeOf, DEFAULT_VENUE_TZ } from "@shared/eventDate";
 import { CLOSED_LEAD_STATUSES, leadDatePassed } from "@shared/followUp";
-import { DEFAULT_BUSINESS_HOURS } from "@shared/businessHours";
+import { venueBusinessHours, type BusinessHours } from "@shared/businessHours";
 import { tasksDueNow, taskDaysOverdue, taskDueClock, normaliseTaskPriority, type TaskPriority } from "@shared/taskFields";
 import { isAwaitingFirstReply, replyDueAt, DEFAULT_REPLY_OVERDUE_HOURS } from "./speedToLead";
 import { doubledProposal } from "./proposalDoubleCheck";
@@ -39,15 +39,18 @@ function daysBetweenYmd(a: string, b: string): number {
   return Math.round((Date.UTC(by, bm - 1, bd) - Date.UTC(ay, am - 1, ad)) / DAY_MS);
 }
 
-async function venueTz(ownerId: number): Promise<{ tz: string; replyEnabled: boolean; replyHours: number }> {
+async function venueTz(ownerId: number): Promise<{ tz: string; replyEnabled: boolean; replyHours: number; hours: BusinessHours }> {
   const db = await getDb();
   const [vs] = db ? await db.select({
     timezone: venueSettings.timezone,
+    operatingHours: venueSettings.operatingHours,
     replyOverdueEnabled: venueSettings.replyOverdueEnabled,
     replyOverdueHours: venueSettings.replyOverdueHours,
   }).from(venueSettings).where(eq(venueSettings.ownerId, ownerId)).limit(1) : [];
   return {
     tz: vs?.timezone || DEFAULT_VENUE_TZ,
+    // Reply time counts the venue's own opening hours, in its time zone.
+    hours: venueBusinessHours(vs),
     replyEnabled: (vs?.replyOverdueEnabled ?? 1) !== 0,
     replyHours: Math.min(24, Math.max(1, vs?.replyOverdueHours ?? DEFAULT_REPLY_OVERDUE_HOURS)),
   };
@@ -112,7 +115,7 @@ async function depositsPaidInXero(db: any, ownerId: number): Promise<Set<number>
 }
 
 export async function getNeedsAttention(ownerId: number, now: Date = new Date()) {
-  const { tz, replyEnabled, replyHours } = await venueTz(ownerId);
+  const { tz, replyEnabled, replyHours, hours: businessHours } = await venueTz(ownerId);
   const win = await loadWindow(ownerId, tz, now, Math.max(DEPOSIT_WINDOW_DAYS, RUNSHEET_WINDOW_DAYS));
   const empty = {
     todayKey: zonedYmd(now, tz),
@@ -203,7 +206,7 @@ export async function getNeedsAttention(ownerId: number, now: Date = new Date())
   if (replyEnabled) {
     for (const l of candidates) {
       if (l.respondedAt != null || !isAwaitingFirstReply(l)) continue;
-      if (replyDueAt(l.createdAt, replyHours, DEFAULT_BUSINESS_HOURS).getTime() > nowMs) { replyPendingIds.push(l.id); continue; }
+      if (replyDueAt(l.createdAt, replyHours, businessHours).getTime() > nowMs) { replyPendingIds.push(l.id); continue; }
       awaitingIds.add(l.id);
       awaiting.push({
         leadId: l.id, name: fullName(l), eventType: l.eventType ?? null, reason: "awaiting_reply",

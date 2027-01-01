@@ -22,6 +22,7 @@ import { isProposalLocked, proposalLockedMessage, proposalMoney } from "@shared/
 import { proposalPhotosRouter } from "./proposalPhotos";
 import { LOST_REASON_KEYS, lostReasonLabel } from "@shared/lostReasons";
 import { venueUpdateErrors } from "@shared/settingsValidation";
+import { normaliseThemeKey } from "@shared/themes";
 import { normaliseTaskPriority } from "@shared/taskFields";
 import { CHECKLIST_ITEM_MAX_CHARS, EVENT_CHECKLIST_CATEGORIES } from "@shared/eventChecklistEdit";
 import { publicVenue } from "./publicVenue";
@@ -151,6 +152,15 @@ export const appRouter = router({
   system: systemRouter,
   inbox: inboxRouter,
 
+  // Whether this server has an AI key, so "Smart paste" is only offered where
+  // it can work (server/_core/llm.ts).
+  ai: router({
+    available: protectedProcedure.query(async () => {
+      const { aiConfigured } = await import('./_core/llm');
+      return { available: aiConfigured() };
+    }),
+  }),
+
   auth: router({
     me: publicProcedure.query(opts => ({
       // Never send the password hash to the browser (it used to ride along in
@@ -265,7 +275,8 @@ export const appRouter = router({
         bufferTime: z.string().optional(),
         operatingHours: z.string().optional(),
         primaryColor: z.string().optional(),
-        themeKey: z.string().optional(),
+        // One of the app's colour schemes; anything else (an old "blush") is the default.
+        themeKey: z.string().transform(normaliseThemeKey).optional(),
         brandAccentColor: z.string().optional(),
         brandFontKey: z.string().optional(),
         logoUrl: z.string().optional(),
@@ -333,6 +344,12 @@ export const appRouter = router({
         }
       }))
       .mutation(async ({ input, ctx }) => {
+        // The built-in statuses can be renamed, never deleted (shared/enquiryStatuses.ts).
+        if (typeof input.customStatuses === "string") {
+          const { customStatusesError } = await import('@shared/enquiryStatuses');
+          const problem = customStatusesError(input.customStatuses);
+          if (problem) throw new TRPCError({ code: 'BAD_REQUEST', message: problem });
+        }
         const data: Record<string, any> = { ...input };
         if (input.depositPercent !== undefined) data.depositPercent = input.depositPercent.toString();
         // Normalise the embed slug to a URL-safe form. A slug another venue
@@ -1573,6 +1590,14 @@ export const appRouter = router({
         const links = await resolveTemplateLinks(ctx.user.id, lead);
         return { ...links, holdUntil: links.holdUntil ? links.holdUntil.toISOString() : null };
       }),
+    // The enquiry list's quick reply: the links above plus whether the
+    // enquiry's date is free (server/quickReply.ts). "leads.get" keeps staff out.
+    getQuickReplyContext: protectedProcedure
+      .input(z.object({ leadId: z.number() }))
+      .query(async ({ input, ctx }) => {
+        const { getQuickReplyContext } = await import('./quickReply');
+        return getQuickReplyContext(ctx.user.id, input.leadId);
+      }),
     // Past enquiries and bookings from the same client (email or phone).
     getClientHistory: protectedProcedure
       .input(z.object({ leadId: z.number() }))
@@ -1761,35 +1786,14 @@ export const appRouter = router({
         status: z.string().optional(),
         source: z.string().optional(),
         internalNotes: z.string().optional(),
+        // The space column (Enquiries › Import): the enquiry's space, not its company.
+        spaceName: z.string().max(200).optional(),
       })).min(1).max(500))
       .mutation(async ({ input, ctx }) => {
-        const { createLead } = await import('./db');
-        let imported = 0;
-        const errors: string[] = [];
-        for (const row of input) {
-          try {
-            await createLead({
-              ownerId: ctx.user.id,
-              firstName: row.firstName,
-              lastName: row.lastName,
-              email: row.email ?? '',
-              phone: row.phone,
-              company: row.company,
-              eventType: row.eventType,
-              eventDate: row.eventDate ? new Date(row.eventDate) : undefined,
-              guestCount: row.guestCount,
-              budget: row.budget?.toString() as any,
-              message: row.message,
-              internalNotes: row.internalNotes,
-              source: row.source ?? "csv_import",
-              status: row.status ?? "new",
-            });
-            imported++;
-          } catch (err: any) {
-            errors.push(`Row ${imported + errors.length + 1}: ${err?.message ?? 'Unknown error'}`);
-          }
-        }
-        return { imported, errors };
+        // Confirmed rows become real events, as "Add enquiry as Confirmed" does
+        // (server/csvImport.ts).
+        const { importLeads } = await import('./csvImport');
+        return importLeads(ctx.user.id, input);
       }),
 
     bulkDelete: protectedProcedure
@@ -2558,33 +2562,8 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         if (!lead.eventDate) {
           throw new TRPCError({ code: 'PRECONDITION_FAILED', message: EVENT_DATE_REQUIRED });
         }
-        const created = await createBooking({
-          ownerId: ctx.user.id,
-          leadId: input.leadId,
-          firstName: lead.firstName,
-          lastName: lead.lastName ?? undefined,
-          email: lead.email,
-          eventType: lead.eventType ?? undefined,
-          eventDate: lead.eventDate,
-          eventEndDate: lead.eventEndDate ?? undefined,
-          guestCount: lead.guestCount ?? undefined,
-          spaceName: lead.spaceName,
-          status: lead.status === 'finished' ? 'finished' : 'confirmed',
-        } as any);
-        // A run sheet already started from the enquiry belongs to this event.
-        if (created) {
-          const { linkLeadRunsheets } = await import('./runsheetLinks');
-          await linkLeadRunsheets(null, ctx.user.id, input.leadId, (created as any).id);
-        }
-        // A lead added straight in as Confirmed lands here (no status change
-        // fired the rule). Keyed by lead, so a lead already confirmed via
-        // updateStatus doesn't get the task twice. Past events (legacy rows
-        // backfilled on open) are skipped.
-        const eventAhead = !lead.eventDate || new Date(lead.eventDate).getTime() >= Date.now() - 86_400_000;
-        if (created && lead.status !== 'finished' && eventAhead) {
-          const { fireTaskRules } = await import('./automatedTasks');
-          await fireTaskRules(ctx.user.id, { trigger: 'on_booking_confirmed', leadId: input.leadId, bookingId: (created as any).id });
-        }
+        const { createEventForLead } = await import('./leadEvent');
+        const created = await createEventForLead(ctx.user.id, lead);
         return created;
       })),
 
@@ -5170,6 +5149,18 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
   // them there before anything reaches a client. Owner-only for anything that
   // writes — team-link sessions can view status but not connect/push.
   xero: router({
+    // Is Xero connected at all? From the database only (no call to Xero),
+    // for showing the INVOICE buttons, which only work through Xero.
+    hasConnection: protectedProcedure.query(async ({ ctx }) => {
+      const { getDb } = await import('./db');
+      const { xeroConnections } = await import('../drizzle/schema');
+      const { eq } = await import('drizzle-orm');
+      const db = await getDb();
+      if (!db) return { connected: false };
+      const [conn] = await db.select({ id: xeroConnections.id }).from(xeroConnections)
+        .where(eq(xeroConnections.ownerId, ctx.user.id)).limit(1);
+      return { connected: !!conn };
+    }),
     status: protectedProcedure.query(async ({ ctx }) => {
       const { ENV } = await import('./_core/env');
       const { getDb } = await import('./db');
@@ -6562,10 +6553,11 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           .orderBy((t: any) => t.createdAt);
         return rows[rows.length - 1];
       }),
+    // Rename (Menu & Catalogue's pencil) or retype a catalogue category.
     updateCategory: protectedProcedure
       .input(z.object({
         id: z.number(),
-        name: z.string().min(1).max(255).optional(),
+        name: z.string().trim().min(1).max(255).optional(),
         type: z.enum(['food', 'drink']).optional(),
         description: z.string().nullable().optional(),
         sortOrder: z.number().optional(),
@@ -7021,14 +7013,52 @@ Return ONLY valid JSON.`;
         const outcome = await emailPortalLink(ctx.user.id, { to, clientName: contract.clientName, token, contractTitle: contract.title });
         return { success: true, link: portalUrl(token), ...outcome };
       }),
-    delete: protectedProcedure
-      .input(z.object({ id: z.number() }))
+    // Fix a draft before it goes out (server/contractRules.ts: sent and
+    // signed contracts stay as they are).
+    update: protectedProcedure
+      .input(z.object({
+        id: z.number(),
+        title: z.string().trim().min(1).optional(),
+        body: z.string().trim().min(1).optional(),
+        clientName: z.string().optional(),
+        clientEmail: z.string().optional(),
+      }))
       .mutation(async ({ ctx, input }) => {
         const { getDb } = await import('./db');
         const { contracts } = await import('../drizzle/schema');
         const { eq, and } = await import('drizzle-orm');
         const db = await getDb();
         if (!db) throw new Error('DB not available');
+        const [contract] = await db.select().from(contracts).where(and(eq(contracts.id, input.id), eq(contracts.ownerId, ctx.user.id))).limit(1);
+        if (!contract) throw new TRPCError({ code: 'NOT_FOUND', message: 'Contract not found' });
+        const { contractEditRefusal } = await import('./contractRules');
+        const refusal = contractEditRefusal(contract);
+        if (refusal) throw new TRPCError({ code: 'BAD_REQUEST', message: refusal });
+        const { id, ...fields } = input;
+        const set: Record<string, unknown> = { updatedAt: Date.now() };
+        for (const [k, v] of Object.entries(fields)) if (v !== undefined) set[k] = typeof v === 'string' && (k === 'clientName' || k === 'clientEmail') ? (v.trim() || null) : v;
+        // Only while it is still a draft (a send in between wins).
+        const [row] = await db.update(contracts).set(set)
+          .where(and(eq(contracts.id, id), eq(contracts.ownerId, ctx.user.id), eq(contracts.status, 'draft'))).returning();
+        if (!row) throw new TRPCError({ code: 'BAD_REQUEST', message: contractEditRefusal({ status: 'sent' })! });
+        return row;
+      }),
+    // A signed contract is the venue's proof of the client's agreement: it is
+    // kept unless the owner confirms (confirmSigned) after being told whose
+    // signature it carries.
+    delete: protectedProcedure
+      .input(z.object({ id: z.number(), confirmSigned: z.boolean().optional() }))
+      .mutation(async ({ ctx, input }) => {
+        const { getDb } = await import('./db');
+        const { contracts } = await import('../drizzle/schema');
+        const { eq, and } = await import('drizzle-orm');
+        const db = await getDb();
+        if (!db) throw new Error('DB not available');
+        const [contract] = await db.select().from(contracts).where(and(eq(contracts.id, input.id), eq(contracts.ownerId, ctx.user.id))).limit(1);
+        if (!contract) return { success: true };
+        const { contractDeleteRefusal } = await import('./contractRules');
+        const refusal = contractDeleteRefusal(contract, input.confirmSigned === true);
+        if (refusal) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: refusal });
         await db.delete(contracts).where(and(eq(contracts.id, input.id), eq(contracts.ownerId, ctx.user.id)));
         return { success: true };
       }),
@@ -8064,7 +8094,12 @@ Return ONLY valid JSON.`;
         if (!db) throw new Error('DB not available');
         const [wc] = await db.select().from(weddingChecklists).where(eq(weddingChecklists.shareToken, input.token)).limit(1);
         if (!wc) throw new TRPCError({ code: 'NOT_FOUND', message: 'Link not found' });
-        await db.update(weddingChecklists).set({ submittedAt: new Date(), updatedAt: new Date() }).where(eq(weddingChecklists.id, wc.id));
+        const submittedAt = new Date();
+        await db.update(weddingChecklists).set({ submittedAt, updatedAt: submittedAt }).where(eq(weddingChecklists.id, wc.id));
+        // Tell the venue, once per day the couple submits (sending it again
+        // after a change the same day doesn't repeat the alert).
+        const { notifyWeddingChecklistSubmitted } = await import('./weddingChecklist');
+        await notifyWeddingChecklistSubmitted(wc, submittedAt);
         return { success: true };
       }),
   }),

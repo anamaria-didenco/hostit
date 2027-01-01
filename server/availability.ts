@@ -12,8 +12,9 @@
  *
  * When an event has both a start and an end time we compare the real times,
  * so a lunch and a dinner in the same room on one day don't clash. Otherwise
- * the event takes the whole NZ calendar day (Pacific/Auckland — the server
- * itself runs in UTC, so days are built deliberately in the venue's zone).
+ * the event takes the whole calendar day in the venue's own time zone
+ * (Settings › Venue; Pacific/Auckland when none is set). The server itself
+ * runs in UTC, so days are built deliberately in the venue's zone.
  *
  * Space matching is by name (bookings only store `spaceName`; a lead may also
  * carry `spaceId`). A spaceName can list several spaces ("Bar, Restaurant" for
@@ -28,6 +29,19 @@ import { TRPCError } from "@trpc/server";
 
 export const VENUE_TZ = "Pacific/Auckland";
 const DAY_MS = 86_400_000;
+
+/** The venue's time zone (Settings › Venue), or NZ when it has none or an unknown one. */
+export async function venueTimeZone(ownerId: number): Promise<string> {
+  const { getDb } = await import("./db");
+  const db = await getDb();
+  if (!db) return VENUE_TZ;
+  const { venueSettings } = await import("../drizzle/schema");
+  const { eq } = await import("drizzle-orm");
+  const [vs] = await db.select({ tz: venueSettings.timezone }).from(venueSettings).where(eq(venueSettings.ownerId, ownerId)).limit(1);
+  const tz = vs?.tz?.trim();
+  if (!tz) return VENUE_TZ;
+  try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); return tz; } catch { return VENUE_TZ; }
+}
 
 // ─── NZ calendar days ──────────────────────────────────────────────────────
 
@@ -303,12 +317,12 @@ export async function availabilityForDate(
   if (days.length === 0) return empty;
 
   const { getEventSpaces } = await import("./db");
-  const spaces = await getEventSpaces(ownerId);
+  const [spaces, tz] = await Promise.all([getEventSpaces(ownerId), venueTimeZone(ownerId)]);
 
   // One candidate load across the whole window (a day either side, for events
   // that run past midnight), then classify each day against it.
-  const windowStart = zonedMidnight(days[0]);
-  const windowEnd = zonedMidnight(addDaysYmd(days[days.length - 1], 1));
+  const windowStart = zonedMidnight(days[0], tz);
+  const windowEnd = zonedMidnight(addDaysYmd(days[days.length - 1], 1), tz);
   const candidates = await loadCandidates(
     ownerId,
     new Date(windowStart.getTime() - DAY_MS),
@@ -316,19 +330,19 @@ export async function availabilityForDate(
   );
 
   const out: AvailabilityDay[] = days.map(ymd => {
-    const dayStart = zonedMidnight(ymd);
-    const dayNext = zonedMidnight(addDaysYmd(ymd, 1));
+    const dayStart = zonedMidnight(ymd, tz);
+    const dayNext = zonedMidnight(addDaysYmd(ymd, 1), tz);
     const perSpace: SpaceDay[] = spaces.map(sp => {
       const events = classifyClashes(
         { start: dayStart, end: dayNext, spaceId: sp.id, spaceName: sp.name },
         candidates,
-        { now },
+        { now, tz },
       ).filter(c => c.certainty === "clash");
       return { spaceId: sp.id, spaceName: sp.name, busy: events.length > 0, events };
     });
     // Events that overlap the day but have no space set — a query with no space
     // returns every overlapping event as "possible"; keep only the space-less.
-    const unknownSpace = classifyClashes({ start: dayStart, end: dayNext }, candidates, { now })
+    const unknownSpace = classifyClashes({ start: dayStart, end: dayNext }, candidates, { now, tz })
       .filter(c => spaceList(c.spaceName).length === 0);
     return { date: ymd, spaces: perSpace, unknownSpace };
   });
@@ -435,13 +449,15 @@ async function loadCandidates(ownerId: number, from: Date, to: Date): Promise<Cl
  */
 export async function findClashes(ownerId: number, q: ClashQuery, now: Date = new Date()): Promise<Clash[]> {
   if (!q.start || isNaN(q.start.getTime())) return [];
-  const qWin = eventWindow(q.start, q.end);
-  const qDay = dayBounds(q.start);
+  // Days are the venue's own, not NZ's, wherever the venue is.
+  const tz = await venueTimeZone(ownerId);
+  const qWin = eventWindow(q.start, q.end, tz);
+  const qDay = dayBounds(q.start, tz);
   // Look a day either side: an evening event can run past midnight.
   const from = new Date(Math.min(qWin.start.getTime(), qDay.start.getTime()) - DAY_MS);
   const to = new Date(Math.max(qWin.end.getTime(), qDay.end.getTime()) + DAY_MS);
   const candidates = await loadCandidates(ownerId, from, to);
-  return classifyClashes(q, candidates, { now });
+  return classifyClashes(q, candidates, { now, tz });
 }
 
 /**
@@ -455,7 +471,8 @@ export async function leadClashMap(ownerId: number, now: Date = new Date()): Pro
   if (!db) return {};
   const { leads, bookings } = await import("../drizzle/schema");
   const { and, eq, ne, gte, notInArray, isNotNull } = await import("drizzle-orm");
-  const from = dayBounds(now).start;
+  const tz = await venueTimeZone(ownerId);
+  const from = dayBounds(now, tz).start;
   const far = new Date(from.getTime() + 3 * 365 * DAY_MS);
   const [rows, candidates, bookingLinks] = await Promise.all([
     db.select({
@@ -477,7 +494,7 @@ export async function leadClashMap(ownerId: number, now: Date = new Date()): Pro
     const found = classifyClashes({
       start: l.eventDate, end: l.eventEndDate, spaceId: l.spaceId, spaceName: l.spaceName,
       excludeLeadId: l.id, excludeBookingId: bookingOfLead.get(l.id) ?? null,
-    }, candidates, { now }).filter(c => c.certainty === "clash");
+    }, candidates, { now, tz }).filter(c => c.certainty === "clash");
     if (found.length) out[l.id] = found;
   }
   return out;
@@ -508,7 +525,7 @@ export async function flagClashOnAccept(ownerId: number, bookingId: number): Pro
     const who = [b.firstName, b.lastName].filter(Boolean).join(" ") || "A client";
     await notifyVenue(ownerId, {
       kind: "double_booking",
-      title: `Double booking: ${who} accepted ${fmtNzDay(b.eventDate)}`,
+      title: `Double booking: ${who} accepted ${fmtNzDay(b.eventDate, await venueTimeZone(ownerId))}`,
       body: `${who} accepted their proposal, but the date is already taken.\n${clashes.map(c => c.summary).join("\n")}\nPlease contact them, or move one of the events.`,
       bookingId: b.id,
       leadId: b.leadId,

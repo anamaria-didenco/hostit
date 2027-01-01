@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback, useId } from "react";
 import { safeHtml, textToHtml } from "@/lib/safeHtml";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
@@ -13,6 +13,7 @@ import { RichTextarea } from "@/components/ui/RichTextarea";
 import { beoUrl, downloadBeo } from "@/lib/beoUrl";
 import { DRINK_GROUPS, DRINK_GROUP_LABEL, drinkGroupOf, groupDrinks } from "@shared/drinkGroups";
 import { eventBalance, isFoodBeverageCost } from "@shared/eventBilling";
+import { weddingAnswerSections } from "@shared/weddingAnswers";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import {
   Plus, Trash2, ArrowLeft, Printer, Clock, ChevronDown, ChevronUp, ChevronRight,
@@ -6301,7 +6302,7 @@ export default function RunsheetBuilder() {
             </div>
             <div className="px-5 pb-5 pt-2 space-y-3">
               <p className="text-xs font-dm text-ink/80">
-                Send a link the couple can fill in themselves — ceremony details, music, seating, dietary requirements and a day-of contact. Saves automatically as they go.
+                Send a link the couple can fill in themselves: ceremony details, music, seating, dietary requirements and a day-of contact. It saves as they go, their answers show here, and you get an alert when they send it.
               </p>
               {weddingChecklist ? (
                 <>
@@ -6318,15 +6319,6 @@ export default function RunsheetBuilder() {
                     >
                       <Clipboard className="w-3.5 h-3.5" />
                     </button>
-                    <a
-                      href={`/wedding-checklist/${weddingChecklist.shareToken}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="p-1 hover:text-forest transition-colors text-ink/75"
-                      title="Open link"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
                     <button
                       onClick={() => { if (confirm('Delete this link? The couple will no longer be able to access or update it.')) deleteWeddingChecklistMutation.mutate({ id: weddingChecklist.id }); }}
                       className="p-1 hover:text-red-500 transition-colors text-ink/75"
@@ -6335,6 +6327,9 @@ export default function RunsheetBuilder() {
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
+                  {/* The couple's answers, read-only. Opening their own page to
+                      read them meant any change there saved over theirs. */}
+                  <WeddingAnswersView answers={weddingChecklist.answers} submittedAt={weddingChecklist.submittedAt} />
                   {(weddingChecklist.answers?.dietaries?.length ?? 0) > 0 && (
                     <div className="flex items-center justify-between gap-3 bg-amber-50 border border-amber-200 px-3 py-2">
                       <span className="font-dm text-xs text-amber-800">
@@ -8106,5 +8101,36 @@ export default function RunsheetBuilder() {
         }
       `}</style>
     </div>
+  );
+}
+
+/** The couple's wedding checklist answers, read-only (shared/weddingAnswers.ts). */
+function WeddingAnswersView({ answers, submittedAt }: { answers: unknown; submittedAt?: Date | string | null }) {
+  const sections = weddingAnswerSections(answers);
+  const headingId = useId();
+  if (sections.length === 0) {
+    return <p className="font-dm text-xs text-ink/75">The couple hasn't filled anything in yet. Their answers will show here as they go.</p>;
+  }
+  return (
+    <section aria-labelledby={headingId} className="border border-gold/20 bg-white">
+      <h3 id={headingId} className="px-3 py-2 border-b border-gold/20 font-bebas tracking-widest text-xs text-forest">
+        THE COUPLE'S ANSWERS{submittedAt ? "" : " (NOT SENT YET)"}
+      </h3>
+      <div className="px-3 py-2 space-y-3">
+        {sections.map(sec => (
+          <div key={sec.heading}>
+            <h4 className="font-dm text-xs font-semibold text-ink">{sec.heading}</h4>
+            <dl className="mt-1 space-y-1">
+              {sec.rows.map((r, i) => (
+                <div key={`${r.label}-${i}`} className="grid grid-cols-1 sm:grid-cols-[12rem_1fr] gap-x-3">
+                  <dt className="font-dm text-xs text-ink/75">{r.label}</dt>
+                  <dd className="font-dm text-sm text-ink whitespace-pre-wrap break-words">{r.value}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }

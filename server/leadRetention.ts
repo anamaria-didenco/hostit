@@ -31,8 +31,17 @@ const DAY_MS = 86_400_000;
  * The values behind {{proposalLink}}, {{portalLink}}, {{enquiryFormLink}} and
  * {{depositAmount}} for one lead. Links use the public base URL, never the
  * request host. Missing pieces come back null (the template shows them blank).
+ *
+ * `sentProposalsOnly` (the quick reply, which fills and sends in one go):
+ * a draft proposal gives neither the link nor the deposit, so the client is
+ * never sent an unfinished proposal. The full composer still falls back to
+ * a draft, where the owner sees the filled text before sending.
  */
-export async function resolveTemplateLinks(ownerId: number, lead: Pick<Lead, "id">): Promise<TemplateLinkVars & { holdUntil: Date | null }> {
+export async function resolveTemplateLinks(
+  ownerId: number,
+  lead: Pick<Lead, "id">,
+  opts: { sentProposalsOnly?: boolean } = {},
+): Promise<TemplateLinkVars & { holdUntil: Date | null }> {
   const db = await getDb();
   const base = publicBaseUrl();
   const out: TemplateLinkVars & { holdUntil: Date | null } = {
@@ -49,7 +58,8 @@ export async function resolveTemplateLinks(ownerId: number, lead: Pick<Lead, "id
   const props = await db.select({ publicToken: proposals.publicToken, status: proposals.status, depositNzd: proposals.depositNzd })
     .from(proposals).where(and(eq(proposals.ownerId, ownerId), eq(proposals.leadId, lead.id)))
     .orderBy(desc(proposals.createdAt)).limit(10);
-  const prop = props.find(p => p.status !== "draft") ?? props[0];
+  const sent = props.find(p => p.status !== "draft");
+  const prop = opts.sentProposalsOnly ? sent : sent ?? props[0];
   if (prop?.publicToken) out.proposalLink = `${base}/proposal/${prop.publicToken}`;
 
   const leadBookings = await db.select({ id: bookings.id, depositNzd: bookings.depositNzd, status: bookings.status })
