@@ -3486,7 +3486,7 @@ export default function RunsheetBuilder() {
             <Button
               onClick={handleSave}
               title="Save every section now"
-              className="font-dm text-xs font-semibold rounded-sm px-4 min-h-[44px] flex items-center gap-1.5 transition-colors bg-forest hover:bg-[#264469] text-cream shadow-sm"
+              className="font-dm text-xs font-semibold rounded-sm px-4 min-h-[44px] flex items-center gap-1.5 transition-colors bg-forest hover:bg-primary-dark text-cream shadow-sm"
             >
               <Save className="w-3.5 h-3.5" aria-hidden />
               Save now
@@ -3641,21 +3641,21 @@ export default function RunsheetBuilder() {
       )}
       {viewMode === 'edit' && (smartPasteOpen || (items.length === 0 && fnbItems.length === 0)) && (
         <div className="no-print max-w-6xl mx-auto px-4 sm:px-6 pt-5">
-          <div className="rounded-lg bg-[#2f5488] text-white overflow-hidden shadow-sm">
+          <div className="rounded-lg bg-primary text-white overflow-hidden shadow-sm">
             <button
               onClick={() => setSmartPasteOpen(v => !v)}
-              className="w-full flex items-center gap-4 px-4 sm:px-5 py-4 text-left hover:bg-[#264469] transition-colors"
+              className="w-full flex items-center gap-4 px-4 sm:px-5 py-4 text-left hover:bg-primary-dark transition-colors"
             >
-              <span className="flex-none w-10 h-10 rounded-lg bg-white/15 grid place-items-center text-[#bcd2f2]">
+              <span className="flex-none w-10 h-10 rounded-lg bg-white/15 grid place-items-center text-white">
                 <Sparkles className="w-5 h-5" />
               </span>
               <div className="flex-1 min-w-0">
                 <div className="font-dm text-sm sm:text-[15px] font-bold text-white">Smart Paste Import</div>
-                <div className="font-dm text-xs sm:text-[13px] text-[#bcd2f2] mt-0.5 hidden xs:block sm:block">
+                <div className="font-dm text-xs sm:text-[13px] text-white mt-0.5 hidden xs:block sm:block">
                   Paste a brief, email or BEO and AI fills the timeline, food, drinks and dietary in seconds.
                 </div>
               </div>
-              <span className="flex-none inline-flex items-center gap-2 bg-white text-[#2f5488] rounded-md px-3 sm:px-4 py-2 font-bebas tracking-widest text-xs">
+              <span className="flex-none inline-flex items-center gap-2 bg-white text-primary rounded-md px-3 sm:px-4 py-2 font-bebas tracking-widest text-xs">
                 <Clipboard className="w-4 h-4" /> {smartPasteOpen ? 'CLOSE' : 'PASTE & FILL'}
               </span>
             </button>
@@ -3682,7 +3682,7 @@ export default function RunsheetBuilder() {
                   <button
                     onClick={() => { if (pasteText.trim()) { setShowPasteImport(true); setParsedData(null); setEditedParsedTimeline([]); } }}
                     disabled={!pasteText.trim()}
-                    className="font-bebas tracking-widest text-sm bg-white text-[#2f5488] px-5 py-3 sm:py-0 flex sm:flex-col items-center justify-center gap-1.5 rounded-md hover:bg-cream active:scale-[0.98] transition-all disabled:opacity-50 disabled:cursor-not-allowed flex-shrink-0 sm:self-stretch"
+                    className="font-bebas tracking-widest text-sm bg-white text-primary px-5 py-3 sm:py-0 flex sm:flex-col items-center justify-center gap-1.5 rounded-md hover:bg-cream active:scale-[0.98] transition-all disabled:opacity-50 disabled:cursor-not-allowed flex-shrink-0 sm:self-stretch"
                   >
                     <Sparkles className="w-4 h-4" />
                     IMPORT
@@ -3746,7 +3746,7 @@ export default function RunsheetBuilder() {
               key={s.id}
               onClick={() => scrollToSection(s.id)}
               className={`flex shrink-0 items-center gap-1.5 px-3 min-h-[40px] rounded-full font-bebas tracking-widest text-[11px] transition-colors ${
-                activeSection === s.id ? 'bg-[#2f5488] text-white' : 'bg-forest/5 text-ink/75'
+                activeSection === s.id ? 'bg-primary text-white' : 'bg-forest/5 text-ink/75'
               }`}
             >
               {s.icon} {s.label}
@@ -3768,12 +3768,12 @@ export default function RunsheetBuilder() {
                       key={s.id}
                       onClick={() => scrollToSection(s.id)}
                       className={`flex items-center gap-2.5 px-3 py-2 rounded-sm text-left transition-colors ${
-                        on ? 'bg-forest/10 text-[#2f5488]' : 'text-ink/75 hover:text-ink hover:bg-forest/5'
+                        on ? 'bg-forest/10 text-primary-dark' : 'text-ink/75 hover:text-ink hover:bg-forest/5'
                       }`}
                     >
-                      <span className={on ? 'text-[#2f5488]' : 'text-ink/75'}>{s.icon}</span>
+                      <span className={on ? 'text-primary-dark' : 'text-ink/75'}>{s.icon}</span>
                       <span className={`flex-1 font-dm text-sm ${on ? 'font-semibold' : 'font-medium'}`}>{s.label}</span>
-                      <span className={`w-1.5 h-1.5 rounded-full ${ready ? 'bg-[#2f5488]' : 'bg-gold/30'}`} />
+                      <span className={`w-1.5 h-1.5 rounded-full ${ready ? 'bg-primary' : 'bg-gold/30'}`} />
                     </button>
                   );
                 })}
@@ -3786,7 +3786,7 @@ export default function RunsheetBuilder() {
                 <span className="font-dm text-xs font-semibold text-ink/80">{readyCount}/{RUNSHEET_SECTIONS.length}</span>
               </div>
               <div className="h-1.5 rounded-full bg-gold/15 overflow-hidden">
-                <div className="h-full bg-[#2f5488] transition-all" style={{ width: `${(readyCount / RUNSHEET_SECTIONS.length) * 100}%` }} />
+                <div className="h-full bg-primary transition-all" style={{ width: `${(readyCount / RUNSHEET_SECTIONS.length) * 100}%` }} />
               </div>
               {readyCount < RUNSHEET_SECTIONS.length ? (
                 <div className="mt-3 flex flex-col gap-2">

@@ -4148,8 +4148,12 @@ export default function Dashboard() {
         })}
       </nav>
 
-      {/* ── DESKTOP SIDEBAR (deep-blue editorial) ───────────────────────────── */}
-      <aside aria-label="Main sidebar" className="vf-sidebar hidden md:flex w-[236px] flex-shrink-0 flex-col h-full text-[#eef2f8]" style={{ background: '#2f5488' }}>
+      {/* ── DESKTOP SIDEBAR ─────────────────────────────────────────────────
+          The colour scheme's own sidebar colour (--sidebar): VenueFlow blue in
+          the default, a deep shade of the scheme in the others. It's dark in
+          every scheme, so the light text and white pill read on all of them
+          (server/themeClasses.test.ts). */}
+      <aside aria-label="Main sidebar" className="vf-sidebar hidden md:flex w-[236px] flex-shrink-0 flex-col h-full bg-sidebar text-sidebar-foreground">
         {/* Logo */}
         <div className="h-[62px] flex items-center px-[18px] border-b" style={{ borderColor: 'rgba(255,255,255,0.10)' }}>
           <button onClick={() => setTab("overview" as any)} aria-label="VenueFlow — go to dashboard" className="flex items-center focus:outline-none">
@@ -4157,7 +4161,7 @@ export default function Dashboard() {
           </button>
           <button onClick={() => setFinderOpen(true)} aria-label="Find an enquiry or event (Ctrl or Cmd + K)" title="Find (Ctrl/Cmd + K)"
             className="ml-auto w-8 h-8 flex items-center justify-center rounded-md hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white transition-colors">
-            <Search className="w-4 h-4" aria-hidden="true" style={{ color: '#d6deea' }} />
+            <Search className="w-4 h-4 text-sidebar-muted" aria-hidden="true" />
           </button>
         </div>
         {/* Nav */}
@@ -4167,7 +4171,7 @@ export default function Dashboard() {
           {canInvoice && (
             <button onClick={() => setInvoiceLauncherOpen(true)}
               aria-label="Send an invoice"
-              className="mb-2 flex items-center justify-center gap-2 px-3 py-2.5 rounded-md font-bebas tracking-widest text-sm text-[#2f5488] bg-white hover:bg-[#f3f6fb] transition-colors">
+              className="mb-2 flex items-center justify-center gap-2 px-3 py-2.5 rounded-md font-bebas tracking-widest text-sm text-sidebar bg-white hover:bg-[color-mix(in_oklab,var(--sidebar)_5%,white)] transition-colors">
               <FileText className="w-4 h-4" aria-hidden="true" /> INVOICE
             </button>
           )}
@@ -4190,7 +4194,7 @@ export default function Dashboard() {
             const active = tab === item.id;
             return (
               <button key={item.id} onClick={() => navTo(item.id)} aria-current={active ? "page" : undefined}
-                className={`flex items-center gap-2.5 px-3 py-2 rounded-md text-sm transition-colors ${active ? "font-bold text-white" : "font-medium text-[#d6deea] hover:text-white hover:bg-white/[0.08]"}`}
+                className={`flex items-center gap-2.5 px-3 py-2 rounded-md text-sm transition-colors ${active ? "font-bold text-white" : "font-medium text-sidebar-muted hover:text-white hover:bg-white/[0.08]"}`}
                 style={active ? { background: "rgba(255,255,255,0.14)" } : undefined}>
                 <span className="grid place-items-center" aria-hidden="true" style={{ opacity: active ? 1 : 0.85 }}>{item.icon}</span>
                 <span className="flex-1 text-left">{item.label}</span>
@@ -4217,11 +4221,11 @@ export default function Dashboard() {
             </span>
             <div className="min-w-0 flex-1">
               <div className="text-[13px] font-semibold text-white truncate">{user?.name ?? "User"}</div>
-              <div className="text-[12px] truncate" style={{ color: '#d6deea' }}>{venueSettings?.name ?? "Your Venue"}</div>
+              <div className="text-[12px] truncate text-sidebar-muted">{venueSettings?.name ?? "Your Venue"}</div>
             </div>
             <button onClick={handleSignOut} aria-label="Sign out" title="Sign out"
               className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors flex-shrink-0">
-              <LogOut className="w-4 h-4" aria-hidden="true" style={{ color: '#d6deea' }} />
+              <LogOut className="w-4 h-4 text-sidebar-muted" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -4751,7 +4755,7 @@ export default function Dashboard() {
                                         <div className="mt-1 empty:hidden"><LeadRowBadges lead={lead} teamById={teamById} /></div>
                                       </div>
                                       {lead.status === 'booked' && (
-                                        <span className="font-sans text-[11px] font-extrabold uppercase tracking-[0.1em] px-2 py-[3px] rounded-[3px] flex-shrink-0" style={{ background: '#e8edf6', color: '#2f5488' }}>BEO</span>
+                                        <span className="font-sans text-[11px] font-extrabold uppercase tracking-[0.1em] px-2 py-[3px] rounded-[3px] flex-shrink-0 bg-sage-tint text-sage-dark">BEO</span>
                                       )}
                                     </div>
                                     {/* Meta — date + guests */}

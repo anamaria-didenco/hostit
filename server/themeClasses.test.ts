@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import ts from "typescript";
-import { contrastRatio, parseColor } from "../shared/contrast";
+import { composite, contrastRatio, parseColor } from "../shared/contrast";
 
 // The old colour classes (.bg-forest, .text-forest, .bg-sage-green,
 // .bg-forest-dark, .bg-sage-tint…) paint the app's headers, nav, buttons and
@@ -249,5 +249,97 @@ describe("text on the scheme-coloured headers", () => {
     for (const f of ["components/DayTitle.tsx", "components/PrintWeekModal.tsx", "pages/Dashboard.tsx", "pages/RunsheetBuilder.tsx"]) expect(files, f).toContain(f);
     expect(found.length).toBeGreaterThan(150);
     expect(headerFailures(found)).toEqual([]);
+  });
+});
+
+// ── The desktop sidebar and the rest of the in-app chrome ───────────────────
+// The sidebar was an inline VenueFlow blue whatever the scheme, and many
+// headers and buttons were bg-[#2f5488]. The sidebar now uses the scheme's own
+// --sidebar colours (the default's is the same blue; every scheme's is dark),
+// and the headers and buttons the scheme's primary.
+
+/** A token from the @theme inline block, e.g. themeToken("color-primary-dark"). */
+function themeToken(name: string): string {
+  const block = /@theme inline\s*\{([^}]*)\}/.exec(CSS)![1];
+  const m = new RegExp(`--${name}\\s*:\\s*([^;]+);`).exec(block);
+  if (!m) throw new Error(`no --${name} in @theme inline`);
+  return m[1].trim();
+}
+const DASHBOARD = readFileSync(new URL("../client/src/pages/Dashboard.tsx", import.meta.url), "utf8");
+const SIDEBAR = DASHBOARD.slice(DASHBOARD.indexOf('<aside aria-label="Main sidebar"'), DASHBOARD.indexOf("</aside>", DASHBOARD.indexOf('<aside aria-label="Main sidebar"')));
+const over = (top: string, bottom: string) => composite(parseColor(top)!, parseColor(bottom)!);
+
+describe("the desktop sidebar follows the colour scheme", () => {
+  it("paints with the scheme's sidebar tokens, not a fixed blue", () => {
+    expect(SIDEBAR.length).toBeGreaterThan(1000);
+    const aside = SIDEBAR.slice(0, SIDEBAR.indexOf(">"));
+    expect(aside).toContain("bg-sidebar");
+    expect(aside).toContain("text-sidebar-foreground");
+    expect(aside).not.toMatch(/style=/);
+    // No fixed hex colour anywhere in it (translucent white/black washes are fine).
+    expect(SIDEBAR).not.toMatch(/#[0-9a-fA-F]{6}\b/);
+    expect(themeToken("color-sidebar-muted")).toContain("var(--sidebar)");
+  });
+
+  for (const [name, t] of schemes) {
+    it(`${name}: every sidebar text, pill, badge and ring reads`, () => {
+      const bg = t.sidebar, fg = t["sidebar-foreground"];
+      const muted = paint(themeToken("color-sidebar-muted"), t);
+      const pill = over("rgba(255,255,255,0.14)", bg);
+      const hover = over("rgba(255,255,255,0.08)", bg);
+      const badge = composite(parseColor("rgba(0,0,0,0.22)")!, pill);
+      const invoiceHover = paint(/hover:bg-\[(color-mix\([^\]]+\))\]/.exec(SIDEBAR)![1].replace(/_/g, " "), t);
+      const ring = paint(/\.vf-sidebar :focus-visible\s*\{\s*outline-color:\s*([^;]+?)\s*!important/.exec(CSS)![1], t);
+      const problems: string[] = [];
+      const need = (f: string | ReturnType<typeof composite>, b: string | ReturnType<typeof composite>, min: number, what: string) => {
+        const r = contrastRatio(f, b);
+        if (r < min) problems.push(`${what}: ${r.toFixed(2)}:1`);
+      };
+      need(fg, bg, 4.5, "sidebar text");
+      need(muted, bg, 4.5, "idle nav item and venue name");
+      need(muted, hover, 3, "idle nav icon under the pointer");
+      need("#ffffff", hover, 4.5, "nav item under the pointer");
+      need("#ffffff", pill, 4.5, "current nav item");
+      need("#ffffff", badge, 4.5, "Enquiries count");
+      need(bg, "#ffffff", 4.5, "INVOICE button");
+      need(bg, invoiceHover, 4.5, "INVOICE button under the pointer");
+      need(ring, bg, 3, "focus ring");
+      expect(problems).toEqual([]);
+    });
+  }
+});
+
+describe("the primary dark shade", () => {
+  it("is the same shade as .bg-forest-dark", () => {
+    expect(themeToken("color-primary-dark")).toBe(rule(".bg-forest-dark"));
+  });
+  for (const [name, t] of schemes) {
+    it(`${name}: carries text on a primary tint, and white on it`, () => {
+      const dark = paint(themeToken("color-primary-dark"), t);
+      for (const pct of [5, 8, 10]) {
+        const tint = over(`color-mix(in oklab, ${t.primary} ${pct}%, transparent)`, "#ffffff");
+        expect(contrastRatio(dark, tint), `text-primary-dark on bg-primary/${pct}`).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(contrastRatio("#ffffff", dark)).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+});
+
+describe("no in-app screen paints fixed VenueFlow blue chrome", () => {
+  // The sign-in, sign-up, home and embed-docs pages are VenueFlow's own, shown
+  // before a venue (and its scheme) is known. StatusManager's "VenueFlow" is a
+  // status colour a venue can pick, not chrome.
+  const ALLOWED = new Set(["pages/Login.tsx", "pages/Signup.tsx", "pages/Home.tsx", "pages/EmbedDocs.tsx", "components/StatusManager.tsx"]);
+  it("uses the scheme's classes instead of bg-[#2f5488] and friends", () => {
+    const blue = /(?:bg|text|border|ring|outline|accent|fill|stroke|shadow)-\[[^\]]*#(?:2f5488|1f3a63|25426c|264469|e8edf6|6b98e7|bcd2f2|eef2f8|d6deea|f3f6fb|a9c8f2)[^\]]*\]/gi;
+    const files = [...tsxFiles(SRC), join(SRC, "lib/sessionExpiry.ts")];
+    const found: string[] = [];
+    for (const f of files) {
+      const rel = f.slice(SRC.length + 1);
+      if (ALLOWED.has(rel)) continue;
+      const src = readFileSync(f, "utf8");
+      for (const m of src.matchAll(blue)) found.push(`${rel}: ${m[0]}`);
+    }
+    expect(found).toEqual([]);
   });
 });

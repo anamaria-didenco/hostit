@@ -136,7 +136,7 @@ function RevenueGoalCard({ year, monthlyRevenue }: { year: number; monthlyRevenu
         {!editingGoal ? (
           <button
             onClick={() => { setGoalInput(String(goalAmount)); setEditingGoal(true); }}
-            className="font-bebas tracking-widest text-xs text-burgundy border border-[#2f5488]/40 hover:bg-[#2f5488]/5 px-3 min-h-[32px]"
+            className="font-bebas tracking-widest text-xs text-burgundy border border-primary/40 hover:bg-primary/5 hover:text-primary-dark px-3 min-h-[32px]"
           >
             {goalAmount > 0 ? "EDIT GOAL" : "+ SET GOAL"}
           </button>

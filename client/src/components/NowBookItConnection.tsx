@@ -290,8 +290,8 @@ export default function NowBookItConnection({ openSignal = 0, returnFocusRef }: 
     <section aria-labelledby={`${uid}-title`} className="dante-card overflow-hidden">
       <div className="p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0 flex-1 basis-64">
-          <div className="w-10 h-10 rounded bg-[#e8f0fb] flex items-center justify-center flex-shrink-0" aria-hidden="true">
-            <span className="font-bebas text-[#2f5488] text-sm tracking-wider">NBI</span>
+          <div className="w-10 h-10 rounded bg-sage-tint flex items-center justify-center flex-shrink-0" aria-hidden="true">
+            <span className="font-bebas text-sage-dark text-sm tracking-wider">NBI</span>
           </div>
           <div className="min-w-0">
             <h2 id={`${uid}-title`} className="font-cormorant font-semibold text-base text-ink">Now Book It</h2>
@@ -381,7 +381,7 @@ export default function NowBookItConnection({ openSignal = 0, returnFocusRef }: 
 
           <label htmlFor={`${uid}-uat`} className="flex items-start gap-3 cursor-pointer min-h-[44px] py-1">
             <input id={`${uid}-uat`} type="checkbox" checked={uat} onChange={e => setUat(e.target.checked)}
-              aria-labelledby={`${uid}-uat-name`} aria-describedby={`${uid}-uat-help`} className="w-5 h-5 mt-0.5 accent-[#2f5488] flex-shrink-0" />
+              aria-labelledby={`${uid}-uat-name`} aria-describedby={`${uid}-uat-help`} className="w-5 h-5 mt-0.5 accent-primary flex-shrink-0" />
             <span>
               <span id={`${uid}-uat-name`} className="font-dm text-sm text-ink">Use Now Book It's test system</span>
               <span id={`${uid}-uat-help`} className={`${HELP} block`}>For trying things out without touching your real diary. Test-system keys come from Now Book It separately.</span>
@@ -394,7 +394,7 @@ export default function NowBookItConnection({ openSignal = 0, returnFocusRef }: 
               {saveKey.isPending ? "Saving…" : "Save"}
             </button>
             <button type="button" onClick={runTest} disabled={busy || !conn.keySaved}
-              className={`${BTN} border border-[#2f5488] text-[#2f5488] hover:bg-[#2f5488]/10`}>
+              className={`${BTN} border border-primary text-primary hover:bg-primary/10 hover:text-primary-dark`}>
               {test.isPending ? "Testing…" : "Test connection"}
             </button>
             {canCancelSetup && (
@@ -521,7 +521,7 @@ export default function NowBookItConnection({ openSignal = 0, returnFocusRef }: 
                   onChange={() => chooseMode(value)}
                   aria-labelledby={`${uid}-mode-${value}-name`}
                   aria-describedby={`${uid}-mode-${value}-help${value === "preview" && previewStuck ? ` ${uid}-mode-warn` : ""}`}
-                  className="w-5 h-5 mt-0.5 accent-[#2f5488] flex-shrink-0" />
+                  className="w-5 h-5 mt-0.5 accent-primary flex-shrink-0" />
                 <span className="min-w-0">
                   <span id={`${uid}-mode-${value}-name`} className="font-dm text-sm font-semibold text-ink">{label}</span>
                   <span id={`${uid}-mode-${value}-help`} className={`${HELP} block`}>{help}</span>

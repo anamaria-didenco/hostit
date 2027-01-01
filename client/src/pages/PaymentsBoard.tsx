@@ -1220,7 +1220,7 @@ function EventRow({ row, group, onFood, onDrinks, onDeposit, onOpen, onRecord, o
       {selectable && (
         <label className="flex items-center justify-center w-11 flex-shrink-0 cursor-pointer" title="Tick to mark settled">
           <input type="checkbox" checked={!!selected} onChange={onSelect} disabled={busy}
-            aria-label={`Tick ${row.name} to mark settled`} className="w-4 h-4 accent-[#2f5488]" />
+            aria-label={`Tick ${row.name} to mark settled`} className="w-4 h-4 accent-primary" />
         </label>
       )}
       {!selectable && gutter && <span className="hidden lg:block w-11 flex-shrink-0" aria-hidden="true" />}

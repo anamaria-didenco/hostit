@@ -46,6 +46,13 @@
      navy headers compile. Without it those classes produced no CSS and the
      subtitles and close icons fell back to dark ink on navy (about 2:1). */
   --color-cream: #fffdf9;
+  /* The scheme's primary taken 22% toward black (as .bg-forest-dark), for
+     hover on primary buttons and for primary-coloured text on a tint, where
+     plain primary only reaches 4.2:1 in Seafoam. */
+  --color-primary-dark: color-mix(in oklab, var(--primary) 78%, black);
+  /* The desktop sidebar's quieter text (idle nav items, the venue name): its
+     foreground a little toward its background, ~#d6deea in the default. */
+  --color-sidebar-muted: color-mix(in oklab, var(--sidebar-foreground) 88%, var(--sidebar));
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────
@@ -1288,22 +1295,24 @@
    ═══════════════════════════════════════════════════════════════════════════ */
 
 /* Always-visible keyboard focus (keyboard only — pointer users keep the clean
-   editorial look). Blue is the brand "ink"; the deep-blue sidebar gets a light
+   editorial look). Blue is the brand "ink"; the dark sidebar gets a light
    ring since a dark ring is invisible on it. !important so it wins over the
    many `focus:outline-none` utilities scattered through the app. */
 :focus-visible {
   outline: 2px solid var(--ring) !important;
   outline-offset: 2px !important;
 }
-.vf-sidebar :focus-visible { outline-color: #a9c8f2 !important; }
+/* The desktop sidebar is the scheme's --sidebar colour, dark in every scheme:
+   a pale wash of it, as on the headers below. */
+.vf-sidebar :focus-visible { outline-color: color-mix(in oklab, var(--sidebar) 15%, white) !important; }
 /* A light ring inside the dark headers of dialogs, drawers and toolbars,
    where the scheme's own ring measured 1.4:1: a pale wash of the scheme's
    colour, at least 4:1 on its headers in every scheme. A control on a light
    panel inside one of them keeps the normal ring. */
-:is(.bg-forest, .bg-forest-dark, .bg-sage-green, .bg-sage-dark, .bg-ink, .bg-\[\#2f5488\], .bg-\[\#1f3a63\]) :focus-visible {
+:is(.bg-forest, .bg-forest-dark, .bg-sage-green, .bg-sage-dark, .bg-primary, .bg-primary-dark, .bg-ink, .bg-\[\#2f5488\], .bg-\[\#1f3a63\]) :focus-visible {
   outline-color: color-mix(in oklab, var(--primary) 15%, white) !important;
 }
-:is(.bg-forest, .bg-forest-dark, .bg-sage-green, .bg-sage-dark, .bg-ink, .bg-\[\#2f5488\], .bg-\[\#1f3a63\]) :is(.bg-white, .bg-cream, .bg-card, .bg-background, .bg-popover, .bg-linen) :focus-visible {
+:is(.bg-forest, .bg-forest-dark, .bg-sage-green, .bg-sage-dark, .bg-primary, .bg-primary-dark, .bg-ink, .bg-\[\#2f5488\], .bg-\[\#1f3a63\]) :is(.bg-white, .bg-cream, .bg-card, .bg-background, .bg-popover, .bg-linen) :focus-visible {
   outline-color: var(--ring) !important;
 }
 

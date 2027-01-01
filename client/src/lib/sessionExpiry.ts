@@ -304,7 +304,7 @@ export function SignedOutBanner() {
       h("p", { className: "font-semibold" }, signedOut ? "You've been signed out" : "Signed in again. You can save now."),
       signedOut && h("p", { className: "mt-1" }, "What you've typed is still here. Sign in again in a new tab, then come back to this one and save."),
       h("div", { className: "mt-2 flex flex-wrap items-center gap-3" },
-        signedOut && h("a", { href: getLoginUrl(), target: "_blank", rel: "noopener", className: "font-semibold text-forest underline" + (copyFocused && dialog ? " outline-2 outline-offset-2 outline-[#2f5488]" : "") }, "Sign in (opens a new tab)"),
+        signedOut && h("a", { href: getLoginUrl(), target: "_blank", rel: "noopener", className: "font-semibold text-forest underline" + (copyFocused && dialog ? " outline-2 outline-offset-2 outline-primary" : "") }, "Sign in (opens a new tab)"),
         h("button", { type: "button", onClick: () => setNotice(null), className: "text-ink/70 underline" }, "Dismiss"),
       ),
     ),

@@ -28,7 +28,7 @@ function Toggle({ on, onChange, label, disabled }: { on: boolean; onChange: (v: 
       onClick={() => onChange(!on)}
       className="flex items-center gap-2 shrink-0 rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 disabled:opacity-50"
     >
-      <span aria-hidden="true" className="relative inline-block w-9 h-5 rounded-full transition-colors" style={{ background: on ? "#2f5488" : "#d6d0c4" }}>
+      <span aria-hidden="true" className="relative inline-block w-9 h-5 rounded-full transition-colors" style={{ background: on ? "var(--primary)" : "#d6d0c4" }}>
         <span className="absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all" style={{ left: on ? 18 : 2 }} />
       </span>
       <span aria-hidden="true" className="font-bebas text-[11px] text-ink w-7 text-left">{on ? "On" : "Off"}</span>
