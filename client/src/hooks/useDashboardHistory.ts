@@ -36,7 +36,7 @@ export function useDashboardHistory<T extends string>(opts: {
   setTab: (t: T) => void;
   /** Map ?tab= to a tab this user may see (null: unknown value). */
   normalizeTab: (raw: string | null) => T | null;
-  /** False for tabs that redirect elsewhere (pipeline, or any tab for staff): they never get an entry. */
+  /** False for tabs that redirect elsewhere (any tab but Calendar and Tasks for staff): they never get an entry. */
   isTabAllowed: (t: T) => boolean;
   drawer: DrawerRef;
   closeDrawer: () => void;

@@ -15,7 +15,6 @@ import {
   firstResponseTimes, isImportedBooking, leadOutcome, bookedLeadIds, median, pipelineByStage,
   presetRange, tally, timeToBook,
 } from "../shared/conversion";
-import { lostReasonsByLead } from "./lostReasons";
 
 export const DEFAULT_TZ = "Pacific/Auckland";
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
@@ -107,18 +106,15 @@ export async function buildConversionReport(ownerId: number, input?: PeriodInput
   const replyMs = Array.from(replies.values());
   const med = median(replyMs);
 
-  // Lost reasons — only when the column exists (see lostReasons.ts).
-  let lostReasons: Array<{ reason: string | null; count: number }> | null = null;
-  const reasons = await lostReasonsByLead(ownerId);
-  if (reasons) {
-    const counts = new Map<string | null, number>();
-    for (const l of cohort) {
-      if (leadOutcome(l, booked) !== "lost") continue;
-      const r = reasons.get(l.id)?.trim() || null;
-      counts.set(r, (counts.get(r) ?? 0) + 1);
-    }
-    lostReasons = Array.from(counts, ([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count);
+  // Why the lost enquiries in the period were lost (leads.lostReason).
+  const lostCounts = new Map<string | null, number>();
+  for (const l of cohort) {
+    if (leadOutcome(l, booked) !== "lost") continue;
+    const r = l.lostReason?.trim() || null;
+    lostCounts.set(r, (lostCounts.get(r) ?? 0) + 1);
   }
+  const lostReasons: Array<{ reason: string | null; count: number }> | null =
+    Array.from(lostCounts, ([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count);
 
   return {
     period: { from: period.from, to: period.to, today: period.today, tz },

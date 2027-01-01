@@ -319,6 +319,9 @@ export function backfillTickReason(status: string | null | undefined): string {
  * The venue is marked done (REPLIED_BACKFILL_KEY) only after a pass with no
  * errors, so a failed run tries again; a re-run changes nothing new either
  * way. Returns how many tasks were ticked.
+ *
+ * It has done its job and no longer runs as a daily job; it is kept for its
+ * tests (venueReply.integration.test.ts).
  */
 export async function backfillRepliedRuleTasks(onlyOwnerId?: number): Promise<number> {
   let ticked = 0;
@@ -392,7 +395,4 @@ export async function backfillRepliedRuleTasks(onlyOwnerId?: number): Promise<nu
 
 export function registerAutomatedTaskJobs() {
   registerJob("automated-tasks:days-before-event", 60 * 60 * 1000, async () => { await sweepDaysBeforeEvent(); });
-  // A one-off per venue (see backfillRepliedRuleTasks); checked daily so a
-  // run that failed tries again.
-  registerJob("automated-tasks:replied-backfill", 24 * 60 * 60 * 1000, async () => { await backfillRepliedRuleTasks(); }, 60_000);
 }

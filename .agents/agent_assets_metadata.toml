@@ -1,8 +1,0 @@
-uploads = []
-generated = []
-
-[[outputs]]
-id = "tta4vTLv4dbTIjpwIXBr2"
-uri = "file://docs/API_REFERENCE.md"
-type = "text"
-title = "VenueFlow API Reference (for Claude)"

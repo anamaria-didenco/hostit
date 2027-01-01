@@ -4,7 +4,6 @@ import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
 import InstallAppHint from "@/components/InstallAppHint";
 import { Button } from "@/components/ui/button";
-import { SectionHead } from "@/components/ui/section-head";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -13,9 +12,9 @@ import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover
 import {
   LayoutDashboard, Users, FileText, Calendar, Settings, ChevronLeft, ChevronRight, ChevronDown, ChevronUp,
   Plus, Search, ExternalLink, MessageSquare, TrendingUp, CheckCircle, Clock, Copy,
-  ChefHat, UtensilsCrossed, Wine, Trash2, Pencil, Mail, Send,
-  BarChart2, DollarSign, X, MapPin, LayoutGrid, Camera, Eye, EyeOff, Grid, Image as ImageIcon, Edit2,
-  ArrowUpDown, CreditCard, AlertCircle, Upload, List, Columns, MoveUp, MoveDown, Lock, Type,
+  UtensilsCrossed, Trash2, Pencil, Mail, Send,
+  BarChart2, DollarSign, X, MapPin, LayoutGrid, Eye, EyeOff, Grid, Image as ImageIcon, Edit2,
+  ArrowUpDown, AlertCircle, Upload, List, Columns, MoveUp, MoveDown, Lock, Type,
   SlidersHorizontal, GripVertical, Bell, Paperclip, Download, Printer, CheckSquare,
   Link as LinkIcon, LogOut, MoreHorizontal, Ban, RotateCcw, ArrowLeft, User as UserIcon, Phone, Building2
 } from "lucide-react";
@@ -38,18 +37,17 @@ import EmailTemplatesSettings from "@/components/EmailTemplatesSettings";
 import LeadClientPanel, { LeadRowBadges } from "@/components/LeadClientPanel";
 import WinBackPanel from "@/components/WinBackPanel";
 import CsvImportModal from "@/components/CsvImportModal";
-import StatusManager, { parseCustomStatuses, getStatusClasses, getStatusCalClasses, getStatusBarClasses, getStatusDayClasses, COLOR_PRESETS, type StatusDef } from "@/components/StatusManager";
+import StatusManager, { parseCustomStatuses, COLOR_PRESETS } from "@/components/StatusManager";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
 import TasksPage from "@/pages/Tasks";
 import ReportsPage from "@/pages/Reports";
 import PaymentsBoard from "@/pages/PaymentsBoard";
-import NeedsYouToday from "@/components/NeedsYouToday";
 // Kept off the OverviewParts import line further down, which other branches edit.
 import { OverviewTasks } from "@/components/OverviewParts";
 import EnquiryListC from "@/components/EnquiryListC";
 import EnquiryFilterBar from "@/components/EnquiryFilterBar";
 import EnquiryDrawerExtras from "@/components/EnquiryDrawerExtras";
-import { type UpcomingEventRow } from "@/components/TodayPanel";
+import { type UpcomingEventRow } from "@/components/OverviewParts";
 import XeroSettingsCard from "@/components/XeroSettingsCard";
 import NowBookItConnection from "@/components/NowBookItConnection";
 import NbiEventPanel, { NbiEventNotice, nbiPanelId } from "@/components/NbiEventPanel";
@@ -63,10 +61,9 @@ import FollowUpSettings from "@/components/FollowUpSettings";
 import { LeadResponseInfo } from "@/components/LeadResponseInfo";
 import InboxSettingsCard from "@/components/InboxSettingsCard";
 import LeadConversation, { ClientWroteChip, useReplyStatus, type buildReply } from "@/components/LeadConversation";
-import { eventFormatLabel, budgetRangeLabel } from "@shared/formFields";
 import { PARTIAL_LEAD_NOTE } from "@shared/leadConstants";
 import { DEFAULT_PROPOSAL_TEMPLATE, PROPOSAL_SCALAR_TOKENS, PROPOSAL_BLOCK_TOKENS } from "@shared/proposalTemplate";
-import { leadFollowUpState, leadDatePassed, followUpDateArrived, CLOSED_LEAD_STATUSES as CLOSED_FOLLOWUP_STATUSES } from "@shared/followUp";
+import { leadFollowUpState, followUpDateArrived, CLOSED_LEAD_STATUSES as CLOSED_FOLLOWUP_STATUSES } from "@shared/followUp";
 import { awaitingVenue } from "@shared/needsReply";
 import MarkReplied, { type MarkRepliedResult } from "@/components/MarkReplied";
 import { replyOutcomeText } from "@shared/replyOutcome";
@@ -76,7 +73,6 @@ import { signatureProfiles, defaultSignatureId, effectiveFromName, signatureLabe
 import { contrastRatio, readableOn } from "@shared/contrast";
 import { monthGridTarget, monthGridDefaultDay, inShownMonth, monthCellLabel, friendlyDay, statusWords } from "@shared/monthGrid";
 import { statusBandFontSize } from "@shared/statusBandFit";
-import { CalendarStatusIcon } from "@/components/CalendarStatusIcon";
 import { enquirySignal } from "@shared/enquirySignal";
 import { parseTaskRules, describeTaskRule, defaultDoneWhenReplied, newTaskRuleId, replaceTaskRule, taskRuleFormValues, taskRuleKey, BOOKED_STATUSES, FUNCTION_PACK_STATUS, TASK_RULE_TRIGGERS } from "@shared/automatedTasks";
 import { DEFAULT_FORM_SUCCESS_MESSAGE, DEFAULT_LEAD_FORM_SUBTITLE, DEFAULT_AUTO_REPLY_INTRO } from "@shared/enquiryCopy";
@@ -99,14 +95,13 @@ import { savedToastLabel } from "@/lib/editToast";
 import ProposalEmailSettings from "@/components/ProposalEmailSettings";
 import { FOOD_BILLING_OPTIONS, DRINKS_BILLING_OPTIONS, DEPOSIT_APPLIED_OPTIONS, BILLING_CUSTOM_MAX } from "@shared/billingTerms";
 import { ClashDialogHost, promptClashOverride, getClashes } from "@/components/ClashDialog";
-import { HoldPanel, HoldTag, DateClashChip, DoubleBookedTag, holdState, fmtHoldDay } from "@/components/DateHold";
+import { HoldPanel, DoubleBookedTag, holdState, fmtHoldDay } from "@/components/DateHold";
 import GlobalFinder from "@/components/GlobalFinder";
 import EventSearchResults from "@/components/EventSearchResults";
-import MovedNote from "@/components/MovedNote";
 import { useNow } from "@/hooks/useNow";
 import { useEnquiryListState } from "@/hooks/useEnquiryListState";
 import {
-  EMPTY_FILTERS, LIST_PARAM_KEYS, activeCount, boardRows, effectiveView, enrichRows, keptPlace, listRows, shownListKey, viewCounts, viewDefaultSort,
+  EMPTY_FILTERS, LIST_PARAM_KEYS, activeCount, boardRows, effectiveView, enrichRows, keptPlace, shownListKey, viewCounts,
   type EnquiryFilters, type EnquiryView, type KeptPlace, type LeadLike, type ListCtx, type ListLayout, type ListRow,
 } from "@shared/enquiryFilters";
 import { LaneDot } from "@/components/EnquiryRow";
@@ -114,6 +109,7 @@ import { LANE_INK, LANE_MARK, rowLane } from "@shared/enquiryLane";
 import { statusPalette } from "@shared/statusPalette";
 import { singleKeyShortcutAllowed, readCalendarShortcutsOn, writeCalendarShortcutsOn } from "@/lib/shortcutGuard";
 import { useDashboardHistory } from "@/hooks/useDashboardHistory";
+import { settingsSectionAllowed } from "@/lib/settingsSections";
 
 // ─── Contact Form Config ─────────────────────────────────────────────────────
 import { formFieldNames, mergeFormFields, type FormFieldDef } from "@shared/formFields";
@@ -134,15 +130,6 @@ const FORM_FONTS = [
   { key: 'serif', label: 'Elegant', sub: 'Georgia / Serif' },
   { key: 'cormorant', label: 'Classic', sub: 'Cormorant Garamond' },
   { key: 'dm', label: 'Refined', sub: 'DM Serif Display' },
-];
-
-const PIPELINE_STAGES = [
-  { key: "new", label: "NEW", color: "border-amber-400 bg-amber-100 text-amber-900" },
-  { key: "contacted", label: "CONTACTED", color: "border-sky-400 bg-sky-100 text-sky-800" },
-  { key: "proposal_sent", label: "PROPOSAL SENT", color: "border-blue-600 bg-blue-100 text-blue-900" },
-  { key: "negotiating", label: "NEGOTIATING", color: "border-orange-400 bg-orange-100 text-orange-800" },
-  { key: "booked", label: "CONFIRMED", color: "border-blue-500 bg-blue-100 text-blue-800" },
-  { key: "lost", label: "LOST", color: "border-stone-400 bg-stone-200 text-stone-700" },
 ];
 
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
@@ -320,18 +307,6 @@ function KanbanSettingsDialog({
   );
 }
 
-
-// ── Helper: redirects the "menu" top-level tab to Settings > Menu & Catalogue ──
-function MenuTabRedirect({ setTab, setSettingsSubTab }: {
-  setTab: (t: "settings") => void;
-  setSettingsSubTab: (t: "menu") => void;
-}) {
-  useEffect(() => {
-    setTab("settings");
-    setSettingsSubTab("menu");
-  }, []);
-  return null;
-}
 
 // ── API Tokens (Claude / MCP integration) ────────────────────────────────
 function ApiTokensSection() {
@@ -922,25 +897,28 @@ export default function Dashboard() {
     try { await logout(); } catch { /* session already gone — fall through */ }
     window.location.href = "/login";
   };
-  type DashTab = "overview"|"enquiries"|"pipeline"|"calendar"|"menu"|"settings"|"tasks"|"reports"|"payments";
-  type SettingsSubTab = "venue"|"brand-pack"|"lead-form"|"integrations"|"menu"|"templates"|"email"|"staff-emails"|"automated-tasks"|"taxes"|"team"|"billing"|"group-settings"|"profile"|"email-settings"|"floor-plans"|"statuses"|"waitlist"|"follow-ups";
+  type DashTab = "overview"|"enquiries"|"calendar"|"settings"|"tasks"|"reports"|"payments";
+  type SettingsSubTab = "venue"|"brand-pack"|"lead-form"|"integrations"|"menu"|"templates"|"email"|"staff-emails"|"automated-tasks"|"taxes"|"team"|"floor-plans"|"statuses"|"waitlist"|"follow-ups";
   // "expressbook" is left out on purpose: the feature is unfinished, so an
   // old ?tab=expressbook link falls back to the overview.
   // "contacts" and "expressbook" are gone: Contacts was an empty, unlinked
   // list (repeat clients show on their enquiries instead) and Express Book is
   // unfinished. Old links fall back to the overview.
-  const DASH_TABS: readonly DashTab[] = ["overview","enquiries","pipeline","calendar","menu","settings","tasks","reports","payments"];
-  const SETTINGS_SUB_TABS: readonly SettingsSubTab[] = ["venue","brand-pack","lead-form","integrations","menu","templates","email","staff-emails","automated-tasks","taxes","team","group-settings","floor-plans","statuses","waitlist","follow-ups"];
-  // "profile" and "email-settings" are mock-ups whose buttons do nothing, so
-  // they're no longer reachable by URL (?sub=profile falls back to Venue).
+  const DASH_TABS: readonly DashTab[] = ["overview","enquiries","calendar","settings","tasks","reports","payments"];
+  const SETTINGS_SUB_TABS: readonly SettingsSubTab[] = ["venue","brand-pack","lead-form","integrations","menu","templates","email","staff-emails","automated-tasks","taxes","team","floor-plans","statuses","waitlist","follow-ups"];
+  // Any other ?sub= value (old mock-ups such as group-settings or profile)
+  // falls back to Venue.
   const isDashTab = (v: string | null): v is DashTab => v !== null && (DASH_TABS as readonly string[]).includes(v);
+  // Old links: ?tab=pipeline was the Enquiries board and ?tab=menu was
+  // Settings > Menu & Catalogue. Mapped here, in one place.
+  const legacyTab = (v: string | null): DashTab | null => v === "pipeline" ? "enquiries" : v === "menu" ? "settings" : null;
   const isSettingsSubTab = (v: string | null): v is SettingsSubTab => v !== null && (SETTINGS_SUB_TABS as readonly string[]).includes(v);
   const _qp = new URLSearchParams(window.location.search);
   const _rawTab = _qp.get('tab');
   const _rawSub = _qp.get('sub');
-  const _initTab: DashTab = isDashTab(_rawTab) ? (_rawTab === "pipeline" ? "enquiries" : _rawTab) : "overview";
+  const _initTab: DashTab = legacyTab(_rawTab) ?? (isDashTab(_rawTab) ? _rawTab : "overview");
   // (staff are redirected off restricted tabs by the effect below)
-  const _initSubTab: SettingsSubTab = isSettingsSubTab(_rawSub) ? _rawSub : "venue";
+  const _initSubTab: SettingsSubTab = _rawTab === "menu" ? "menu" : isSettingsSubTab(_rawSub) ? _rawSub : "venue";
   const [tab, setTab] = useState<DashTab>(_initTab);
   // A staff login can only use the calendar and tasks; anything else (including
   // a bookmarked ?tab=payments URL) lands on the calendar. The server refuses
@@ -948,23 +926,18 @@ export default function Dashboard() {
   useEffect(() => {
     if (isStaff && tab !== "calendar" && tab !== "tasks") setTab("calendar");
   }, [isStaff, tab]);
-  // The standalone Pipeline tab was folded into Enquiries (its kanban view);
-  // redirect any bookmarked ?tab=pipeline so it doesn't land on a blank screen.
-  useEffect(() => {
-    if (tab === "pipeline") setTab("enquiries");
-  }, [tab]);
   const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>(_initSubTab);
   // Integrations: the "New API connection" button opens the key set-up form.
   const [newApiConnection, setNewApiConnection] = useState(0);
   const newApiConnectionRef = useRef<HTMLButtonElement>(null);
-  // A manager (or any non-account-manager) who lands on an owner-only sub-tab —
-  // e.g. a bookmarked ?sub=integrations — is moved to Venue, so the sidebar and
-  // the panel never disagree. The server refuses those calls regardless.
+  // A sub-tab this login can't open (e.g. a bookmarked ?sub=integrations for
+  // a manager) is moved to Venue, so the sidebar and the panel never
+  // disagree (lib/settingsSections.ts).
   useEffect(() => {
-    if (!canManageAccount && (settingsSubTab === "brand-pack" || settingsSubTab === "team" || settingsSubTab === "integrations")) {
+    if (!settingsSectionAllowed(settingsSubTab, SETTINGS_SUB_TABS, { canManageAccount, role: user?.role })) {
       setSettingsSubTab("venue");
     }
-  }, [canManageAccount, settingsSubTab]);
+  }, [canManageAccount, settingsSubTab, user?.role]);
   // A second URL param picks the section WITHIN a settings tab (Venue's
   // Spaces, Menu's catalogue), so a deep link like ?sub=venue&stab=spaces
   // lands on the right section instead of the tab's default.
@@ -1575,9 +1548,6 @@ export default function Dashboard() {
   const [quickCreateForm, setQuickCreateForm] = useState({ firstName: '', lastName: '', eventType: '', eventTime: '', guestCount: '', notes: '', status: 'new' as 'new' | 'contacted' | 'booked', spaceName: '' });
   const quickCreateFormId = useId();
   const [quickCreateSpaceError, setQuickCreateSpaceError] = useState(false);
-  const [widgetEditMode, setWidgetEditMode] = useState(false);
-  const [widgetOrder, setWidgetOrder] = useState<string[]>(["stats", "calendar", "enquiries"]);
-  const [hiddenWidgets, setHiddenWidgets] = useState<Set<string>>(new Set());
   const [showStatsCustomize, setShowStatsCustomize] = useState(false);
   const [hiddenStats, setHiddenStats] = useState<Set<string>>(() => {
     try { return new Set(JSON.parse(localStorage.getItem('vfhq_hidden_stats') ?? '[]')); } catch { return new Set(); }
@@ -1590,7 +1560,6 @@ export default function Dashboard() {
     if (tab !== "tasks") setTasksOpenFilter(undefined);
     if (tab !== "payments") setPaymentsOpenFilter(undefined);
   }, [tab]);
-  const [widgetSizes, setWidgetSizes] = useState<Record<string, 'half' | 'full'>>({});
   const [collapsedInboxSections, setCollapsedInboxSections] = useState<Set<string>>(new Set());
   const [showAddLead, setShowAddLead] = useState(false);
   const [spendSectionOpen, setSpendSectionOpen] = useState(false);
@@ -1637,31 +1606,6 @@ export default function Dashboard() {
 
   // One-tap follow-up: email the enquirer a nudge and push the next follow-up
   // out a week (so the lead leaves the "needs follow-up" list).
-  const sendFollowUp = trpc.leads.sendFollowUp.useMutation({
-    onSuccess: (res: any, vars) => {
-      if (res?.sent) {
-        const next = res.nextFollowUp ? new Date(res.nextFollowUp).toLocaleDateString('en-NZ', { weekday: 'short', day: 'numeric', month: 'short' }) : null;
-        toast.success(`Follow-up sent to ${res.to} and logged on the enquiry.${next ? ` Next follow-up: ${next}.` : ''}`);
-        refetchLeads();
-        utils.dashboard.invalidate();
-        utils.followUps.leadStatus.invalidate();
-        utils.inbox.invalidate();
-        utils.leads.getActivity.invalidate({ leadId: vars.leadId });
-        const patch = (prev: any) => prev && prev.id === vars.leadId
-          ? { ...prev, followUpDate: res.nextFollowUp ?? prev.followUpDate, lastActivityAt: new Date(), ...(res.statusAdvanced ? { status: 'contacted', respondedAt: prev.respondedAt ?? new Date() } : {}) }
-          : prev;
-        setSelectedLead(patch);
-        setSelectedBooking((prev: any) => prev?._isLead ? patch(prev) : prev);
-      } else {
-        toast.error(
-          res?.reason === 'smtp_not_configured' ? 'Set up your email (SMTP) in Settings first, then you can send follow-ups.'
-          : res?.reason === 'no_client_email' ? 'This enquiry has no email address on file.'
-          : 'Could not send the follow-up — please try again.'
-        );
-      }
-    },
-    onError: () => toast.error('Could not send the follow-up — please try again.'),
-  });
 
   // ── In-app new enquiry notifications ──────────────────────────────────────
   const knownMaxLeadId = useRef<number | null>(null);
@@ -1775,14 +1719,6 @@ export default function Dashboard() {
       case 'conversion_rate': return setTab('reports');
     }
   };
-  const { data: selectedLeadActivity } = trpc.leads.getActivity.useQuery(
-    { leadId: selectedLead?.id ?? 0 },
-    { enabled: !!selectedLead?.id }
-  );
-  const { data: selectedLeadRunsheets } = trpc.runsheets.list.useQuery(
-    { leadId: selectedLead?.id ?? 0 },
-    { enabled: !!selectedLead?.id }
-  );
   const drawerLeadId = selectedBooking?._isLead ? selectedBooking.id : null;
   // The enquiry's status as the server has it (the drawer flips its own copy
   // the moment you pick one, before the change has actually gone through).
@@ -1947,9 +1883,7 @@ export default function Dashboard() {
     const TAB_TITLES: Record<DashTab, string> = {
       overview: "Dashboard",
       enquiries: "Enquiries",
-      pipeline: "Pipeline",
       calendar: "Calendar",
-      menu: "Menu",
       settings: "Settings",
       tasks: "Tasks",
       reports: "Reports",
@@ -2126,44 +2060,7 @@ export default function Dashboard() {
   const editDayTitle = isStaff ? undefined : (dateStr: string) => setEditingDayTitle(dateStr);
 
 
-  // ── Widget layout preferences ──────────────────────────────────────────
-  const { data: userPrefs } = trpc.userPreferences.get.useQuery(undefined, {
-    enabled: !!user?.id,
-  });
-  // Load saved layout when prefs arrive
-  const prefsLoaded = useRef(false);
   const suppressStatusToast = useRef(false);
-  useEffect(() => {
-    if (userPrefs && !prefsLoaded.current) {
-      prefsLoaded.current = true;
-      const layout = userPrefs.dashboardLayout as any;
-      if (layout?.widgetOrder?.length) setWidgetOrder(layout.widgetOrder);
-      if (layout?.hiddenWidgets?.length) setHiddenWidgets(new Set(layout.hiddenWidgets));
-      if (layout?.widgetSizes) setWidgetSizes(layout.widgetSizes);
-    }
-  }, [userPrefs]);
-  const saveLayout = trpc.userPreferences.save.useMutation();
-
-  function handleWidgetOrderChange(newOrder: string[]) {
-    setWidgetOrder(newOrder);
-    saveLayout.mutate({ widgetOrder: newOrder, hiddenWidgets: Array.from(hiddenWidgets), widgetSizes });
-  }
-  function handleToggleHidden(id: string) {
-    setHiddenWidgets(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      saveLayout.mutate({ widgetOrder: widgetOrder, hiddenWidgets: Array.from(next), widgetSizes });
-      return next;
-    });
-  }
-  function handleToggleWidgetSize(id: string) {
-    setWidgetSizes(prev => {
-      const current = prev[id] ?? 'half';
-      const next = { ...prev, [id]: current === 'half' ? 'full' as const : 'half' as const };
-      saveLayout.mutate({ widgetOrder, hiddenWidgets: Array.from(hiddenWidgets), widgetSizes: next });
-      return next;
-    });
-  }
 
   // A guest change reaches the run sheet; offer to update its food too.
   const offerFoodRescale = useFoodRescaleOffer();
@@ -2835,8 +2732,11 @@ export default function Dashboard() {
   useDashboardHistory<DashTab>({
     tab,
     setTab,
-    normalizeTab: raw => !isDashTab(raw) ? null : raw === "pipeline" ? "enquiries" : isStaff && raw !== "calendar" && raw !== "tasks" ? "calendar" : raw,
-    isTabAllowed: t => t !== "pipeline" && (!isStaff || t === "calendar" || t === "tasks"),
+    normalizeTab: raw => {
+      const t = legacyTab(raw) ?? (isDashTab(raw) ? raw : null);
+      return t && isStaff && t !== "calendar" && t !== "tasks" ? "calendar" : t;
+    },
+    isTabAllowed: t => !isStaff || t === "calendar" || t === "tasks",
     drawer: selectedBooking
       ? { kind: selectedBooking._isLead ? "lead" : "booking", id: selectedBooking.id }
       : selectedLead ? { kind: "lead", id: selectedLead.id } : null,
@@ -3368,19 +3268,6 @@ export default function Dashboard() {
     onSuccess: async (_r, vars) => { await refetchChecklistTemplates(); closeTemplateEdit(vars.id); toast.success("Template saved"); },
     onError: () => toast.error("Couldn't save the template — please try again."),
   });
-
-  // Menu Sections & Sales Categories (for Settings > Menu)
-  const { data: menuSectionsList, refetch: refetchMenuSections } = trpc.menuSections.list.useQuery(undefined, { enabled: !!user?.id && settingsSubTab === 'menu' && menuSettingsSection === 'packages' });
-  const { data: salesCategoriesList, refetch: refetchSalesCategories } = trpc.salesCategories.list.useQuery(undefined, { enabled: !!user?.id && settingsSubTab === 'menu' && menuSettingsSection === 'packages' });
-  const [menuSettingsTab, setMenuSettingsTab] = useState<'sections'|'categories'|'items'>('sections');
-  const [showSectionForm, setShowSectionForm] = useState(false);
-  const [sectionForm, setSectionForm] = useState({ name: '', salesCategory: '', hasSalesTax: true, hasAdminFee: true, hasGratuity: true, applyToMin: true });
-  const [showCategoryForm, setShowCategoryForm] = useState(false);
-  const [categoryForm, setCategoryForm] = useState({ name: '' });
-  const createMenuSection = trpc.menuSections.create.useMutation({ onSuccess: () => { refetchMenuSections(); setShowSectionForm(false); setSectionForm({ name: '', salesCategory: '', hasSalesTax: true, hasAdminFee: true, hasGratuity: true, applyToMin: true }); toast.success('Section added!'); } });
-  const deleteMenuSection = trpc.menuSections.delete.useMutation({ onSuccess: () => { refetchMenuSections(); toast.success('Section deleted'); } });
-  const createSalesCategory = trpc.salesCategories.create.useMutation({ onSuccess: () => { refetchSalesCategories(); setShowCategoryForm(false); setCategoryForm({ name: '' }); toast.success('Category added!'); } });
-  const deleteSalesCategory = trpc.salesCategories.delete.useMutation({ onSuccess: () => { refetchSalesCategories(); toast.success('Category deleted'); } });
 
   // Menu Catalogue state
   const { data: catalogCategories, refetch: refetchCatalogCategories } = trpc.menuCatalog.listCategories.useQuery({ type: 'all' }, { enabled: !!user?.id && settingsSubTab === 'menu' && menuSettingsSection === 'catalogue' });
@@ -4116,82 +4003,31 @@ export default function Dashboard() {
         <button onClick={() => setTab("overview" as any)} className="flex items-center pr-3 border-r border-border mr-2 flex-shrink-0 focus:outline-none">
           <img src="/logo-full.png" alt="VenueFlow" className="h-6 w-auto" />
         </button>
-        {/* Primary nav tabs — hidden on mobile (shown in bottom bar instead) */}
-        <div className="hidden md:flex items-center">
-          {[
-            { id: "overview", label: "Home" },
-            { id: "enquiries", label: "Enquiries" },
-            { id: "tasks", label: "Tasks" },
-            { id: "reports", label: "Reports" },
-          ].map(item => (
-            <button
-              key={item.id}
-              onClick={() => navTo(item.id)}
-              className={`h-14 px-4 font-inter text-sm transition-colors border-b-2 flex-shrink-0 relative ${
-                tab === item.id
-                  ? "text-primary border-primary font-semibold"
-                  : "text-muted-foreground border-transparent hover:text-foreground hover:border-input"
-              }`}
-            >
-              {item.label}
-              {item.id === "enquiries" && replyCount !== 0 && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 bg-red-700 text-white text-[11px] font-bold rounded-full flex items-center justify-center px-1 leading-none">
-                  {replyBadge(99)}
-                </span>
-              )}
-              {item.id === "tasks" && navOverdueTasks > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 bg-red-700 text-white text-[11px] font-bold rounded-full flex items-center justify-center px-1 leading-none">
-                  {tasksBadge(99)}
-                </span>
-              )}
-            </button>
-          ))}
-          {/* Settings */}
-          <button
-            onClick={() => setTab("settings" as any)}
-            className={`h-14 px-4 font-inter text-sm transition-colors border-b-2 flex-shrink-0 ${
-              tab === "settings"
-                ? "text-primary border-primary font-semibold"
-                : "text-muted-foreground border-transparent hover:text-foreground hover:border-input"
-            }`}
-          >
-            Settings
-          </button>
-        </div>
         {/* Mobile: current tab label */}
         {/* The name only shows where it fits whole (420px+); on narrower phones the
             bottom tab bar and the page title already say where you are, and a
             cut-off "Enquir…" helped no one. The empty box still pushes the
             buttons to the right edge. */}
-        <div className="md:hidden flex-1 min-w-0 text-center">
+        <div className="flex-1 min-w-0 text-center">
           <span className="hidden min-[420px]:block truncate font-inter text-sm font-semibold text-sage-dark">
             {tab === "overview" ? "Home" : tab === "enquiries" ? "Enquiries" : tab === "calendar" ? "Calendar" : tab === "payments" ? "Payments" : tab === "tasks" ? "Tasks" : tab === "reports" ? "Reports" : "Settings"}
           </span>
         </div>
-        {/* Spacer (desktop only) */}
-        <div className="hidden md:flex flex-1" />
-        {/* Right: venue name + avatar */}
-        <div className="flex items-center gap-1 md:gap-3 flex-shrink-0">
+        <div className="flex items-center gap-1 flex-shrink-0">
           {/* Alerts bell — one instance per viewport so browser alerts never double. Staff logins can't read alerts. */}
           <button onClick={() => setFinderOpen(true)} aria-label="Find an enquiry or event" title="Find"
-            className="md:hidden w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 transition-colors">
+            className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 transition-colors">
             <Search className="w-4 h-4 text-gray-500" aria-hidden="true" />
           </button>
           {!isStaff && (
             <button onClick={() => setInvoiceLauncherOpen(true)} aria-label="Send an invoice" title="Invoice"
-              className="md:hidden w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 transition-colors">
+              className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 transition-colors">
               <FileText className="w-4 h-4 text-gray-500" aria-hidden="true" />
             </button>
           )}
           {!isStaff && !isDesktop && <NotificationBell variant="light" onOpenLink={openAlertLink} side="bottom" align="end" />}
           {/* Hidden only on the very narrowest phones, where it would push Sign out off-screen. */}
           <div className="hidden min-[340px]:block"><ThemeSwitcher /></div>
-          <span className="font-inter text-stormy text-sm hidden md:block">{venueSettings?.name ?? "Your Venue"}</span>
-          {/* Initial badge: decoration only, so it is dropped on phones where the
-              six controls left no room and Sign out ended up off-screen. */}
-          <div className="hidden md:flex w-8 h-8 rounded-full bg-sage-green items-center justify-center font-inter text-white text-sm font-semibold">
-            {(user?.name ?? "U").charAt(0).toUpperCase()}
-          </div>
           <button onClick={() => { if (Date.now() - drawerClosedAt.current > 800) void handleSignOut(); }} aria-label="Sign out" title="Sign out"
             className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 transition-colors">
             <LogOut className="w-4 h-4 text-gray-500" aria-hidden="true" />
@@ -4229,15 +4065,6 @@ export default function Dashboard() {
           const indicator = isActive ? (
             <span className="absolute top-0 left-1/2 -translate-x-1/2 h-0.5 w-8 bg-primary rounded-full" aria-hidden="true" />
           ) : null;
-          if ((item as any).href) {
-            return (
-              <a key={item.id} href={(item as any).href} className={baseClass}>
-                {indicator}
-                {item.icon}
-                <span className="text-[12px] font-inter font-medium leading-none">{item.label}</span>
-              </a>
-            );
-          }
           return (
             <button
               key={item.id}
@@ -6347,9 +6174,6 @@ export default function Dashboard() {
             </div>
           )}
 
-          {/* ── MENU tab: redirect to Settings > Menu & Catalogue ─────────── */}
-          {tab === "menu" && <MenuTabRedirect setTab={setTab} setSettingsSubTab={setSettingsSubTab} />}
-
           {/* ── TASKS ─────────────────────────────────────────────────────── */}
           {tab === "tasks" && (
             <div className="flex-1">
@@ -8139,23 +7963,6 @@ export default function Dashboard() {
 
                   {/* ── Xero (live) ── */}
                   <XeroSettingsCard />
-
-                  {/* ── Placeholder integrations ── */}
-                  {/* Hidden until built: these cards only fire toast.info('coming soon')
-                      and read as half-finished scaffolding. Gated behind `false`
-                      so they don't render; re-enable when the integrations ship. */}
-                  {false && [{name:'Google Calendar',desc:'Sync bookings to your Google Calendar automatically.',icon:'📅'},{name:'Xero',desc:'Export invoices and payments to Xero accounting.',icon:'💼'},{name:'Mailchimp',desc:'Add new contacts to your Mailchimp mailing list.',icon:'📧'},{name:'Zapier',desc:'Connect VenueFlowHQ to 5,000+ apps via Zapier webhooks.',icon:'⚡'}].map(i => (
-                    <div key={i.name} className="dante-card p-4 flex items-center justify-between">
-                      <div className="flex items-center gap-3">
-                        <span className="text-2xl">{i.icon}</span>
-                        <div>
-                          <div className="font-cormorant font-semibold text-base text-ink">{i.name}</div>
-                          <div className="font-dm text-xs text-ink/60">{i.desc}</div>
-                        </div>
-                      </div>
-                      <button onClick={() => toast.info('Integration coming soon')} className="font-bebas tracking-widest text-xs px-4 py-2 border border-gold/30 text-ink hover:bg-gold/10">COMING SOON</button>
-                    </div>
-                  ))}
                 </div>
                 </div>
               )}
@@ -8174,18 +7981,6 @@ export default function Dashboard() {
                     </div>
                     <span className="font-bebas text-sm text-forest bg-forest/10 px-3 py-1">15%</span>
                   </div>
-                  {/* Hidden until built: custom service fees only fire
-                      toast.info('coming soon'). Gated behind `false` so the row
-                      doesn't read as half-finished; re-enable when implemented. */}
-                  {false && (
-                  <div className="flex items-center justify-between py-3">
-                    <div>
-                      <div className="font-cormorant font-semibold text-ink">Service Fee</div>
-                      <div className="font-dm text-xs text-ink/60">Optional service charge added to proposals</div>
-                    </div>
-                    <button onClick={() => toast.info('Custom fees coming soon')} className="font-bebas tracking-widest text-xs px-3 py-1 border border-gold/30 text-ink hover:bg-gold/10">CONFIGURE</button>
-                  </div>
-                  )}
                 </div>
               </div>
               </div>
@@ -8710,94 +8505,6 @@ export default function Dashboard() {
                 </div>
                 );
               })()}
-
-              {/* Group Settings tab removed — panel was non-functional placeholder UI */}
-              {false && settingsSubTab === ("group-settings" as any) && (
-              <div className="max-w-3xl mx-auto space-y-6">
-                <h1 className="font-cormorant text-3xl font-semibold text-ink">Group Settings</h1>
-                {/* Automated Reminder Emails */}
-                <div className="bg-white border border-gray-200 rounded">
-                  <div className="flex items-center justify-between p-4 border-b border-gray-200">
-                    <h2 className="font-semibold text-gray-800">Automated Reminder Emails</h2>
-                    <button className="btn-forest text-cream text-xs font-bebas tracking-widest px-4 py-2">Add</button>
-                  </div>
-                  <table className="w-full">
-                    <thead><tr className="border-b border-gray-100">
-                      <th className="text-left p-3 text-xs font-medium text-gray-500">Name</th>
-                      <th className="text-left p-3 text-xs font-medium text-gray-500">Send When</th>
-                      <th className="text-left p-3 text-xs font-medium text-gray-500">Event Types</th>
-                      <th className="p-3"></th>
-                    </tr></thead>
-                    <tbody>
-                      {[{name:'Final Guest Count Reminder',when:'Off',type:'All Events'},{name:'Post-Event Feedback and Thank You',when:'Off',type:'All Events'},{name:'Remaining Balance Reminder',when:'Off',type:'All Events'}].map((row,i) => (
-                        <tr key={i} className="border-b border-gray-50 hover:bg-gray-50">
-                          <td className="p-3 text-sm text-gray-700">{row.name}</td>
-                          <td className="p-3 text-sm text-gray-500">{row.when}</td>
-                          <td className="p-3 text-sm text-gray-500">{row.type}</td>
-                          <td className="p-3 text-right"><button aria-label="Delete" className="text-red-400 hover:text-red-600"><Trash2 className="w-4 h-4" /></button></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {/* Template Emails */}
-                <div className="bg-white border border-gray-200 rounded">
-                  <div className="flex items-center justify-between flex-wrap gap-y-2 p-4 border-b border-gray-200">
-                    <h2 className="font-semibold text-gray-800">Template Emails</h2>
-                    <button className="btn-forest text-cream text-xs font-bebas tracking-widest px-4 py-2">Add</button>
-                  </div>
-                  <div className="p-3 text-xs text-gray-600 border-b border-gray-100">Name</div>
-                  {['Available - Pay Deposit','Available - Select Menu Items','Lead Follow Up','New Event Software Email','Not Available','Proposal Sent Follow Up'].map((name,i) => (
-                    <div key={i} className="flex items-center justify-between flex-wrap gap-y-2 p-3 border-b border-gray-50 hover:bg-gray-50">
-                      <span className="text-sm text-gray-700">{name}</span>
-                      <button aria-label="Delete" className="text-red-400 hover:text-red-600"><Trash2 className="w-4 h-4" /></button>
-                    </div>
-                  ))}
-                </div>
-                {/* Attachment Library */}
-                <div className="bg-white border border-gray-200 rounded">
-                  <div className="flex items-center justify-between p-4 border-b border-gray-200">
-                    <h2 className="font-semibold text-gray-800">Attachment Library</h2>
-                    <button className="btn-forest text-cream text-xs font-bebas tracking-widest px-4 py-2">Add</button>
-                  </div>
-                  <table className="w-full">
-                    <thead><tr className="border-b border-gray-100">
-                      <th className="text-left p-3 text-xs font-medium text-gray-500">Name</th>
-                      <th className="text-left p-3 text-xs font-medium text-gray-500">Date Added</th>
-                      <th className="text-left p-3 text-xs font-medium text-gray-500">Size</th>
-                    </tr></thead>
-                    <tbody><tr><td colSpan={3} className="p-6 text-center text-sm text-gray-600">No attachments yet</td></tr></tbody>
-                  </table>
-                </div>
-                {/* Reporting Settings */}
-                <div className="bg-white border border-gray-200 rounded p-4">
-                  <h2 className="font-semibold text-gray-800 mb-4">Reporting Settings</h2>
-                  <label htmlFor="set-revenue-basis" className="block text-xs text-gray-500 mb-1">Revenue projections based on</label>
-                  <select id="set-revenue-basis" className="w-full border border-gray-200 rounded p-2 text-sm text-gray-700">
-                    <option>Grand Total</option>
-                    <option>Subtotal</option>
-                  </select>
-                  <p className="text-xs text-gray-600 mt-2">Choose whether to calculate revenue projections based on the grand total or subtotal.</p>
-                </div>
-                {/* Event Types */}
-                <div className="bg-white border border-gray-200 rounded">
-                  <div className="flex items-center justify-between flex-wrap gap-y-2 p-4 border-b border-gray-200">
-                    <h2 className="font-semibold text-gray-800">Event Types</h2>
-                    <button className="btn-forest text-cream text-xs font-bebas tracking-widest px-4 py-2">Add</button>
-                  </div>
-                  {['Anniversary','Birthday','Catering','Corporate','Engagement','Graduation','Happy Hour','Holiday Party','Large Group','Non Profit','Rehearsal Dinner','Wedding'].map((type,i) => (
-                    <div key={i} className="flex items-center justify-between p-3 border-b border-gray-50 hover:bg-gray-50">
-                      <span className="text-sm text-gray-700">{type}</span>
-                      <button aria-label="Delete" className="text-red-400 hover:text-red-600"><Trash2 className="w-4 h-4" /></button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-              )}
-
-
-
-              {/* ── GROUP CONTACT FORM ──────────────────────────── */}
 
               {/* ── FLOOR PLANS ─────────────────────────────────── */}
               {settingsSubTab === "floor-plans" && (

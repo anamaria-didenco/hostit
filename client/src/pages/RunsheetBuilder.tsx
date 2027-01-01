@@ -36,7 +36,6 @@ import EventSpendSection from "@/components/EventSpendSection";
 import { SectionHead } from "@/components/ui/section-head";
 import { StatusBadge } from "@/components/ui/badge";
 import { currency } from "@/lib/money";
-import { groupDietaries, looksSwapped, unswap } from "@shared/dietaries";
 import { catalogueDefaultQty } from "@shared/menuCatalogue";
 import { isOncePerEvent } from "@shared/nowNext";
 import { DEFAULT_VENUE_TZ, eventDayKey, formatEventDate } from "@shared/eventDate";
@@ -637,7 +636,6 @@ export default function RunsheetBuilder() {
   const [newDietary, setNewDietary] = useState({ name: "", count: "1", notes: "" });
   // Draft "add a guest name" input per dietary card, keyed by card index.
   const [dietNameDraft, setDietNameDraft] = useState<Record<number, string>>({});
-  const [dietarySectionOpen, setDietarySectionOpen] = useState(true);
 
   // Costs
   type CostItem = { _id: string; label: string; qty: number; unitPrice: number; category: string };
@@ -2941,25 +2939,6 @@ export default function RunsheetBuilder() {
     setNewDietary({ name: "", count: "1", notes: "" });
   }
 
-  // How many rows would merge, and how many look like the guest name and the
-  // requirement were typed into each other's field. Drives the tidy-up prompt.
-  const dietaryTidy = React.useMemo(() => {
-    const swapped = dietaries.filter(looksSwapped).length;
-    const merged = groupDietaries(dietaries.map(d => ({ ...d })));
-    return { swapped, duplicates: dietaries.length - merged.length };
-  }, [dietaries]);
-
-  // Fix the two things that stop dietaries grouping: rows entered the wrong way
-  // round, then rows that share a requirement. Applied to stored data on
-  // request — never silently, because a guest really can be called "Olive".
-  function tidyDietaries() {
-    setDietaries(prev => {
-      const unswapped = prev.map(d => (looksSwapped(d) ? unswap(d) : d));
-      return groupDietaries(unswapped);
-    });
-    toast.success("Dietaries tidied — same requirement now shares one line");
-  }
-
   function removeDietary(idx: number) {
     setDietaries(prev => prev.filter((_, i) => i !== idx));
   }
@@ -4142,206 +4121,6 @@ export default function RunsheetBuilder() {
 
               // Dietaries now live inside the F&B tab as a sub-tab — skip top-level rendering.
               if (sectionId === 'dietary') return null;
-              // (legacy block kept below but unreachable; renderable if needed in future)
-              if (false && sectionId === 'dietary') return (
-                <SortableSection key="dietary" id="dietary" label="Dietary requirements" reorderable={sectionOrder.length > 1}>
-                  <div className={`dante-card mb-4 print:shadow-none ${isHidden ? 'no-print' : ''}`}>
-                    {/* Header */}
-                    <div className="flex items-center no-print">
-                      <button
-                        onClick={() => !isHidden && setDietarySectionOpen(v => !v)}
-                        className="flex-1 flex items-center gap-2 pl-6 pr-3 py-3 hover:bg-linen transition-colors text-left"
-                      >
-                        <Leaf className="w-4 h-4 text-forest flex-shrink-0" />
-                        <span className="font-bebas tracking-widest text-sm text-forest">DIETARY REQUIREMENTS</span>
-                        {dietaries.length > 0 && !isHidden && (
-                          <span className="bg-forest text-cream text-xs font-bebas px-2 py-0.5">{dietaries.length}</span>
-                        )}
-                        {isHidden && <span className="text-xs text-ink/75 font-dm italic">hidden from print</span>}
-                      </button>
-                      <div className="flex items-center gap-1 pr-3">
-                        <button
-                          onClick={() => toggleSectionHidden('dietary')}
-                          className="p-1.5 text-ink/65 hover:text-ink/75 transition-colors"
-                          title={isHidden ? "Show section" : "Hide from runsheet"}
-                        >
-                          {isHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                        </button>
-                        {!isHidden && (
-                          <button aria-label="Toggle dietary section" onClick={() => setDietarySectionOpen(v => !v)} className="p-1 text-ink/75">
-                            {dietarySectionOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    {/* Print header */}
-                    <div className="hidden print:flex items-center gap-2 px-5 py-2 border-b border-gold/50 bg-[var(--brand)]">
-                      <Leaf className="w-4 h-4 text-white" />
-                      <span className="font-bebas tracking-widest text-sm text-white">DIETARY REQUIREMENTS</span>
-                    </div>
-                    {/* Body */}
-                    {!isHidden && dietarySectionOpen && (
-                      <div className="px-5 pb-4 pt-2 space-y-4 no-print">
-                        <div className="flex items-center justify-between mb-1">
-                          <span className="font-bebas tracking-widest text-[11px] text-ink/75">QUICK ADD</span>
-                          <button
-                            onClick={openDietaryManager}
-                            className="flex items-center gap-1.5 font-dm text-xs text-forest hover:text-forest transition-colors min-h-[44px] px-1"
-                          >
-                            <Settings2 className="w-3.5 h-3.5" aria-hidden /> Customise options
-                          </button>
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          {activeDietaryOptions.map(d => (
-                            <button
-                              key={d}
-                              onClick={() => {
-                                if (!dietaries.find(x => x.name === d)) {
-                                  setDietaries(prev => [...prev, { name: d, count: 1 }]);
-                                }
-                              }}
-                              className={`text-xs font-bebas tracking-widest px-3 py-1.5 border transition-colors ${
-                                dietaries.find(x => x.name === d)
-                                  ? "bg-forest text-cream border-forest"
-                                  : "border-forest/30 text-forest hover:bg-forest/5"
-                              }`}
-                            >
-                              {d}
-                            </button>
-                          ))}
-                        </div>
-                        {(dietaryTidy.swapped > 0 || dietaryTidy.duplicates > 0) && (
-                          <div className="flex items-start gap-2.5 rounded-sm border border-amber-300 bg-amber-50 px-3 py-2.5 mb-2">
-                            <AlertTriangle className="w-4 h-4 text-amber-700 flex-none mt-0.5" aria-hidden />
-                            <div className="flex-1 min-w-0">
-                              <p className="font-dm text-[12px] text-amber-900 leading-relaxed">
-                                <b className="font-semibold">These won&rsquo;t group on the BEO.</b>{' '}
-                                {dietaryTidy.swapped > 0 && (
-                                  <>{dietaryTidy.swapped} row{dietaryTidy.swapped !== 1 ? 's have' : ' has'} the guest&rsquo;s name where the requirement should be
-                                  {dietaryTidy.duplicates > 0 ? ', and ' : '. '}</>
-                                )}
-                                {dietaryTidy.duplicates > 0 && (
-                                  <>{dietaryTidy.duplicates} row{dietaryTidy.duplicates !== 1 ? 's repeat' : ' repeats'} a requirement already listed. </>
-                                )}
-                                The kitchen sees one line per guest instead of a count.
-                              </p>
-                            </div>
-                            <button
-                              onClick={tidyDietaries}
-                              className="flex-none font-dm text-xs font-semibold text-amber-900 border border-amber-400 hover:bg-amber-100 rounded-sm px-2.5 min-h-[44px] transition-colors"
-                            >
-                              Tidy them up
-                            </button>
-                          </div>
-                        )}
-                        {dietaries.length > 0 && (
-                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                            {dietaries.map((d, idx) => (
-                              <div key={idx} className="border border-gold/20 bg-linen/40 p-3 group relative">
-                                <button
-                                  onClick={() => removeDietary(idx)}
-                                  aria-label="Remove dietary requirement"
-                                  className="absolute top-2 right-2 text-ink/65 hover:text-red-500 transition-colors no-print opacity-100 md:opacity-0 md:group-hover:opacity-100"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                                <div className="flex items-end gap-2 mb-2">
-                                  <input
-                                    type="number" min={1}
-                                    value={d.count}
-                                    onChange={e => updateDietary(idx, "count", Number(e.target.value))}
-                                    className="font-serif text-3xl font-semibold text-forest [font-variant-numeric:tabular-nums_lining-nums] tracking-[-0.01em] bg-transparent border-0 focus:outline-none w-16 no-print leading-none"
-                                  />
-                                  <div className="hidden print:block font-serif text-3xl font-semibold text-forest [font-variant-numeric:tabular-nums_lining-nums] tracking-[-0.01em] leading-none">{d.count}</div>
-                                  <span className="font-bebas tracking-widest text-xs text-ink/75 mb-1">GUESTS</span>
-                                </div>
-                                <input
-                                  value={d.name}
-                                  onChange={e => updateDietary(idx, "name", e.target.value)}
-                                  className="font-dm text-sm font-semibold text-ink bg-transparent border-0 focus:outline-none w-full no-print"
-                                />
-                                <div className="hidden print:block font-dm text-sm font-semibold text-ink">{d.name}</div>
-                                <input
-                                  value={d.notes ?? ""}
-                                  onChange={e => updateDietary(idx, "notes", e.target.value)}
-                                  placeholder="Notes..."
-                                  className="w-full font-dm text-xs text-ink/75 bg-transparent border-0 focus:outline-none mt-0.5 placeholder:text-ink/50 no-print"
-                                />
-                                {d.notes && <div className="hidden print:block font-dm text-xs text-ink/75 mt-0.5">{d.notes}</div>}
-                                {/* Named guests with this dietary */}
-                                <div className="mt-2 pt-2 border-t border-gold/10 no-print">
-                                  {(d.names ?? []).length > 0 && (
-                                    <div className="flex flex-wrap gap-1 mb-1">
-                                      {(d.names ?? []).map((nm, ni) => (
-                                        <span key={ni} className="inline-flex items-center gap-1 bg-white border border-gold/50 rounded-sm px-1.5 py-0.5 font-dm text-xs text-ink/80">
-                                          {nm}
-                                          <button aria-label="Remove name" onClick={() => removeDietaryName(idx, ni)} className="text-ink/75 hover:text-red-500"><X className="w-2.5 h-2.5" /></button>
-                                        </span>
-                                      ))}
-                                    </div>
-                                  )}
-                                  <input
-                                    value={dietNameDraft[idx] ?? ""}
-                                    onChange={e => setDietNameDraft(prev => ({ ...prev, [idx]: e.target.value }))}
-                                    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addDietaryName(idx, dietNameDraft[idx] ?? ""); setDietNameDraft(prev => ({ ...prev, [idx]: "" })); } }}
-                                    placeholder="+ Add guest name"
-                                    className="w-full font-dm text-xs text-ink bg-transparent border-0 focus:outline-none placeholder:text-forest"
-                                  />
-                                </div>
-                                {(d.names ?? []).length > 0 && <div className="hidden print:block font-dm text-xs text-ink/80 mt-0.5">{(d.names ?? []).join(', ')}</div>}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                        <div className="flex gap-2">
-                          <Input
-                            value={newDietary.name}
-                            onChange={e => setNewDietary(prev => ({ ...prev, name: e.target.value }))}
-                            placeholder="Add requirement..."
-                            className="flex-1 rounded-sm border border-gold/20 focus-visible:ring-0 focus-visible:border-forest text-sm"
-                            onKeyDown={e => e.key === "Enter" && addDietary()}
-                          />
-                          <Input
-                            type="number" min={1}
-                            value={newDietary.count}
-                            onChange={e => setNewDietary(prev => ({ ...prev, count: e.target.value }))}
-                            placeholder="Count"
-                            className="w-20 rounded-sm border border-gold/20 focus-visible:ring-0 focus-visible:border-forest text-sm"
-                          />
-                          <Input
-                            value={newDietary.notes}
-                            onChange={e => setNewDietary(prev => ({ ...prev, notes: e.target.value }))}
-                            placeholder="Notes (optional)"
-                            className="flex-1 rounded-sm border border-gold/20 focus-visible:ring-0 focus-visible:border-forest text-sm"
-                          />
-                          <Button
-                            onClick={addDietary}
-                            className="bg-forest hover:bg-forest/90 text-cream rounded-sm font-bebas tracking-widest text-xs gap-1"
-                          >
-                            <Plus className="w-3 h-3" /> ADD
-                          </Button>
-                        </div>
-                        {dietaries.length === 0 && (
-                          <div className="text-center py-3 text-ink/75 font-dm text-sm">No dietary requirements recorded</div>
-                        )}
-                      </div>
-                    )}
-                    {/* Print view */}
-                    {!isHidden && dietaries.length > 0 && (
-                      <div className="hidden print:block px-5 py-3">
-                        <div className="flex flex-wrap gap-2">
-                          {dietaries.map((d, i) => (
-                            <div key={i} className="border border-gold/50 px-3 py-1.5 text-sm font-dm">
-                              <span className="font-semibold">{d.count}×</span> {d.name}
-                              {d.notes && <span className="text-ink/80 ml-1">— {d.notes}</span>}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </SortableSection>
-              );
 
               return null;
             })}
@@ -4368,7 +4147,7 @@ export default function RunsheetBuilder() {
               <span className="text-[#5e2018]/70"> — brief the floor before service.</span>
             </div>
             <button
-              onClick={() => { setDietarySectionOpen(true); document.getElementById('rb-fnb')?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' }); }}
+              onClick={() => { document.getElementById('rb-fnb')?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' }); }}
               className="flex-none font-dm text-xs font-semibold text-[#a13226] border border-[#eccfca] hover:bg-[#f7ddd8] rounded-sm px-2.5 min-h-[44px] transition-colors"
             >
               Manage

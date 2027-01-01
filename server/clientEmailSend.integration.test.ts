@@ -150,15 +150,7 @@ d("client emails through their send paths (DB, mail stubbed)", () => {
     expect(m.attachments.map((a: any) => [a.filename, a.contentType]))
       .toEqual([["walkthrough.ics", "text/calendar; charset=utf-8; method=PUBLISH"]]);
 
-    // One-tap follow-up: named recipient, the venue's inboxes in BCC, enquiry wording.
-    await owner.leads.sendFollowUp({ leadId: lead.id });
-    m = clientMail();
-    expect(m).toMatchObject({ from: FROM, to: `"Ava Lindqvist" <${CLIENT}>`, bcc: NOTIFY, replyTo: "events@larder.example.test" });
-    expect(m.subject).toBe(`Following up on your enquiry — ${VENUE}`);
-    expect(m.text).toContain("We wanted to see how your plans are coming along.");
-    expect(m.text).not.toContain("Corporate");
-
-    // Proposal email, then the one-tap follow-up switches to the proposal wording.
+    // Proposal email.
     const [p] = await db.insert(proposals).values({
       ownerId: OWNER, leadId: lead.id, publicToken: `send-test-${OWNER}`, title: "Ava's team dinner", status: "draft",
     } as any).returning();
@@ -168,10 +160,6 @@ d("client emails through their send paths (DB, mail stubbed)", () => {
     expect(m.bcc).toBeUndefined();
     expect(m.replyTo).toBeUndefined();
     expect(m.text).toContain(`View your proposal: ${BASE}/proposal/send-test-${OWNER}`);
-    await owner.leads.sendFollowUp({ leadId: lead.id });
-    m = clientMail();
-    expect(m).toMatchObject({ to: `"Ava Lindqvist" <${CLIENT}>`, bcc: NOTIFY, subject: `Following up on your proposal — ${VENUE}` });
-    expect(m.text).toContain("We wanted to check in on the proposal we sent.");
 
     // Deposit request: the booking's type, amount, how to pay and event page link.
     const [bk] = await db.insert(bookings).values({

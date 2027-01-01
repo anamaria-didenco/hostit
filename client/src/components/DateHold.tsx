@@ -31,32 +31,6 @@ export function holdState(lead: { status?: string | null; holdUntil?: Date | str
   return new Date(lead.holdUntil).getTime() > Date.now() ? "held" : "lapsed";
 }
 
-/** Small "HOLD" tag for list rows and calendar chips. */
-export function HoldTag({ until, className = "" }: { until?: Date | string | null; className?: string }) {
-  return (
-    <span
-      title={until ? `Date held until ${fmtHoldDay(until)}` : "Date on hold"}
-      className={`vf-hold-chip font-bebas text-[11px] tracking-widest px-1.5 py-0.5 rounded-sm whitespace-nowrap flex-shrink-0 ${className}`}>
-      HOLD{until ? ` · ${fmtHoldDay(until).toUpperCase()}` : ""}
-    </span>
-  );
-}
-
-/** Red "Date clash" chip; hover lists what's in the way. */
-export function DateClashChip({ clashes, className = "" }: { clashes: ClientClash[] | null | undefined; className?: string }) {
-  const real = (clashes ?? []).filter(c => c.certainty === "clash");
-  if (real.length === 0) return null;
-  const text = real.map(c => c.summary).join("\n");
-  return (
-    <span
-      title={text}
-      aria-label={`Date clash. ${text}`}
-      className={`inline-flex items-center gap-1 font-bebas text-[11px] tracking-widest px-1.5 py-0.5 rounded-sm bg-red-50 text-red-800 border border-red-200 whitespace-nowrap flex-shrink-0 ${className}`}>
-      <AlertCircle className="w-3 h-3" aria-hidden="true" /> DATE CLASH
-    </span>
-  );
-}
-
 /**
  * "Double-booked" — an event saved over a clash warning (or accepted onto a
  * taken date) that nobody has resolved yet. Pass the booking's clashFlaggedAt.
