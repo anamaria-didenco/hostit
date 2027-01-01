@@ -281,7 +281,7 @@ export default function FollowUpSettings({ onOpenEmailSettings, onOpenVenueSetti
           <div className="border-t border-stone-200 pt-5 flex items-start justify-between gap-4">
             <div className="min-w-0">
               <h3 className="font-serif text-lg font-semibold text-ink leading-tight">Enquiry waiting for a reply</h3>
-              <p className="font-dm text-sm text-stone-700 mt-1">Alert me when a new enquiry has had no reply for this many business hours. Business hours are Monday to Saturday, 9am–6pm NZ time, so an enquiry that comes in overnight counts from 9am. Replying by email from VenueFlow, sending a proposal or changing its status all count as a reply.</p>
+              <p className="font-dm text-sm text-stone-700 mt-1">Alert me when a new enquiry has had no reply for this many business hours. Business hours are your opening hours{data.businessHoursText && data.businessHoursText !== "your opening hours" ? ` (${data.businessHoursText})` : ""} in your venue's time zone, so an enquiry that comes in overnight counts from when you open. You can change them in Settings › Venue › Profile. Replying by email from VenueFlow, sending a proposal or changing its status all count as a reply.</p>
               <div className="mt-3 flex items-end gap-2">
                 <div>
                   <label htmlFor={`${uid}-hours`} className={LABEL}>Business hours</label>

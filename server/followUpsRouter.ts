@@ -11,7 +11,7 @@ import { leads } from "../drizzle/schema";
 import {
   applySequenceUpdate, readSequenceSettings, SEQUENCE_KEYS, SEQUENCE_BY_KEY, type SequenceKey,
 } from "@shared/followUpSequences";
-import { DEFAULT_BUSINESS_HOURS } from "@shared/businessHours";
+import { describeBusinessHours, venueBusinessHours } from "@shared/businessHours";
 import { DEFAULT_REPLY_OVERDUE_HOURS, isAwaitingFirstReply, replyDueAt } from "./speedToLead";
 import {
   enquiryFormLinkFor, leadFollowUpOutlook, proposalLinkFor, renderFollowUpEmail,
@@ -42,6 +42,9 @@ export const followUpsRouter = router({
       sequences: s.sequences,
       smtpConfigured: !!(s.vs?.smtpHost && s.vs?.smtpUser && s.vs?.smtpPasswordSet),
       hasNotificationEmail: !!s.vs?.notificationEmail?.trim(),
+      // The hours reply time is counted in (the venue's opening hours).
+      businessHoursText: describeBusinessHours(venueBusinessHours(s.vs)),
+      timeZone: venueBusinessHours(s.vs).timeZone,
     };
   }),
 
@@ -111,7 +114,7 @@ export const followUpsRouter = router({
         createdAt: lead.createdAt,
         firstResponseAt: lead.firstResponseAt,
         awaitingReply: awaiting,
-        replyDueAt: awaiting ? replyDueAt(lead.createdAt, s.replyOverdueHours, DEFAULT_BUSINESS_HOURS) : null,
+        replyDueAt: awaiting ? replyDueAt(lead.createdAt, s.replyOverdueHours, venueBusinessHours(s.vs)) : null,
         replyOverdueHours: s.replyOverdueHours,
         followUps: {
           anyEnabled: outlook.anyEnabled,

@@ -10,7 +10,7 @@ import { and, eq, gte, inArray, isNull, notInArray, or, ne } from "drizzle-orm";
 import { getDb } from "./db";
 import { leads, venueSettings } from "../drizzle/schema";
 import { NON_ENQUIRY_SOURCES, PARTIAL_LEAD_NOTE } from "@shared/leadConstants";
-import { addBusinessHours, DEFAULT_BUSINESS_HOURS, type BusinessHours } from "@shared/businessHours";
+import { addBusinessHours, DEFAULT_BUSINESS_HOURS, venueBusinessHours, type BusinessHours } from "@shared/businessHours";
 import { notifyVenue } from "./notify";
 import { registerJob } from "./jobs";
 
@@ -53,8 +53,9 @@ export function shouldAlertReplyOverdue(lead: ReplyWaitLead, hours: number, now:
   return now.getTime() >= due && now.getTime() - due <= OVERDUE_FRESHNESS_MS;
 }
 
-const fmtWhen = (d: Date) => d.toLocaleString("en-NZ", {
-  timeZone: DEFAULT_BUSINESS_HOURS.timeZone, weekday: "short", day: "numeric", month: "short",
+/** When the enquiry came in, in the venue's own time zone. */
+const fmtWhen = (d: Date, timeZone: string) => d.toLocaleString("en-NZ", {
+  timeZone, weekday: "short", day: "numeric", month: "short",
   hour: "numeric", minute: "2-digit", hour12: true,
 });
 
@@ -67,6 +68,8 @@ export async function runReplyOverdueCheck(now: Date = new Date(), opts: { owner
     ownerId: venueSettings.ownerId,
     enabled: venueSettings.replyOverdueEnabled,
     hours: venueSettings.replyOverdueHours,
+    operatingHours: venueSettings.operatingHours,
+    timezone: venueSettings.timezone,
   }).from(venueSettings)
     .where(opts.ownerIds ? inArray(venueSettings.ownerId, opts.ownerIds) : undefined);
   // Leads older than this can't still be inside the freshness window for any
@@ -75,6 +78,8 @@ export async function runReplyOverdueCheck(now: Date = new Date(), opts: { owner
   for (const v of venues) {
     if ((v.enabled ?? 1) === 0) continue;
     const hours = Math.min(24, Math.max(1, v.hours ?? DEFAULT_REPLY_OVERDUE_HOURS));
+    // Counted in the venue's own opening hours and time zone.
+    const bh = venueBusinessHours(v);
     const rows = await db.select({
       id: leads.id, firstName: leads.firstName, lastName: leads.lastName,
       status: leads.status, source: leads.source, internalNotes: leads.internalNotes,
@@ -88,12 +93,12 @@ export async function runReplyOverdueCheck(now: Date = new Date(), opts: { owner
       or(isNull(leads.internalNotes), ne(leads.internalNotes, PARTIAL_LEAD_NOTE)),
     ));
     for (const lead of rows) {
-      if (!shouldAlertReplyOverdue(lead, hours, now)) continue;
+      if (!shouldAlertReplyOverdue(lead, hours, now, bh)) continue;
       const name = [lead.firstName, lead.lastName].filter(Boolean).join(" ") || "A client";
       const res = await notifyVenue(v.ownerId, {
         kind: "reply_overdue",
         title: `${name} is waiting for a reply`,
-        body: `Their ${lead.eventType ? `${lead.eventType} ` : ""}enquiry came in ${fmtWhen(lead.createdAt)} and nobody has replied after ${hours} business hour${hours === 1 ? "" : "s"}. Replying first often wins the booking.\n\nAlready replied by phone or your own email? Open the enquiry and choose Mark as replied.`,
+        body: `Their ${lead.eventType ? `${lead.eventType} ` : ""}enquiry came in ${fmtWhen(lead.createdAt, bh.timeZone)} and nobody has replied after ${hours} business hour${hours === 1 ? "" : "s"}. Replying first often wins the booking.\n\nAlready replied by phone or your own email? Open the enquiry and choose Mark as replied.`,
         leadId: lead.id,
         dedupeKey: `reply_overdue:${lead.id}`,
       });
