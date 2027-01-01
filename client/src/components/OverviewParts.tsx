@@ -3,17 +3,23 @@ import { useLocation } from "wouter";
 import { toast } from "sonner";
 import { ArrowRight, Check } from "lucide-react";
 import { trpc } from "@/lib/trpc";
-import { daysAwayLabel, UPCOMING_DAYS, NEEDS_GROUP_CAP, TASKS_CARD_ROWS, needLane, type EnquiryNeeds } from "@shared/needsToday";
+import { daysAwayLabel, NEEDS_GROUP_CAP, TASKS_CARD_ROWS, needLane, type EnquiryNeeds } from "@shared/needsToday";
 import { LANE_INK, LANE_MARK, type Lane } from "@shared/enquiryLane";
 import { statusPalette } from "@shared/statusPalette";
 import { dayLabel, hhmmLabel } from "@/lib/overviewDates";
-import { rowOf, type UpcomingEventRow } from "@/components/TodayPanel";
+import type { inferRouterOutputs } from "@trpc/server";
+import type { AppRouter } from "../../../server/routers";
 import { FOLLOW_UP_CHANGED_EVENT } from "@/components/taskParts";
 import { useFocusKeeper } from "@/hooks/useFocusKeeper";
 
+export type UpcomingEventRow = inferRouterOutputs<AppRouter>["dashboard"]["upcoming"]["events"][number];
+
+/** The event's own booking/enquiry fields, for the one-line summary. */
+export const rowOf = (e: UpcomingEventRow) => e.row as { eventType?: string | null; guestCount?: number | null; spaceName?: string | null; status?: string | null; eventDate: Date | string };
+
 /**
  * The redesigned Overview: a summary strip, one "Needs you today" list of
- * signal rows (most urgent first, one action each), the next seven days, and a
+ * signal rows (most urgent first, one action each), and a
  * Today card. Every number and row comes from the queries the Overview already
  * used (dashboard.stats, dashboard.needsAttention, dashboard.upcoming,
  * bookings.clashes, runsheets.startTimeMismatches), and the enquiries in it
@@ -741,79 +747,6 @@ export function OverviewNeedsToday(p: OverviewNeedsTodayProps) {
             ? <button key={m.label} type="button" onClick={m.go} className={linkBtn}>+{m.n} more {m.label}<ArrowRight className="w-3.5 h-3.5" aria-hidden /></button>
             : <span key={m.label} className="font-sans text-[13px] text-muted-foreground min-h-[32px] inline-flex items-center">+{m.n} more {m.label}</span>)}
         </div>
-      )}
-    </section>
-  );
-}
-
-// ── Next seven days ──────────────────────────────────────────────────────────
-
-function eventTone(e: UpcomingEventRow): Tone {
-  const st = rowOf(e).status ?? "";
-  if (e._type === "booking" && (e.row as any).clashFlaggedAt) return "red";
-  if (st === "tentative") return "amber";
-  if (st === "confirmed" || st === "booked" || st === "finished") return "green";
-  return "blue";
-}
-
-function addDaysKey(key: string, n: number): string {
-  const [y, m, d] = key.split("-").map(Number);
-  const t = new Date(Date.UTC(y, m - 1, d + n));
-  return `${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, "0")}-${String(t.getUTCDate()).padStart(2, "0")}`;
-}
-
-/** Today and the six days after it, one column each (venue time). */
-export function OverviewWeekStrip({ onOpenEvent, onSeeAll }: { onOpenEvent: (e: UpcomingEventRow) => void; onSeeAll: () => void }) {
-  const { data } = trpc.dashboard.upcoming.useQuery(undefined, { staleTime: 15_000, refetchOnWindowFocus: true });
-  const todayKey = data?.todayKey;
-  const keys = todayKey ? Array.from({ length: 7 }, (_, i) => addDaysKey(todayKey, i)) : [];
-  const events = (data?.events ?? []).filter(e => keys.includes(e.dayKey));
-  const range = keys.length ? `${dayLabel(keys[0]).replace(/^\w+\s/, "")} – ${dayLabel(keys[6]).replace(/^\w+\s/, "")}` : "";
-  return (
-    <section aria-label="Next 7 days" className="flex flex-col gap-2.5 min-w-0">
-      <OvHead title="Next 7 days" meta={data ? `${range} · ${events.length} event${events.length !== 1 ? "s" : ""}` : undefined}
-        action={<button type="button" onClick={onSeeAll} aria-label="View all upcoming events in the calendar list" className={`${linkBtn} whitespace-nowrap`}>View all</button>} />
-      {!data ? (
-        <p className="font-sans text-[13px] text-muted-foreground m-0 py-2">Loading…</p>
-      ) : (
-        <div className="rounded-[8px] border-[1.5px] border-border bg-card overflow-x-auto">
-          <div className="grid grid-cols-7 min-w-[760px]">
-            {keys.map((k, i) => {
-              const dayEvents = events.filter(e => e.dayKey === k);
-              const isToday = i === 0;
-              const [wd, dd] = dayLabel(k).split(" ");
-              return (
-                <div key={k} className="flex flex-col gap-1.5 p-2.5 min-h-[150px] border-r-[1.5px] border-[#ececed] last:border-r-0 min-w-0"
-                  style={isToday ? { background: "var(--accent)" } : undefined}>
-                  <h3 className={`m-0 font-sans text-[12px] tracking-[0.06em] uppercase ${isToday ? "font-extrabold text-primary" : "font-bold text-muted-foreground"}`}>
-                    {wd} {dd}{isToday ? " · Today" : ""}
-                  </h3>
-                  {dayEvents.length === 0 ? (
-                    <span className="font-sans text-[11.5px] text-muted-foreground">Nothing booked</span>
-                  ) : dayEvents.map(e => {
-                    const r = rowOf(e);
-                    const tone = eventTone(e);
-                    return (
-                      <button key={`${e._type}-${e.id}`} type="button" onClick={() => onOpenEvent(e)}
-                        className="text-left bg-card rounded-[4px] border-[1.5px] border-border px-[7px] py-[5px] hover:border-primary transition-colors min-w-0"
-                        style={{ borderLeft: `3px solid ${FG[tone]}` }}>
-                        <span className="block font-sans text-[12px] font-semibold leading-tight text-foreground break-words">{e.name || r.eventType || "Event"}</span>
-                        <span className="block font-sans text-[11px] text-muted-foreground tabular-nums truncate">
-                          {[e.startTime ? hhmmLabel(e.startTime) : null, r.guestCount ? `${r.guestCount} guests` : null].filter(Boolean).join(" · ") || r.status || ""}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-      {data && (data.events ?? []).some(e => !keys.includes(e.dayKey)) && (
-        <button type="button" onClick={onSeeAll} className={`${linkBtn} self-start`}>
-          More in the next {UPCOMING_DAYS} days<ArrowRight className="w-3.5 h-3.5" aria-hidden />
-        </button>
       )}
     </section>
   );

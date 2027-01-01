@@ -4,7 +4,6 @@ import { createPortal } from "react-dom";
 import { Link, useLocation } from "wouter";
 import InstallAppHint from "@/components/InstallAppHint";
 import { Button } from "@/components/ui/button";
-import { SectionHead } from "@/components/ui/section-head";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -13,9 +12,9 @@ import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover
 import {
   LayoutDashboard, Users, FileText, Calendar, Settings, ChevronLeft, ChevronRight, ChevronDown, ChevronUp,
   Plus, Search, ExternalLink, MessageSquare, TrendingUp, CheckCircle, Clock, Copy,
-  ChefHat, UtensilsCrossed, Wine, Trash2, Pencil, Mail, Send,
-  BarChart2, DollarSign, X, MapPin, LayoutGrid, Camera, Eye, EyeOff, Grid, Image as ImageIcon, Edit2,
-  ArrowUpDown, CreditCard, AlertCircle, Upload, List, Columns, MoveUp, MoveDown, Lock, Type,
+  UtensilsCrossed, Trash2, Pencil, Mail, Send,
+  BarChart2, DollarSign, X, MapPin, LayoutGrid, Eye, EyeOff, Grid, Image as ImageIcon, Edit2,
+  ArrowUpDown, AlertCircle, Upload, List, Columns, MoveUp, MoveDown, Lock, Type,
   SlidersHorizontal, GripVertical, Bell, Paperclip, Download, Printer, CheckSquare,
   Link as LinkIcon, LogOut, MoreHorizontal, Ban, RotateCcw, ArrowLeft, User as UserIcon, Phone, Building2
 } from "lucide-react";
@@ -38,18 +37,17 @@ import EmailTemplatesSettings from "@/components/EmailTemplatesSettings";
 import LeadClientPanel, { LeadRowBadges } from "@/components/LeadClientPanel";
 import WinBackPanel from "@/components/WinBackPanel";
 import CsvImportModal from "@/components/CsvImportModal";
-import StatusManager, { parseCustomStatuses, getStatusClasses, getStatusCalClasses, getStatusBarClasses, getStatusDayClasses, COLOR_PRESETS, type StatusDef } from "@/components/StatusManager";
+import StatusManager, { parseCustomStatuses, COLOR_PRESETS } from "@/components/StatusManager";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
 import TasksPage from "@/pages/Tasks";
 import ReportsPage from "@/pages/Reports";
 import PaymentsBoard from "@/pages/PaymentsBoard";
-import NeedsYouToday from "@/components/NeedsYouToday";
 // Kept off the OverviewParts import line further down, which other branches edit.
 import { OverviewTasks } from "@/components/OverviewParts";
 import EnquiryListC from "@/components/EnquiryListC";
 import EnquiryFilterBar from "@/components/EnquiryFilterBar";
 import EnquiryDrawerExtras from "@/components/EnquiryDrawerExtras";
-import { type UpcomingEventRow } from "@/components/TodayPanel";
+import { type UpcomingEventRow } from "@/components/OverviewParts";
 import XeroSettingsCard from "@/components/XeroSettingsCard";
 import NowBookItConnection from "@/components/NowBookItConnection";
 import NbiEventPanel, { NbiEventNotice, nbiPanelId } from "@/components/NbiEventPanel";
@@ -63,10 +61,9 @@ import FollowUpSettings from "@/components/FollowUpSettings";
 import { LeadResponseInfo } from "@/components/LeadResponseInfo";
 import InboxSettingsCard from "@/components/InboxSettingsCard";
 import LeadConversation, { ClientWroteChip, useReplyStatus, type buildReply } from "@/components/LeadConversation";
-import { eventFormatLabel, budgetRangeLabel } from "@shared/formFields";
 import { PARTIAL_LEAD_NOTE } from "@shared/leadConstants";
 import { DEFAULT_PROPOSAL_TEMPLATE, PROPOSAL_SCALAR_TOKENS, PROPOSAL_BLOCK_TOKENS } from "@shared/proposalTemplate";
-import { leadFollowUpState, leadDatePassed, followUpDateArrived, CLOSED_LEAD_STATUSES as CLOSED_FOLLOWUP_STATUSES } from "@shared/followUp";
+import { leadFollowUpState, followUpDateArrived, CLOSED_LEAD_STATUSES as CLOSED_FOLLOWUP_STATUSES } from "@shared/followUp";
 import { awaitingVenue } from "@shared/needsReply";
 import MarkReplied, { type MarkRepliedResult } from "@/components/MarkReplied";
 import { replyOutcomeText } from "@shared/replyOutcome";
@@ -76,7 +73,6 @@ import { signatureProfiles, defaultSignatureId, effectiveFromName, signatureLabe
 import { contrastRatio, readableOn } from "@shared/contrast";
 import { monthGridTarget, monthGridDefaultDay, inShownMonth, monthCellLabel, friendlyDay, statusWords } from "@shared/monthGrid";
 import { statusBandFontSize } from "@shared/statusBandFit";
-import { CalendarStatusIcon } from "@/components/CalendarStatusIcon";
 import { enquirySignal } from "@shared/enquirySignal";
 import { parseTaskRules, describeTaskRule, defaultDoneWhenReplied, newTaskRuleId, replaceTaskRule, taskRuleFormValues, taskRuleKey, BOOKED_STATUSES, FUNCTION_PACK_STATUS, TASK_RULE_TRIGGERS } from "@shared/automatedTasks";
 import { DEFAULT_FORM_SUCCESS_MESSAGE, DEFAULT_LEAD_FORM_SUBTITLE, DEFAULT_AUTO_REPLY_INTRO } from "@shared/enquiryCopy";
@@ -99,14 +95,13 @@ import { savedToastLabel } from "@/lib/editToast";
 import ProposalEmailSettings from "@/components/ProposalEmailSettings";
 import { FOOD_BILLING_OPTIONS, DRINKS_BILLING_OPTIONS, DEPOSIT_APPLIED_OPTIONS, BILLING_CUSTOM_MAX } from "@shared/billingTerms";
 import { ClashDialogHost, promptClashOverride, getClashes } from "@/components/ClashDialog";
-import { HoldPanel, HoldTag, DateClashChip, DoubleBookedTag, holdState, fmtHoldDay } from "@/components/DateHold";
+import { HoldPanel, DoubleBookedTag, holdState, fmtHoldDay } from "@/components/DateHold";
 import GlobalFinder from "@/components/GlobalFinder";
 import EventSearchResults from "@/components/EventSearchResults";
-import MovedNote from "@/components/MovedNote";
 import { useNow } from "@/hooks/useNow";
 import { useEnquiryListState } from "@/hooks/useEnquiryListState";
 import {
-  EMPTY_FILTERS, LIST_PARAM_KEYS, activeCount, boardRows, effectiveView, enrichRows, keptPlace, listRows, shownListKey, viewCounts, viewDefaultSort,
+  EMPTY_FILTERS, LIST_PARAM_KEYS, activeCount, boardRows, effectiveView, enrichRows, keptPlace, shownListKey, viewCounts,
   type EnquiryFilters, type EnquiryView, type KeptPlace, type LeadLike, type ListCtx, type ListLayout, type ListRow,
 } from "@shared/enquiryFilters";
 import { LaneDot } from "@/components/EnquiryRow";
@@ -134,15 +129,6 @@ const FORM_FONTS = [
   { key: 'serif', label: 'Elegant', sub: 'Georgia / Serif' },
   { key: 'cormorant', label: 'Classic', sub: 'Cormorant Garamond' },
   { key: 'dm', label: 'Refined', sub: 'DM Serif Display' },
-];
-
-const PIPELINE_STAGES = [
-  { key: "new", label: "NEW", color: "border-amber-400 bg-amber-100 text-amber-900" },
-  { key: "contacted", label: "CONTACTED", color: "border-sky-400 bg-sky-100 text-sky-800" },
-  { key: "proposal_sent", label: "PROPOSAL SENT", color: "border-blue-600 bg-blue-100 text-blue-900" },
-  { key: "negotiating", label: "NEGOTIATING", color: "border-orange-400 bg-orange-100 text-orange-800" },
-  { key: "booked", label: "CONFIRMED", color: "border-blue-500 bg-blue-100 text-blue-800" },
-  { key: "lost", label: "LOST", color: "border-stone-400 bg-stone-200 text-stone-700" },
 ];
 
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
@@ -320,18 +306,6 @@ function KanbanSettingsDialog({
   );
 }
 
-
-// ── Helper: redirects the "menu" top-level tab to Settings > Menu & Catalogue ──
-function MenuTabRedirect({ setTab, setSettingsSubTab }: {
-  setTab: (t: "settings") => void;
-  setSettingsSubTab: (t: "menu") => void;
-}) {
-  useEffect(() => {
-    setTab("settings");
-    setSettingsSubTab("menu");
-  }, []);
-  return null;
-}
 
 // ── API Tokens (Claude / MCP integration) ────────────────────────────────
 function ApiTokensSection() {
@@ -920,25 +894,28 @@ export default function Dashboard() {
     try { await logout(); } catch { /* session already gone — fall through */ }
     window.location.href = "/login";
   };
-  type DashTab = "overview"|"enquiries"|"pipeline"|"calendar"|"menu"|"settings"|"tasks"|"reports"|"payments";
+  type DashTab = "overview"|"enquiries"|"calendar"|"settings"|"tasks"|"reports"|"payments";
   type SettingsSubTab = "venue"|"brand-pack"|"lead-form"|"integrations"|"menu"|"templates"|"email"|"staff-emails"|"automated-tasks"|"taxes"|"team"|"floor-plans"|"statuses"|"waitlist"|"follow-ups";
   // "expressbook" is left out on purpose: the feature is unfinished, so an
   // old ?tab=expressbook link falls back to the overview.
   // "contacts" and "expressbook" are gone: Contacts was an empty, unlinked
   // list (repeat clients show on their enquiries instead) and Express Book is
   // unfinished. Old links fall back to the overview.
-  const DASH_TABS: readonly DashTab[] = ["overview","enquiries","pipeline","calendar","menu","settings","tasks","reports","payments"];
+  const DASH_TABS: readonly DashTab[] = ["overview","enquiries","calendar","settings","tasks","reports","payments"];
   const SETTINGS_SUB_TABS: readonly SettingsSubTab[] = ["venue","brand-pack","lead-form","integrations","menu","templates","email","staff-emails","automated-tasks","taxes","team","floor-plans","statuses","waitlist","follow-ups"];
   // Any other ?sub= value (old mock-ups such as group-settings or profile)
   // falls back to Venue.
   const isDashTab = (v: string | null): v is DashTab => v !== null && (DASH_TABS as readonly string[]).includes(v);
+  // Old links: ?tab=pipeline was the Enquiries board and ?tab=menu was
+  // Settings > Menu & Catalogue. Mapped here, in one place.
+  const legacyTab = (v: string | null): DashTab | null => v === "pipeline" ? "enquiries" : v === "menu" ? "settings" : null;
   const isSettingsSubTab = (v: string | null): v is SettingsSubTab => v !== null && (SETTINGS_SUB_TABS as readonly string[]).includes(v);
   const _qp = new URLSearchParams(window.location.search);
   const _rawTab = _qp.get('tab');
   const _rawSub = _qp.get('sub');
-  const _initTab: DashTab = isDashTab(_rawTab) ? (_rawTab === "pipeline" ? "enquiries" : _rawTab) : "overview";
+  const _initTab: DashTab = legacyTab(_rawTab) ?? (isDashTab(_rawTab) ? _rawTab : "overview");
   // (staff are redirected off restricted tabs by the effect below)
-  const _initSubTab: SettingsSubTab = isSettingsSubTab(_rawSub) ? _rawSub : "venue";
+  const _initSubTab: SettingsSubTab = _rawTab === "menu" ? "menu" : isSettingsSubTab(_rawSub) ? _rawSub : "venue";
   const [tab, setTab] = useState<DashTab>(_initTab);
   // A staff login can only use the calendar and tasks; anything else (including
   // a bookmarked ?tab=payments URL) lands on the calendar. The server refuses
@@ -946,11 +923,6 @@ export default function Dashboard() {
   useEffect(() => {
     if (isStaff && tab !== "calendar" && tab !== "tasks") setTab("calendar");
   }, [isStaff, tab]);
-  // The standalone Pipeline tab was folded into Enquiries (its kanban view);
-  // redirect any bookmarked ?tab=pipeline so it doesn't land on a blank screen.
-  useEffect(() => {
-    if (tab === "pipeline") setTab("enquiries");
-  }, [tab]);
   const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>(_initSubTab);
   // Integrations: the "New API connection" button opens the key set-up form.
   const [newApiConnection, setNewApiConnection] = useState(0);
@@ -1577,9 +1549,6 @@ export default function Dashboard() {
   const [quickCreateForm, setQuickCreateForm] = useState({ firstName: '', lastName: '', eventType: '', eventTime: '', guestCount: '', notes: '', status: 'new' as 'new' | 'contacted' | 'booked', spaceName: '' });
   const quickCreateFormId = useId();
   const [quickCreateSpaceError, setQuickCreateSpaceError] = useState(false);
-  const [widgetEditMode, setWidgetEditMode] = useState(false);
-  const [widgetOrder, setWidgetOrder] = useState<string[]>(["stats", "calendar", "enquiries"]);
-  const [hiddenWidgets, setHiddenWidgets] = useState<Set<string>>(new Set());
   const [showStatsCustomize, setShowStatsCustomize] = useState(false);
   const [hiddenStats, setHiddenStats] = useState<Set<string>>(() => {
     try { return new Set(JSON.parse(localStorage.getItem('vfhq_hidden_stats') ?? '[]')); } catch { return new Set(); }
@@ -1592,7 +1561,6 @@ export default function Dashboard() {
     if (tab !== "tasks") setTasksOpenFilter(undefined);
     if (tab !== "payments") setPaymentsOpenFilter(undefined);
   }, [tab]);
-  const [widgetSizes, setWidgetSizes] = useState<Record<string, 'half' | 'full'>>({});
   const [collapsedInboxSections, setCollapsedInboxSections] = useState<Set<string>>(new Set());
   const [showAddLead, setShowAddLead] = useState(false);
   const [spendSectionOpen, setSpendSectionOpen] = useState(false);
@@ -1949,9 +1917,7 @@ export default function Dashboard() {
     const TAB_TITLES: Record<DashTab, string> = {
       overview: "Dashboard",
       enquiries: "Enquiries",
-      pipeline: "Pipeline",
       calendar: "Calendar",
-      menu: "Menu",
       settings: "Settings",
       tasks: "Tasks",
       reports: "Reports",
@@ -2128,44 +2094,7 @@ export default function Dashboard() {
   const editDayTitle = isStaff ? undefined : (dateStr: string) => setEditingDayTitle(dateStr);
 
 
-  // ── Widget layout preferences ──────────────────────────────────────────
-  const { data: userPrefs } = trpc.userPreferences.get.useQuery(undefined, {
-    enabled: !!user?.id,
-  });
-  // Load saved layout when prefs arrive
-  const prefsLoaded = useRef(false);
   const suppressStatusToast = useRef(false);
-  useEffect(() => {
-    if (userPrefs && !prefsLoaded.current) {
-      prefsLoaded.current = true;
-      const layout = userPrefs.dashboardLayout as any;
-      if (layout?.widgetOrder?.length) setWidgetOrder(layout.widgetOrder);
-      if (layout?.hiddenWidgets?.length) setHiddenWidgets(new Set(layout.hiddenWidgets));
-      if (layout?.widgetSizes) setWidgetSizes(layout.widgetSizes);
-    }
-  }, [userPrefs]);
-  const saveLayout = trpc.userPreferences.save.useMutation();
-
-  function handleWidgetOrderChange(newOrder: string[]) {
-    setWidgetOrder(newOrder);
-    saveLayout.mutate({ widgetOrder: newOrder, hiddenWidgets: Array.from(hiddenWidgets), widgetSizes });
-  }
-  function handleToggleHidden(id: string) {
-    setHiddenWidgets(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      saveLayout.mutate({ widgetOrder: widgetOrder, hiddenWidgets: Array.from(next), widgetSizes });
-      return next;
-    });
-  }
-  function handleToggleWidgetSize(id: string) {
-    setWidgetSizes(prev => {
-      const current = prev[id] ?? 'half';
-      const next = { ...prev, [id]: current === 'half' ? 'full' as const : 'half' as const };
-      saveLayout.mutate({ widgetOrder, hiddenWidgets: Array.from(hiddenWidgets), widgetSizes: next });
-      return next;
-    });
-  }
 
   // A guest change reaches the run sheet; offer to update its food too.
   const offerFoodRescale = useFoodRescaleOffer();
@@ -2837,8 +2766,11 @@ export default function Dashboard() {
   useDashboardHistory<DashTab>({
     tab,
     setTab,
-    normalizeTab: raw => !isDashTab(raw) ? null : raw === "pipeline" ? "enquiries" : isStaff && raw !== "calendar" && raw !== "tasks" ? "calendar" : raw,
-    isTabAllowed: t => t !== "pipeline" && (!isStaff || t === "calendar" || t === "tasks"),
+    normalizeTab: raw => {
+      const t = legacyTab(raw) ?? (isDashTab(raw) ? raw : null);
+      return t && isStaff && t !== "calendar" && t !== "tasks" ? "calendar" : t;
+    },
+    isTabAllowed: t => !isStaff || t === "calendar" || t === "tasks",
     drawer: selectedBooking
       ? { kind: selectedBooking._isLead ? "lead" : "booking", id: selectedBooking.id }
       : selectedLead ? { kind: "lead", id: selectedLead.id } : null,
@@ -6294,9 +6226,6 @@ export default function Dashboard() {
               />
             </div>
           )}
-
-          {/* ── MENU tab: redirect to Settings > Menu & Catalogue ─────────── */}
-          {tab === "menu" && <MenuTabRedirect setTab={setTab} setSettingsSubTab={setSettingsSubTab} />}
 
           {/* ── TASKS ─────────────────────────────────────────────────────── */}
           {tab === "tasks" && (
