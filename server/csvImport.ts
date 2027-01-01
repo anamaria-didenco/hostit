@@ -65,8 +65,8 @@ const FALLBACK = "negotiating";
 export const FOLLOW_UPS_STOPPED_NOTE =
   "Automatic follow-up emails are stopped for this enquiry, so the client isn't emailed while you sort it out. You can turn them back on from the enquiry.";
 
-function confirmedNote(reason: string): string {
-  return `Imported as Confirmed, but ${reason} Fix that, then mark it Confirmed to create the event. ${FOLLOW_UPS_STOPPED_NOTE}`;
+function confirmedNote(reason: string, status: string): string {
+  return `Imported as ${status === "finished" ? "Finished" : "Confirmed"}, but ${reason} Fix that, then mark it Confirmed to create the event. ${FOLLOW_UPS_STOPPED_NOTE}`;
 }
 
 const DEFAULT_DATE_RULES: ImportDateRules = { order: "dmy", mixed: false, timeZone: DEFAULT_VENUE_TZ };
@@ -130,7 +130,7 @@ export function planImportRow(
     dateProblem ? dateProblem.replace(/^the date/, "its date") : !eventDate ? "it has no event date" : null,
   ].filter(Boolean);
   if (problems.length) {
-    return { status: FALLBACK, spaceName, eventDate, makeEvent: false, note: confirmedNote(`${problems.join(", and ")}.`), pauseFollowUps: true };
+    return { status: FALLBACK, spaceName, eventDate, makeEvent: false, note: confirmedNote(`${problems.join(", and ")}.`, status), pauseFollowUps: true };
   }
   return { status, spaceName, eventDate, makeEvent: true, note, pauseFollowUps: false };
 }
@@ -166,10 +166,10 @@ export async function importLeads(ownerId: number, rows: readonly ImportRow[]): 
         const clash = (await findClashes(ownerId, { start: plan.eventDate!, spaceName: plan.spaceName }))
           .find(c => c.certainty === "clash");
         if (clash) {
+          plan.note = confirmedNote(`the date is taken: ${clash.summary}`, plan.status);
           plan.makeEvent = false;
           plan.status = FALLBACK;
           plan.pauseFollowUps = true;
-          plan.note = confirmedNote(`the date is taken: ${clash.summary}`);
         }
       }
       const notes = [row.internalNotes?.trim(), plan.note].filter(Boolean).join("\n\n") || undefined;

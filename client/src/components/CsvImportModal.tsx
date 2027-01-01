@@ -6,6 +6,8 @@ import { toast } from "sonner";
 import { X, Upload, FileText, AlertCircle, CheckCircle2, ChevronDown } from "lucide-react";
 import { importDateOrder, readImportDate, type ImportDate } from "@shared/importDate";
 import { DEFAULT_VENUE_TZ } from "@shared/eventDate";
+import { importStatusKey, importStatusLabel } from "@shared/importStatus";
+import { DEFAULT_STATUSES, type StatusDef } from "@shared/enquiryStatuses";
 
 type LeadField = {
   key: string;
@@ -23,37 +25,6 @@ const LEAD_FIELDS: LeadField[] = [
   { key: "status", label: "Status" },
   { key: "email", label: "Contact Email Address" },
 ];
-
-const STATUS_VALUES = ["new", "contacted", "proposal_sent", "negotiating", "booked", "lost", "cancelled"];
-
-function normalizeStatus(raw: string): typeof STATUS_VALUES[number] {
-  const s = raw.toLowerCase().replace(/[\s_\-]+/g, "");
-  const map: Record<string, typeof STATUS_VALUES[number]> = {
-    new: "new", enquiry: "new", newenquiry: "new", newinquiry: "new",
-    inquiry: "new", open: "new", received: "new", pending: "new",
-    contacted: "contacted", inprogress: "contacted", followup: "contacted",
-    followingup: "contacted", intouch: "contacted", active: "contacted",
-    proposalsent: "proposal_sent", proposal: "proposal_sent", quoted: "proposal_sent",
-    quote: "proposal_sent", quotesent: "proposal_sent", sent: "proposal_sent",
-    negotiating: "negotiating", negotiation: "negotiating", reviewing: "negotiating",
-    underreview: "negotiating", considering: "negotiating",
-    booked: "booked", confirmed: "booked", won: "booked", closed: "booked",
-    booking: "booked", secured: "booked", accepted: "booked",
-    functionpacksent: "proposal_sent", packsent: "proposal_sent", functionpack: "proposal_sent",
-    sitevisit: "negotiating", sitevisitscheduled: "negotiating", sitevisitbooked: "negotiating",
-    followedup: "contacted",
-    lost: "lost", declined: "lost", rejected: "lost", notproceeding: "lost",
-    noproceeding: "lost", unsuccessful: "lost",
-    cancelled: "cancelled", canceled: "cancelled", withdrawn: "cancelled",
-  };
-  return map[s] ?? "new";
-}
-
-/** How each status reads in the preview. */
-const STATUS_LABEL: Record<string, string> = {
-  new: "New Enquiry", contacted: "Contacted", proposal_sent: "Proposal Sent", negotiating: "Negotiating",
-  booked: "Confirmed", lost: "Lost", cancelled: "Lost (cancelled)",
-};
 
 function normalizeHeader(h: string): string {
   return h.toLowerCase().replace(/[\s_\-\.&]+/g, "");
@@ -86,6 +57,8 @@ interface Props {
   onImported: () => void;
   /** The venue's time zone: a date with a time is a time at the venue. */
   timeZone?: string | null;
+  /** The venue's statuses, so the file's status names match them. */
+  statuses?: readonly StatusDef[];
 }
 
 /** The preview's date cell: the date the import will use, or why it can't. */
@@ -107,7 +80,7 @@ function splitFullName(full: string): { firstName: string; lastName?: string } {
   return { firstName, lastName };
 }
 
-export default function CsvImportModal({ onClose, onImported, timeZone }: Props) {
+export default function CsvImportModal({ onClose, onImported, timeZone, statuses = DEFAULT_STATUSES }: Props) {
   const [step, setStep] = useState<"upload" | "map" | "preview" | "done">("upload");
   const [rows, setRows] = useState<ParsedRow[]>([]);
   const [headers, setHeaders] = useState<string[]>([]);
@@ -186,7 +159,8 @@ export default function CsvImportModal({ onClose, onImported, timeZone }: Props)
       const fullNameRaw = getMappedValue(row, "fullName").trim();
       const { firstName, lastName } = splitFullName(fullNameRaw || "Unknown");
       const guestStr = getMappedValue(row, "guestCount").replace(/[^0-9]/g, "");
-      const status = normalizeStatus(getMappedValue(row, "status"));
+      // A status we don't know is sent as it is, so the server can say so on the enquiry.
+      const status = importStatusKey(getMappedValue(row, "status"), statuses);
       const eventTitle = getMappedValue(row, "eventTitle").trim();
       const occasion = getMappedValue(row, "occasion").trim();
       const eventSpace = getMappedValue(row, "eventSpace").trim();
@@ -322,7 +296,7 @@ export default function CsvImportModal({ onClose, onImported, timeZone }: Props)
             <div className="space-y-4">
               <div className="bg-blue-50 border border-blue-100 rounded-xl px-4 py-3 text-sm text-blue-800 space-y-1">
                 <p>Showing first 5 of <strong>{totalValid}</strong> rows that will be imported.</p>
-                <p>A row marked Confirmed becomes an event (and blocks its date) when its space is one of your spaces, it has a date and that date is free. Otherwise it comes in as Negotiating, with a note on the enquiry saying what to fix, and no automatic follow-up emails go to that client.</p>
+                <p>A row marked Confirmed becomes an event (and blocks its date) when its space is one of your spaces, it has a date and that date is free. Otherwise it comes in as Negotiating, with a note on the enquiry saying what to fix, and no automatic follow-up emails go to that client. A row on hold comes in as Negotiating the same way, with a note to place the hold.</p>
                 <p>{dateRules.order === "mdy"
                   ? "This file puts the month first (like 12/25/2027), so 3/4/2027 is read as 4 March 2027."
                   : "Dates are read day first, so 3/4/2027 is 3 April 2027."} Check the Event Date column below.</p>
@@ -362,7 +336,7 @@ export default function CsvImportModal({ onClose, onImported, timeZone }: Props)
                         <td className="px-3 py-2 text-gray-500">{r.guestCount ?? "—"}</td>
                         <td className="px-3 py-2 text-gray-500">{r.spaceName || "—"}</td>
                         <td className="px-3 py-2">
-                          <span className="bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded text-xs">{STATUS_LABEL[r.status] ?? r.status}</span>
+                          <span className="bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded text-xs">{importStatusLabel(r.status, statuses)}</span>
                         </td>
                       </tr>
                     ))}
