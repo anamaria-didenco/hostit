@@ -378,35 +378,6 @@ export const appRouter = router({
       return { success: true };
     }),
 
-    upsert: protectedProcedure
-      .input(z.object({
-        name: z.string().optional(),
-        slug: z.string().optional(),
-        tagline: z.string().optional(),
-        description: z.string().optional(),
-        address: z.string().optional(),
-        city: z.string().optional(),
-        phone: z.string().optional(),
-        email: z.string().optional(),
-        website: z.string().optional(),
-        leadFormTitle: z.string().optional(),
-        leadFormSubtitle: z.string().optional(),
-        depositPercent: z.coerce.number().optional(),
-        smtpHost: z.string().optional(),
-        smtpPort: z.number().optional(),
-        smtpUser: z.string().optional(),
-        smtpPass: z.string().optional(),
-        smtpFromName: z.string().optional(),
-        smtpFromEmail: z.string().optional(),
-        smtpSecure: z.number().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const data: Record<string, any> = { ...input };
-        if (input.depositPercent !== undefined) data.depositPercent = input.depositPercent.toString();
-        const saved = await upsertVenueSettings(ctx.user.id, data);
-        return saved ? withoutOldNbi(saved) : saved;
-      }),
-
     getBySlug: publicProcedure
       .input(z.object({ slug: z.string() }))
       .query(async ({ input }) => {
@@ -1091,28 +1062,6 @@ export const appRouter = router({
         if (!isValidLeadAccessToken(input.ownerId, input.leadId, input.leadToken)) throw new Error("Enquiry not found.");
         const { requestWalkthrough } = await import('./enquiryForm');
         return requestWalkthrough(input.ownerId, input.leadId, input);
-      }),
-
-    // Legacy endpoints for enquiry-form pages loaded before walkthroughs
-    // became requests: no slots are offered any more, and a "booking" from
-    // an old page is recorded as a request for that time.
-    walkthroughSlots: publicProcedure
-      .input(z.object({ ownerId: z.number().int().positive() }))
-      .query(() => ({ enabled: false, slotMinutes: 30, days: [] as Array<{ key: string; label: string; slots: Array<{ start: string; label: string; timeLabel: string }> }> })),
-    bookWalkthrough: publicProcedure
-      .input(z.object({
-        ownerId: z.number(),
-        leadId: z.number(),
-        slotStart: z.string().max(40).optional(),
-        slotLabel: z.string().min(1).max(60).optional(),
-        leadToken: z.string().max(64),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        await enforceLeadRateLimit(ctx, input.ownerId);
-        if (!isValidLeadAccessToken(input.ownerId, input.leadId, input.leadToken)) throw new Error("Enquiry not found.");
-        const { requestWalkthrough } = await import('./enquiryForm');
-        const r = await requestWalkthrough(input.ownerId, input.leadId, { dates: [], timeOfDay: 'any', note: input.slotLabel ? `Picked ${input.slotLabel}` : null });
-        return { ok: true as const, label: r.summary, walkthroughAt: null, ics: null, emailed: r.emailed, emailNote: r.emailNote };
       }),
 
     // Staff confirm (or move) a walkthrough time for an enquiry, optionally
@@ -4526,21 +4475,6 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           .orderBy(asc(quoteItems.sortOrder));
         return { settings: settings ?? null, items };
       }),
-    getByToken: publicProcedure
-      .input(z.object({ token: z.string(), proposalId: z.number() }))
-      .query(async ({ input, ctx }) => {
-        enforceRateLimit('quote:getByToken', getRequestIp(ctx.req), 120, 60_000);
-        const { getDb } = await import('./db');
-        const { quoteSettings, quoteItems, proposals } = await import('../drizzle/schema');
-        const { eq, asc } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) return null;
-        const [proposal] = await db.select().from(proposals).where(eq(proposals.publicToken, input.token)).limit(1);
-        if (!proposal || proposal.id !== input.proposalId) return null;
-        const [settings] = await db.select().from(quoteSettings).where(eq(quoteSettings.proposalId, input.proposalId)).limit(1);
-        const items = await db.select().from(quoteItems).where(eq(quoteItems.proposalId, input.proposalId)).orderBy(asc(quoteItems.sortOrder));
-        return { settings: settings ?? null, items };
-      }),
   }),
 
   // ─── Floor Plans ────────────────────────────────────────────────────────────
@@ -7066,91 +7000,6 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
     }),
   }),
 
-  // ─── Express Book (public enquiry form with availability) ─────────────────
-  expressBook: router({
-    checkAvailability: publicProcedure
-      .input(z.object({ date: z.string(), ownerId: z.number() }))
-      .query(async ({ input }) => {
-        // Same rules as every other clash check (server/availability.ts): the
-        // NZ calendar day — not the UTC one — and live date holds count too.
-        // Public, so only space names go back, never who booked them.
-        const { findClashes, dayBoundsFromYmd, zonedYmd } = await import('./availability');
-        const parsed = new Date(input.date);
-        const ymd = /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : isNaN(parsed.getTime()) ? null : zonedYmd(parsed);
-        if (!ymd) return { available: true, bookedSpaces: [] as string[] };
-        const midday = new Date(dayBoundsFromYmd(ymd).start.getTime() + 12 * 3600_000);
-        const sameDay = await findClashes(input.ownerId, { start: midday });
-        const bookedSpaces = Array.from(new Set(sameDay.map(c => c.spaceName).filter((s): s is string => !!s)));
-        return { available: sameDay.length === 0, bookedSpaces };
-      }),
-    submit: publicProcedure
-      .input(z.object({
-        ownerId: z.number(),
-        firstName: z.string().min(1),
-        lastName: z.string().optional(),
-        email: z.string().email(),
-        phone: z.string().optional(),
-        eventType: z.string().min(1),
-        eventDate: validDateString.refine((v) => v !== "", { message: "Please enter your event date" }),
-        guestCount: z.number().int().positive(),
-        spaceName: z.string().optional(),
-        selectedPackageIds: z.array(z.number()).optional(),
-        dietaryNotes: z.string().optional(),
-        budget: z.string().optional(),
-        notes: z.string().optional(),
-        origin: z.string().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        // Anti-spam: 5 submissions / 10 min per (IP, ownerId), mirroring
-        // leads.submit. This public mutation creates a lead AND emails the
-        // owner, so it needs the same flood protection.
-        {
-          const { getRequestIp } = await import('./_core/rateLimit');
-          const ip = getRequestIp((ctx as any)?.req);
-          const key = `${ip}::${input.ownerId}`;
-          const now = Date.now();
-          const WINDOW_MS = 10 * 60 * 1000, MAX = 5;
-          const g: any = globalThis as any;
-          if (!g.__expressBookRate) g.__expressBookRate = new Map<string, { count: number; resetAt: number }>();
-          const bucket: Map<string, { count: number; resetAt: number }> = g.__expressBookRate;
-          if (bucket.size > 5000) { for (const [k, v] of bucket) if (v.resetAt < now) bucket.delete(k); }
-          if (process.env.NODE_ENV !== 'test') {
-            const entry = bucket.get(key);
-            if (!entry || entry.resetAt < now) bucket.set(key, { count: 1, resetAt: now + WINDOW_MS });
-            else { entry.count += 1; if (entry.count > MAX) throw new Error("Too many submissions from your connection just now — please try again in a few minutes, or email the venue directly and we'll pick it up from there."); }
-          }
-        }
-        const { getDb } = await import('./db');
-        const { leads } = await import('../drizzle/schema');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const [result] = await db.insert(leads).values({
-          ownerId: input.ownerId,
-          firstName: input.firstName,
-          lastName: input.lastName,
-          email: input.email,
-          phone: input.phone,
-          eventType: input.eventType,
-          eventDate: input.eventDate ? new Date(input.eventDate) : undefined,
-          guestCount: input.guestCount,
-          budget: input.budget,
-          message: (input.dietaryNotes ? `Dietary: ${input.dietaryNotes}\n` : '') + (input.notes ?? ''),
-          internalNotes: input.spaceName ? `Space preference: ${input.spaceName}` : undefined,
-          status: 'new',
-          source: 'express_book',
-        }).returning({ id: leads.id });
-        // Notify owner
-        try {
-          const { notifyOwner } = await import('./_core/notification');
-          await notifyOwner({
-            title: `New Express Book Request — ${input.firstName} ${input.lastName ?? ''}`,
-            content: `${input.eventType} on ${input.eventDate} for ${input.guestCount} guests. Email: ${input.email}`,
-          });
-        } catch {}
-        return { success: true, leadId: result.id };
-      }),
-  }),
-
   // ─── Date holds & clash checks (server/holds.ts, server/availability.ts) ───
   holds: router({
     // Everything that clashes with this lead's date + space (definite clashes
@@ -8199,19 +8048,6 @@ Return ONLY valid JSON.`;
         if (!rows[0]) throw new TRPCError({ code: 'NOT_FOUND', message: 'Not found' });
         return rows[0];
       }),
-    getByToken: publicProcedure
-      .input(z.object({ token: z.string() }))
-      .query(async ({ input, ctx }) => {
-        enforceRateLimit('contract:getByToken', getRequestIp(ctx.req), 120, 60_000);
-        const { getDb } = await import('./db');
-        const { contracts } = await import('../drizzle/schema');
-        const { eq } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const rows = await db.select().from(contracts).where(eq(contracts.token, input.token)).limit(1);
-        if (!rows[0]) throw new TRPCError({ code: 'NOT_FOUND', message: 'Not found' });
-        return rows[0];
-      }),
     create: protectedProcedure
       .input(z.object({
         title: z.string(),
@@ -8302,22 +8138,6 @@ Return ONLY valid JSON.`;
         }
         const outcome = await emailPortalLink(ctx.user.id, { to, clientName: contract.clientName, token, contractTitle: contract.title });
         return { success: true, link: portalUrl(token), ...outcome };
-      }),
-    sign: publicProcedure
-      .input(z.object({ token: z.string(), signerName: z.string(), signatureData: z.string(), signerIp: z.string().optional() }))
-      .mutation(async ({ input, ctx }) => {
-        enforceRateLimit('contract:sign', getRequestIp(ctx.req), 20, 5 * 60_000);
-        const { getDb } = await import('./db');
-        const { contracts } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const [contract] = await db.select().from(contracts).where(eq(contracts.token, input.token)).limit(1);
-        if (!contract) throw new TRPCError({ code: 'NOT_FOUND', message: 'Contract not found' });
-        // Fails loudly when nothing was signed (it used to report success
-        // after updating zero rows). The IP is the SERVER-observed one.
-        const { signContract } = await import('./clientPortal');
-        return signContract({ contract, signerName: input.signerName, signerIp: getRequestIp(ctx.req) });
       }),
     delete: protectedProcedure
       .input(z.object({ id: z.number() }))
@@ -10249,24 +10069,6 @@ Return ONLY valid JSON.`;
         const { leads } = await import('../drizzle/schema');
         await db.update(leads).set({ assignedTo: null }).where(and(eq(leads.assignedTo, input.id), eq(leads.ownerId, ctx.user.id)));
         return { success: true };
-      }),
-
-    getByToken: publicProcedure
-      .input(z.object({ token: z.string() }))
-      .query(async ({ input, ctx }) => {
-        enforceRateLimit('teamMember:getByToken', getRequestIp(ctx.req), 120, 60_000);
-        const { getDb } = await import('./db');
-        const { teamMembers, users } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) return null;
-        const [member] = await db.select().from(teamMembers)
-          .where(and(eq(teamMembers.accessToken, input.token), eq(teamMembers.isActive, true)))
-          .limit(1);
-        if (!member) return null;
-        const [owner] = await db.select().from(users).where(eq(users.id, member.ownerId)).limit(1);
-        if (!owner) return null;
-        return { member, ownerOpenId: owner.openId, ownerName: owner.name };
       }),
   }),
   apiTokens: router({

@@ -139,9 +139,9 @@ d("public venue settings (DB)", () => {
     expect("nbiApiKey" in v || "nbiWebhookSecret" in v).toBe(false);
   });
 
-  it("the unused public expressBook.getVenueInfo (any venue's private prices and kitchen notes) is gone", () => {
+  it("the unused public Express Book endpoints are gone", () => {
     const procedures = (appRouter as any)._def.procedures;
-    expect(procedures["expressBook.submit"]).toBeDefined(); // the lookup itself works
-    expect(procedures["expressBook.getVenueInfo"]).toBeUndefined();
+    expect(procedures["venue.getBySlug"]).toBeDefined(); // the lookup itself works
+    for (const p of ["expressBook.getVenueInfo", "expressBook.checkAvailability", "expressBook.submit"]) expect(procedures[p], p).toBeUndefined();
   });
 });

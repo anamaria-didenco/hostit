@@ -429,14 +429,15 @@ d("unfinished-enquiry alerts when the person came back (DB)", () => {
     expect(alerted.sort()).toEqual([...ids].sort());
   });
 
-  it("still alerts when someone sends the visitor's email through Express Book or as a health check", async () => {
+  it("still alerts when an old Express Book request or a health check has the visitor's email", async () => {
     const db = (await getDb())!;
     const t = tag();
     const victims = [`victim-xb.${t}@example.test`, `victim-hc.${t}@example.test`];
     const caps = [];
     for (const email of victims) caps.push(await publicCaller().leads.startCapture({ ...person(email), formToken: openedAgo(10_000) }));
-    // Someone else, from another connection, with the same email addresses.
-    await publicCaller().expressBook.submit({ ownerId: OWNER, firstName: "Not", lastName: "Them", email: victims[0].toUpperCase(), eventType: "Other", eventDate: "2031-05-05", guestCount: 2 });
+    // Someone else, with the same email addresses. Express Book is gone, but
+    // leads it made are still stored with that source.
+    await db.insert(leads).values({ ownerId: OWNER, firstName: "Not", lastName: "Them", email: victims[0].toUpperCase(), eventType: "Other", eventDate: new Date("2031-05-05"), guestCount: 2, status: "new", source: "express_book" });
     const hc: any = await publicCaller().leads.submit({ ownerId: OWNER, firstName: "Not", email: victims[1], source: "healthcheck", formToken: openedAgo(10_000) });
     expect(hc.id).toBeGreaterThan(0);
     await alertUnfinishedEnquiries(new Date(Date.now() + 25 * 60_000));
