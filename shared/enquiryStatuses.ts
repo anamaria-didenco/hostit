@@ -22,11 +22,57 @@ export const DEFAULT_STATUSES: StatusDef[] = [
   { key: "lost",          label: "Lost",          colorId: "red"     },
 ];
 
+/**
+ * The statuses the app itself moves enquiries into or reads: a reply moves New
+ * to Contacted, a hold uses On Hold, Confirmed creates the event, the automatic
+ * follow-ups watch Contacted to Negotiating, and Finished and Lost close an
+ * enquiry. They can be renamed and recoloured, but never deleted: an enquiry
+ * in a deleted status dropped off the Board.
+ */
+export const CORE_STATUS_KEYS: readonly string[] = DEFAULT_STATUSES.map(s => s.key);
+export const isCoreStatus = (key: string) => CORE_STATUS_KEYS.includes(key);
+
+/**
+ * Put back any built-in status a saved list is missing (the editor used to let
+ * them be deleted), in its default place, so the enquiries in it show again.
+ */
+export function withCoreStatuses(list: StatusDef[]): StatusDef[] {
+  const have = new Set(list.map(s => s?.key));
+  if (CORE_STATUS_KEYS.every(k => have.has(k))) return list;
+  const out = [...list];
+  DEFAULT_STATUSES.forEach((def, i) => {
+    if (out.some(s => s?.key === def.key)) return;
+    // After the nearest built-in status before it that the list has.
+    let at = 0;
+    for (let j = i - 1; j >= 0; j--) {
+      const idx = out.findIndex(s => s?.key === DEFAULT_STATUSES[j].key);
+      if (idx >= 0) { at = idx + 1; break; }
+    }
+    out.splice(at, 0, { ...def });
+  });
+  return out;
+}
+
+/**
+ * Why a saved statuses list is refused, or null when it's fine. The server
+ * checks every save (the Statuses editor hides Delete on these too).
+ */
+export function customStatusesError(raw: string): string | null {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return "The statuses couldn't be read. Please reload the page and try again."; }
+  if (!Array.isArray(parsed) || parsed.length === 0) return "The statuses couldn't be read. Please reload the page and try again.";
+  const keys = new Set(parsed.map((s: any) => (s && typeof s === "object" ? String(s.key ?? "") : "")));
+  const missing = DEFAULT_STATUSES.filter(d => !keys.has(d.key)).map(d => `"${d.label}"`);
+  if (missing.length === 0) return null;
+  const list = missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(", ")} and ${missing[missing.length - 1]}`;
+  return `${list} ${missing.length === 1 ? "is a built-in status" : "are built-in statuses"} the app moves enquiries into, so ${missing.length === 1 ? "it" : "they"} can be renamed but not deleted.`;
+}
+
 export function parseCustomStatuses(raw: string | null | undefined): StatusDef[] {
   if (!raw) return DEFAULT_STATUSES;
   try {
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) return keepHoldDistinct(parsed);
+    if (Array.isArray(parsed) && parsed.length > 0) return keepHoldDistinct(withCoreStatuses(parsed));
   } catch {}
   return DEFAULT_STATUSES;
 }

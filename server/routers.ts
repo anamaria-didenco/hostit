@@ -333,6 +333,12 @@ export const appRouter = router({
         }
       }))
       .mutation(async ({ input, ctx }) => {
+        // The built-in statuses can be renamed, never deleted (shared/enquiryStatuses.ts).
+        if (typeof input.customStatuses === "string") {
+          const { customStatusesError } = await import('@shared/enquiryStatuses');
+          const problem = customStatusesError(input.customStatuses);
+          if (problem) throw new TRPCError({ code: 'BAD_REQUEST', message: problem });
+        }
         const data: Record<string, any> = { ...input };
         if (input.depositPercent !== undefined) data.depositPercent = input.depositPercent.toString();
         // Normalise the embed slug to a URL-safe form. A slug another venue
