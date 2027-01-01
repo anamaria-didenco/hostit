@@ -14,7 +14,7 @@ import { DRINKS_MENU, DRINKS_BY_KEY, drinkPriceLabel, selectedDrinkItems } from 
 import { SHARED_MENU_SECTIONS, selectedSharedMenuSections } from "@shared/proposalSharedMenu";
 import { catalogueDefaultQty, catalogueLineDescription, cataloguePriceLabel } from "@shared/menuCatalogue";
 import { toLocalDateInput } from "@/lib/dateTime";
-import { duplicatePackageLines, isPackageLine, packageForLine, packageLineDescription, packageNameFromLine, packagesOnLines, withoutDuplicatePackageLines } from "@shared/proposalPackages";
+import { duplicatePackageLines, isPackageLine, packageForLine, packageLineDescription, packageNameFromLine, packagePins, packagesOnLines, togglePackageOnLines, withoutDuplicatePackageLines } from "@shared/proposalPackages";
 import { isProposalLocked, proposalMoney } from "@shared/proposalTotals";
 import { percentError } from "@shared/settingsValidation";
 import { GST_PERCENT } from "@shared/gst";
@@ -138,6 +138,10 @@ export default function ProposalBuilder() {
   // one already on this proposal is still recognised; they aren't offered.
   const { data: menuPackages } = trpc.menu.listPackages.useQuery({ includeArchived: true }, { enabled: !!user });
   const [menuSectionOpen, setMenuSectionOpen] = useState(true);
+  // Which package each package line stands for, where that's fixed: the
+  // package a line was sent with (the proposal's saved copies), or the one
+  // ticked here. Other lines are matched by name (see packagesOnLines).
+  const [linePins, setLinePins] = useState<Record<string, number | null>>({});
 
   // ── Live food + drink catalogue (kept in sync as menus are updated) ───────
   const { data: catalogueCategories } = trpc.menuCatalog.listCategories.useQuery({ type: 'all' }, { enabled: !!user });
@@ -263,18 +267,18 @@ export default function ProposalBuilder() {
   // removes it. Saving used to append picked packages to lines that already
   // held them, so a package could be charged twice.
   // Each package line stands for one package, picked the same way the
-  // client's page and the BEO pick it (packageForLine): a renamed package
-  // still matches a line sent under its old name, and a deleted package that
-  // shares a name with a live one doesn't show as a second ticked card.
-  const selectedMenuPackageIds = packagesOnLines(menuPackages ?? [], lineItems).map(m => m.pkg.id);
+  // client's page and the BEO pick it: a renamed package still matches a line
+  // sent under its old name, and a deleted package that shares a name with a
+  // live one doesn't show as a second ticked card. Once the proposal has gone
+  // out, each line keeps the package it was sent with (`linePins`, from the
+  // saved copies), even if another package has that name now.
+  const selectedPackages = packagesOnLines(menuPackages ?? [], lineItems, linePins);
+  const selectedMenuPackageIds = selectedPackages.map(m => m.pkg.id);
   const packageOnProposal = (p: { id: number }) => selectedMenuPackageIds.includes(p.id);
   const toggleMenuPackage = (id: number) => {
     const pkg = (menuPackages ?? []).find(p => p.id === id);
     if (!pkg) return;
-    const description = packageLineDescription(pkg);
-    if (packageOnProposal(pkg)) {
-      setLineItems(prev => prev.filter(li => packageForLine(menuPackages ?? [], li.description)?.id !== pkg.id));
-    } else {
+    if (!packageOnProposal(pkg)) {
       // A second menu of the same kind is almost always an alternative
       // ("Shared Franco or Tutto Franco"), so offer them as a choice.
       const sameKind = (menuPackages ?? []).some(p => p.id !== pkg.id && p.type === pkg.type && packageOnProposal(p));
@@ -282,8 +286,12 @@ export default function ProposalBuilder() {
         setMenuChoice(true);
         toast.info("Menus offered as options — each gets its own price, and the client picks one.");
       }
-      addPricingLine(description, covers || 1, pkg.pricePerHead ? Number(pkg.pricePerHead) : 0);
     }
+    // Unticking takes its lines off; ticking adds its line, or takes over a
+    // line with the same text that stood for another package.
+    const next = togglePackageOnLines(menuPackages ?? [], lineItems, linePins, pkg, covers || 1);
+    setLineItems(next.lines);
+    setLinePins(next.pins);
   };
   // Retired and deleted packages stay on file for past events but aren't
   // offered. Nor is a live one whose line another package already stands for
@@ -334,6 +342,7 @@ export default function ProposalBuilder() {
       const items = JSON.parse(p.lineItems ?? "[]");
       if (Array.isArray(items)) setLineItems(items);
     } catch { /* keep the defaults */ }
+    setLinePins(Object.fromEntries(Array.from(packagePins(p.packageMenus))));
     if (p.taxPercent != null) setTaxPercent(Number(p.taxPercent));
     if (p.depositPercent != null) setDepositPercent(Number(p.depositPercent));
     setTermsAndConditions(p.termsAndConditions ?? "");
@@ -420,7 +429,7 @@ export default function ProposalBuilder() {
   // ── Unsaved changes ─────────────────────────────────────────────────────────
   // "Saved" = what was last loaded or saved. Loading and filling in from the
   // enquiry call markSynced(), which takes the next render's values as saved.
-  const formState = { title, introMessage, eventDate, guestCount, spaceName, lineItems, taxPercent, depositPercent, termsAndConditions, internalNotes, expiresAt, minimumSpend, foodTotalOverride, autoBarTab, quoteNotes, hireItems, menuChoice };
+  const formState = { title, introMessage, eventDate, guestCount, spaceName, lineItems, linePins, taxPercent, depositPercent, termsAndConditions, internalNotes, expiresAt, minimumSpend, foodTotalOverride, autoBarTab, quoteNotes, hireItems, menuChoice };
   const drinksState = { barOption, tabAmount, selectedDrinks, customDrinks, selectedSampleItems };
   const formSnapshot = JSON.stringify(formState);
   const drinksSnapshot = JSON.stringify(drinksState);
@@ -490,6 +499,7 @@ export default function ProposalBuilder() {
       setTitle(f.title ?? ""); setIntroMessage(f.introMessage ?? ""); setEventDate(f.eventDate ?? "");
       setGuestCount(f.guestCount ?? ""); setSpaceName(f.spaceName ?? "");
       if (Array.isArray(f.lineItems)) setLineItems(f.lineItems);
+      if (f.linePins && typeof f.linePins === "object" && !Array.isArray(f.linePins)) setLinePins(f.linePins);
       setTaxPercent(Number(f.taxPercent ?? GST_PERCENT)); setDepositPercent(Number(f.depositPercent ?? 25));
       setTermsAndConditions(f.termsAndConditions ?? ""); setInternalNotes(f.internalNotes ?? ""); setExpiresAt(f.expiresAt ?? ""); setMenuChoice(!!f.menuChoice);
       setMinimumSpend(f.minimumSpend ?? ""); setFoodTotalOverride(f.foodTotalOverride ?? ""); setAutoBarTab(f.autoBarTab ?? true);
@@ -585,7 +595,10 @@ export default function ProposalBuilder() {
       };
       let proposal: any;
       if (savedProposal) {
-        await updateProposal.mutateAsync({ id: savedProposal.id, ...fields, internalNotes, expiresAt });
+        await updateProposal.mutateAsync({
+          id: savedProposal.id, ...fields, internalNotes, expiresAt,
+          packagePicks: selectedPackages.map(m => ({ line: m.line, packageId: m.pkg.id })),
+        });
         proposal = await utils.proposals.get.fetch({ id: savedProposal.id });
       } else {
         proposal = await createProposal.mutateAsync({ leadId, ...fields, expiresAt: expiresAt || undefined });

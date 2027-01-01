@@ -14,9 +14,10 @@ import type { TrpcContext } from "./_core/context";
 import { getDb } from "./db";
 import { proposalMenus } from "./proposalMenus";
 import { proposalsUsingPackage } from "./menuPackages";
-import { leads, menuCategories, menuCategoryItems, menuItems, menuPackages, proposals } from "../drizzle/schema";
+import { leadActivity, leads, menuCategories, menuCategoryItems, menuItems, menuPackages, proposals, venueNotifications } from "../drizzle/schema";
 import {
-  duplicatePackageNameError, lineIsPackage, packageForLine, packageLineDescription, packageLines, packagesOnLines, previousLinesAfterEdit,
+  duplicatePackageNameError, lineIsPackage, packageForLine, packageForProposalLine, packageLineDescription, packageLines, packagePins,
+  packagesOnLines, previousLinesAfterEdit, savedPackageMenus, togglePackageOnLines,
 } from "../shared/proposalPackages";
 import { menuPackageErrors, packagePriceError } from "../shared/menuPackageForm";
 
@@ -58,8 +59,9 @@ describe("one package per proposal line", () => {
     expect(packageForLine([deleted], line)?.id).toBe(1);
   });
 
-  it("current name first, then an earlier one; live before deleted", () => {
-    // Renamed away from "Canapés" while another now has that name.
+  it("on a draft: current name first, then an earlier one; live before deleted", () => {
+    // Renamed away from "Canapés" while another now has that name. (Once a
+    // proposal has gone out its line is pinned instead; see below.)
     expect(packageForLine([renamedAway, live], line)?.id).toBe(5);
     expect(packageForLine([renamedAway, deleted], line)?.id).toBe(3);
     // Two deleted: the most recently deleted.
@@ -69,6 +71,64 @@ describe("one package per proposal line", () => {
     expect(packageForLine([{ ...live, id: 9 }, live], line)?.id).toBe(5);
     expect(packageForLine([live], "Venue hire")).toBeNull();
     expect(packageForLine([live], packageLineDescription({ type: "beverages", name: "Canapés" }))).toBeNull();
+  });
+
+  it("a line pinned when the proposal went out keeps its package", () => {
+    const all = [deleted, renamedAway, live];
+    // The line was sent for the package since renamed away, or the deleted one.
+    expect(packageForProposalLine(all, line, new Map([[line, 3]]))?.id).toBe(3);
+    expect(packageForProposalLine(all, line, { [line]: 1 })?.id).toBe(1);
+    expect(packagesOnLines(all, [{ description: line }], new Map([[line, 3]])).map(m => m.pkg.id)).toEqual([3]);
+    // Pinned to no package (none had that name when it went out): nothing,
+    // even though a live one has the name now.
+    expect(packageForProposalLine(all, line, { [line]: null })).toBeNull();
+    expect(packagesOnLines(all, [{ description: line }], { [line]: null })).toEqual([]);
+    // A pin to a package that no longer exists at all: nothing either.
+    expect(packageForProposalLine(all, line, { [line]: 99 })).toBeNull();
+    // Lines with no pin are picked by name as before.
+    expect(packageForProposalLine(all, line, {})?.id).toBe(5);
+    expect(packageForProposalLine(all, "Venue hire", { "Venue hire": 5 })).toBeNull();
+  });
+
+  it("reads pins from a proposal's saved copies, ignoring junk", () => {
+    const saved = [
+      { line, packageId: 3, description: "Six pieces", menu: "Arancini", kitchenMenu: "Arancini", pricePerHead: "40.00", customPriceLabel: null },
+      { line: "🍽 Food Package: Kids", packageId: null, description: null, menu: null },
+      { line: "🍽 Food Package: Old copy", description: "Kept wording", menu: "Soup" },
+      { nope: true }, null, "x",
+    ];
+    expect(Array.from(packagePins(saved))).toEqual([[line, 3], ["🍽 Food Package: Kids", null]]);
+    const copies = savedPackageMenus(saved);
+    expect(copies.size).toBe(3);
+    // A copy saved before the package was kept still has its wording, and
+    // says nothing about the kitchen menu or price.
+    expect(copies.get("🍽 Food Package: Old copy")).toEqual({
+      line: "🍽 Food Package: Old copy", packageId: undefined, description: "Kept wording", menu: "Soup",
+      kitchenMenu: undefined, pricePerHead: undefined, customPriceLabel: undefined,
+    });
+    expect(packagePins("not a list").size).toBe(0);
+  });
+
+  it("the builder's tick swaps a line sent for another package, and untick takes off only its own", () => {
+    const a = { ...renamedAway, pricePerHead: "40.00" };
+    const b = { ...live, pricePerHead: "25.00" };
+    const hire = { description: "Venue hire", qty: 1, unitPrice: 500, total: 500 };
+    // Sent with "Canapés" for the package since renamed "Finger food".
+    const sent = [hire, { description: line, qty: 20, unitPrice: 40, total: 800 }];
+    const pins = { [line]: a.id };
+    expect(packagesOnLines([a, b], sent, pins).map(m => m.pkg.id)).toEqual([a.id]);
+    // Ticking the new "Canapés" takes that line over at its own price, once.
+    const swapped = togglePackageOnLines([a, b], sent, pins, b, 20);
+    expect(swapped.lines).toEqual([hire, { description: line, qty: 20, unitPrice: 25, total: 500 }]);
+    expect(swapped.pins).toEqual({ [line]: b.id });
+    expect(packagesOnLines([a, b], swapped.lines, swapped.pins).map(m => m.pkg.id)).toEqual([b.id]);
+    // Unticking it takes the line and its pin off; other lines stay.
+    expect(togglePackageOnLines([a, b], swapped.lines, swapped.pins, b, 20)).toEqual({ lines: [hire], pins: {} });
+    // Ticking a package not on the proposal adds its line.
+    const drinks = { id: 7, type: "beverages", name: "Spritz", pricePerHead: "18", archivedAt: null };
+    const added = togglePackageOnLines([a, b, drinks], [hire], {}, drinks, 12);
+    expect(added.lines).toEqual([hire, { description: "🍷 Beverages Package: Spritz", qty: 12, unitPrice: 18, total: 216 }]);
+    expect(added.pins).toEqual({ "🍷 Beverages Package: Spritz": 7 });
   });
 
   it("refuses a second live package with the same name and kind", () => {
@@ -106,9 +166,12 @@ describe("Settings › Menu & Catalogue has the package editor", () => {
 
 describe("the proposal builder ticks one card per package line", () => {
   const builder = fs.readFileSync(path.resolve(__dirname, "../client/src/pages/ProposalBuilder.tsx"), "utf8");
-  it("resolves lines with the shared helper the client's page and BEO use", () => {
-    expect(builder).toContain("packagesOnLines(menuPackages ?? [], lineItems)");
-    expect(builder).toContain("packageForLine(menuPackages ?? [], li.description)?.id !== pkg.id");
+  it("resolves lines with the shared helper the client's page and BEO use, pinned as sent", () => {
+    expect(builder).toContain("packagesOnLines(menuPackages ?? [], lineItems, linePins)");
+    expect(builder).toContain("togglePackageOnLines(menuPackages ?? [], lineItems, linePins, pkg, covers || 1)");
+    // Pins come from the proposal's saved copies and go back with each save.
+    expect(builder).toContain("setLinePins(Object.fromEntries(Array.from(packagePins(p.packageMenus))))");
+    expect(builder).toContain("packagePicks: selectedPackages.map(m => ({ line: m.line, packageId: m.pkg.id }))");
     expect(builder).not.toMatch(/lineIsPackage\(/);
   });
 });
@@ -159,6 +222,8 @@ describe.skipIf(!HAS_DB)("menu packages (DB)", () => {
       await db.delete(menuCategoryItems).where(eq(menuCategoryItems.ownerId, owner));
       await db.delete(menuCategories).where(eq(menuCategories.ownerId, owner));
       await db.delete(proposals).where(eq(proposals.ownerId, owner));
+      await db.delete(leadActivity).where(eq(leadActivity.ownerId, owner));
+      await db.delete(venueNotifications).where(eq(venueNotifications.ownerId, owner));
       await db.delete(leads).where(eq(leads.ownerId, owner));
     }
   });
@@ -344,7 +409,10 @@ describe.skipIf(!HAS_DB)("menu packages (DB)", () => {
     await caller.menu.updatePackage({ id, description: "Four courses" });
     expect(await clientMenus(accepted.id)).toEqual([before]);
     const [row] = await db.select().from(proposals).where(eq(proposals.id, accepted.id));
-    expect(row.packageMenus).toEqual([{ line, description: "Two courses", menu: "Focaccia\nOlives" }]);
+    expect(row.packageMenus).toEqual([{
+      line, packageId: id, description: "Two courses", menu: "Focaccia\nOlives",
+      kitchenMenu: "Focaccia\nOlives", pricePerHead: "55.00", customPriceLabel: null,
+    }]);
 
     // Sending the viewed one again shows the client the package as it is now.
     await caller.proposals.send({ id: viewed.id });
@@ -373,7 +441,7 @@ describe.skipIf(!HAS_DB)("menu packages (DB)", () => {
     await db.delete(proposals).where(inArray(proposals.id, ids));
   });
 
-  it("one name, one live package; a deleted one's proposals count for the new one only", async () => {
+  it("one name, one live package; after delete and re-create, sent proposals stay with the one they were sent with", async () => {
     const db = (await getDb())!;
     const { id: first } = await caller.menu.createPackage({ name: "Long table", type: "food", pricePerHead: 60 });
     // Same name and kind, any spacing or capitals: refused, nothing saved.
@@ -390,19 +458,111 @@ describe.skipIf(!HAS_DB)("menu packages (DB)", () => {
 
     // Delete it and start over under the same name: allowed.
     const line = packageLineDescription({ type: "food", name: "Long table" });
-    await proposalWith([{ description: line, qty: 20, unitPrice: 60, total: 1200 }], 7);
+    const sent = await proposalWith([{ description: line, qty: 20, unitPrice: 60, total: 1200 }], 7);
+    const draft = await proposalWith([{ description: line, qty: 20, unitPrice: 60, total: 1200 }], 12, "draft");
     await caller.menu.deletePackage({ id: first });
     const { id: again } = await caller.menu.createPackage({ name: "Long table", type: "food", pricePerHead: 70 });
-    // The proposal's line now stands for the live package alone.
+    // The sent proposal still stands for the package it went out with; the
+    // draft's line means the live package now.
+    expect(await proposalsUsingPackage(db, OWNER, { id: first })).toBe(1);
     expect((await caller.menu.getPackage({ id: again })).proposalCount).toBe(1);
-    expect(await proposalsUsingPackage(db, OWNER, { id: first })).toBe(0);
     const all = await caller.menu.listPackages({ includeArchived: true });
+    const [sentRow] = await db.select().from(proposals).where(eq(proposals.id, sent.id));
+    expect(packagesOnLines(all, [{ description: line }], packagePins(sentRow.packageMenus)).map(m => m.pkg.id)).toEqual([first]);
     expect(packagesOnLines(all, [{ description: line }]).map(m => m.pkg.id)).toEqual([again]);
+    await db.delete(proposals).where(inArray(proposals.id, [sent.id, draft.id]));
 
     // Two live ones saved with one name before the check: either can still be
     // edited as long as the name stays.
     const [dup] = await db.insert(menuPackages).values({ ownerId: OWNER, name: "Short table", type: "food" }).returning();
     await expect(caller.menu.updatePackage({ id: dup.id, pricePerHead: 20, name: "Short table" })).resolves.toEqual({ success: true });
-    await db.delete(proposals).where(eq(proposals.publicToken, `pkg-${OWNER}-7`));
+  });
+
+  it("a package made later under an old package's name never takes over a sent or accepted proposal", async () => {
+    const db = (await getDb())!;
+    const line = packageLineDescription({ type: "food", name: "Aperitivo" });
+    const { id: a } = await caller.menu.createPackage({ name: "Aperitivo", type: "food", pricePerHead: 40, description: "A: six pieces", catalogueItemIds: [focaccia] });
+    const lines = [{ description: line, qty: 20, unitPrice: 40, total: 800 }];
+    const accepted = await proposalWith(lines, 13, "accepted");
+    const sent = await proposalWith(lines, 14, "sent");
+    const draft = await proposalWith(lines, 15, "draft");
+    // Renamed, then a different package gets the old name.
+    await caller.menu.updatePackage({ id: a, name: "Grazing" });
+    const { id: b } = await caller.menu.createPackage({ name: "Aperitivo", type: "food", pricePerHead: 25, description: "B: cheap bites", catalogueItemIds: [olives] });
+
+    const sold = { line, name: "Aperitivo", description: "A: six pieces", menu: "Focaccia" };
+    expect(await clientMenus(accepted.id)).toEqual([sold]);
+    expect(await clientMenus(sent.id)).toEqual([sold]);
+    // The draft hasn't gone out: its line means the package with that name now.
+    expect(await clientMenus(draft.id)).toEqual([{ line, name: "Aperitivo", description: "B: cheap bites", menu: "Olives" }]);
+    // The counts stay with the package that was sold.
+    expect((await caller.menu.getPackage({ id: a })).proposalCount).toBe(2);
+    expect((await caller.menu.getPackage({ id: b })).proposalCount).toBe(1);
+    // And the proposal builder ticks the package that was sold.
+    const all = await caller.menu.listPackages({ includeArchived: true });
+    const [row] = await db.select().from(proposals).where(eq(proposals.id, accepted.id));
+    expect(packagesOnLines(all, JSON.parse(row.lineItems!), packagePins(row.packageMenus)).map(m => m.pkg.id)).toEqual([a]);
+    await db.delete(proposals).where(inArray(proposals.id, [accepted.id, sent.id, draft.id]));
+    await caller.menu.deletePackage({ id: a });
+    await caller.menu.deletePackage({ id: b });
+  });
+
+  it("a package line that stood for no package stays empty when a package with that name is made", async () => {
+    const db = (await getDb())!;
+    const line = packageLineDescription({ type: "food", name: "Kids menu" });
+    const accepted = await proposalWith([{ description: line, qty: 6, unitPrice: 25, total: 150 }], 16, "accepted");
+    expect(await clientMenus(accepted.id)).toEqual([]);
+    const { id } = await caller.menu.createPackage({ name: "Kids menu", type: "food", description: "NEW kids", chefNotes: "Nuggets" });
+    // What the client accepted showed no menu for it, and still doesn't.
+    expect(await clientMenus(accepted.id)).toEqual([]);
+    const [row] = await db.select().from(proposals).where(eq(proposals.id, accepted.id));
+    expect(row.packageMenus).toEqual([{ line, packageId: null, description: null, menu: null, kitchenMenu: null, pricePerHead: null, customPriceLabel: null }]);
+    expect((await caller.menu.getPackage({ id })).proposalCount).toBe(0);
+    // The public page leaves it out too.
+    const page = await appRouter.createCaller({ ...ctx(OTHER), user: null } as any).proposals.getByToken({ token: accepted.publicToken });
+    expect(page?.menus).toEqual([]);
+    await db.delete(proposals).where(eq(proposals.id, accepted.id));
+    await caller.menu.deletePackage({ id });
+  });
+
+  it("sending saves the copy at once, and a save on a sent proposal keeps it in step with the lines", async () => {
+    const db = (await getDb())!;
+    const line = packageLineDescription({ type: "food", name: "Cicchetti" });
+    const { id: a } = await caller.menu.createPackage({ name: "Cicchetti", type: "food", pricePerHead: 30, description: "Small plates", chefNotes: "Crostini\nPolpette" });
+    const { id: other } = await caller.menu.createPackage({ name: "Dolci table", type: "food", pricePerHead: 15, description: "Sweets", catalogueItemIds: [tiramisu] });
+    const draft = await proposalWith([{ description: line, qty: 10, unitPrice: 30, total: 300 }], 17, "draft");
+    const copies = async () => (await db.select().from(proposals).where(eq(proposals.id, draft.id)))[0].packageMenus;
+    expect(await copies()).toBeNull();
+    await caller.proposals.send({ id: draft.id });
+    // Saved as it went out, without waiting for a package change.
+    expect(await copies()).toEqual([{
+      line, packageId: a, description: "Small plates", menu: "Crostini\nPolpette",
+      kitchenMenu: "Crostini\nPolpette", pricePerHead: "30.00", customPriceLabel: null,
+    }]);
+
+    // Renamed and its old name reused: the venue swaps this sent proposal to
+    // the new package in the builder (same line text, ticked for the other).
+    await caller.menu.updatePackage({ id: a, name: "Cicchetti classic" });
+    const { id: b } = await caller.menu.createPackage({ name: "Cicchetti", type: "food", pricePerHead: 35, description: "New small plates", chefNotes: "Arancini" });
+    const swapped = [{ description: line, qty: 10, unitPrice: 35, total: 350 }];
+    await caller.proposals.update({ id: draft.id, lineItems: swapped, packagePicks: [{ line, packageId: b }] });
+    expect(await clientMenus(draft.id)).toEqual([{ line, name: "Cicchetti", description: "New small plates", menu: "Arancini" }]);
+    // A save that doesn't say which package keeps the copy as it is.
+    await caller.proposals.update({ id: draft.id, lineItems: swapped });
+    expect(((await copies()) as any[])[0].packageId).toBe(b);
+    // A pick for a package that can't mean this line is ignored, and so is
+    // another venue's package.
+    const { id: theirs } = await appRouter.createCaller(ctx(OTHER)).menu.createPackage({ name: "Cicchetti", type: "food" });
+    await caller.proposals.update({ id: draft.id, lineItems: swapped, packagePicks: [{ line, packageId: other }] });
+    await caller.proposals.update({ id: draft.id, lineItems: swapped, packagePicks: [{ line, packageId: theirs }] });
+    expect(((await copies()) as any[]).map(c => c.packageId)).toEqual([b]);
+
+    // Adding a package line to the sent proposal saves it as it is now;
+    // taking a line off drops its copy.
+    const dolci = packageLineDescription({ type: "food", name: "Dolci table" });
+    await caller.proposals.update({ id: draft.id, lineItems: [{ description: dolci, qty: 10, unitPrice: 15, total: 150 }] });
+    expect(((await copies()) as any[]).map(c => [c.line, c.packageId, c.menu])).toEqual([[dolci, other, "Tiramisu"]]);
+    await db.delete(proposals).where(eq(proposals.id, draft.id));
+    for (const id of [a, b, other]) await caller.menu.deletePackage({ id });
   });
 });

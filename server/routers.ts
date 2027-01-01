@@ -2053,20 +2053,24 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           throw new TRPCError({ code: 'BAD_REQUEST', message: "This proposal's expiry date has passed. Set a new one before sending, or the client won't be able to accept it." });
         }
         {
-          // Sending (again) shows the client the menu packages as they are
-          // now, so any menus saved from an earlier send are dropped. Under
-          // the package lock, so a package being saved at the same moment
-          // can't put the old copies back.
+          // What goes out is saved with it: each menu package line keeps the
+          // package it stands for and what it shows now, so later changes in
+          // Settings don't change what the client was sent. Sending again
+          // refreshes those copies from the same packages. Under the package
+          // lock, so a package being saved at the same moment goes wholly
+          // before or after.
           const { getDb } = await import('./db');
           const { proposals: proposalsTable } = await import('../drizzle/schema');
           const { eq, and } = await import('drizzle-orm');
           const { lockPackages } = await import('./menuPackages');
+          const { keepProposalMenus } = await import('./proposalMenus');
           const db = await getDb();
           if (!db) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Database not available' });
           await db.transaction(async (tx) => {
             await lockPackages(tx, ctx.user.id);
-            await tx.update(proposalsTable).set({ status: "sent", sentAt: new Date(), packageMenus: null })
+            await tx.update(proposalsTable).set({ status: "sent", sentAt: new Date() })
               .where(and(eq(proposalsTable.id, input.id), eq(proposalsTable.ownerId, ctx.user.id)));
+            await keepProposalMenus(tx, ctx.user.id, input.id, { refresh: true });
           });
         }
         const proposal = await getProposalById(input.id, ctx.user.id);
@@ -2254,9 +2258,13 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         // "" clears the expiry; a YYYY-MM-DD date runs to the end of that NZ day.
         expiresAt: z.string().optional(),
         menuChoice: z.boolean().optional(),
+        // Which menu package each package line was ticked for in the builder.
+        // On a proposal that has gone out, a line ticked for a different
+        // package than it was sent with is saved with that package.
+        packagePicks: z.array(z.object({ line: z.string().max(600), packageId: z.number().int() })).max(100).optional(),
       }))
       .mutation(async ({ input, ctx }) => {
-        const { id, lineItems, eventDate, expiresAt, subtotalNzd: _subtotal, taxPercent, taxNzd: _tax, totalNzd: _total, depositPercent, depositNzd: _deposit, ...rest } = input;
+        const { id, lineItems, eventDate, expiresAt, packagePicks, subtotalNzd: _subtotal, taxPercent, taxNzd: _tax, totalNzd: _total, depositPercent, depositNzd: _deposit, ...rest } = input;
         const existing = await getProposalById(id, ctx.user.id);
         if (!existing) throw new TRPCError({ code: 'NOT_FOUND', message: 'Proposal not found' });
         // The client answered this version — it stays exactly as they saw it.
@@ -2298,6 +2306,15 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
             depositNzd: money.deposit.toString() as any,
           } : {}),
         });
+        // A proposal that has gone out shows saved changes straight away:
+        // package lines added now are saved with what they show now, and
+        // ones taken off lose their copy (see proposalMenus.ts).
+        if (existing.status !== 'draft' && (lineItems || packagePicks)) {
+          const { getDb } = await import('./db');
+          const { keepProposalMenus } = await import('./proposalMenus');
+          const db = await getDb();
+          if (db) await db.transaction(async (tx) => keepProposalMenus(tx, ctx.user.id, id, { picks: packagePicks }));
+        }
         return { success: true };
       }),
 
@@ -3077,7 +3094,8 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           await lockPackages(tx, ctx.user.id);
           // Two live packages with one name would both claim the same proposals.
           await assertPackageNameFree(tx, ctx.user.id, { type: input.type, name: input.name });
-          // A new package can take over a deleted one's name on old proposals.
+          // Proposals that have gone out keep the package each line meant, so
+          // a new one under an old or deleted package's name can't take them over.
           await keepSentProposalMenus(tx, ctx.user.id);
           const [result] = await tx.insert(menuPackages).values({
             ownerId: ctx.user.id,
@@ -3175,7 +3193,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
             .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id), isNull(menuPackages.archivedAt)))
             .for('update').limit(1);
           if (!pkg) throw new TRPCError({ code: 'NOT_FOUND', message: 'Menu package not found' });
-          // A line it shared with another package now means that one instead.
+          // Proposals that have gone out keep it, as sent.
           await keepSentProposalMenus(tx, ctx.user.id);
           await tx.update(menuPackages).set({ archivedAt: new Date(), isActive: false, updatedAt: new Date() })
             .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id)));

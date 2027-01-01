@@ -454,11 +454,16 @@ export const proposals = pgTable("proposals", {
   declineReason: text("declineReason"),
   // Menu packages offered as a choice, not added together (migration 0091).
   menuChoice: boolean("menuChoice").default(false).notNull(),
-  // What each menu package on a proposal that has gone out showed the client
-  // (description and menu), saved before a package is changed in Settings so
-  // the proposal keeps showing what was sent. Sending again clears it
-  // (server/proposalMenus.ts, migration 0119).
-  packageMenus: json("packageMenus").$type<Array<{ line: string; description: string | null; menu: string | null }>>(),
+  // For a proposal that has gone out, what each of its menu package lines
+  // showed: the package it stood for then (null: none), its description, the
+  // client's menu, the kitchen's menu and the price. Taken when it's sent,
+  // saved or accepted, and before any package change in Settings, so the
+  // client's page, PDF and BEO keep what was sent. Sending again refreshes it
+  // (server/proposalMenus.ts, shared/proposalPackages.ts, migration 0119).
+  packageMenus: json("packageMenus").$type<Array<{
+    line: string; packageId?: number | null; description: string | null; menu: string | null;
+    kitchenMenu?: string | null; pricePerHead?: string | null; customPriceLabel?: string | null;
+  }>>(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().notNull(),
 }, (t) => ({

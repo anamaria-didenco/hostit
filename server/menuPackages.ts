@@ -7,22 +7,24 @@
 import { TRPCError } from "@trpc/server";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { menuCategories, menuCategoryItems, menuItems, menuPackages, proposals } from "../drizzle/schema";
-import { duplicatePackageNameError, packagesOnLines, type LinePackage } from "@shared/proposalPackages";
+import { duplicatePackageNameError, packagePins, packagesOnLines, type LinePackage } from "@shared/proposalPackages";
 
 type Db = any;
 
 /** How many of this venue's proposals have the package on them: a line that
- *  stands for it (its current or an earlier name; see packageForLine). */
+ *  stands for it (its current or an earlier name, or the package the line
+ *  was pinned to when the proposal went out; see packageForProposalLine). */
 export async function proposalsUsingPackage(db: Db, ownerId: number, pkg: { id: number }): Promise<number> {
   const pkgs: LinePackage[] = await db.select({
     id: menuPackages.id, type: menuPackages.type, name: menuPackages.name,
     previousLines: menuPackages.previousLines, archivedAt: menuPackages.archivedAt,
   }).from(menuPackages).where(eq(menuPackages.ownerId, ownerId));
-  const rows: Array<{ lineItems: string | null }> = await db.select({ lineItems: proposals.lineItems })
+  const rows: Array<{ lineItems: string | null; packageMenus: unknown }> = await db
+    .select({ lineItems: proposals.lineItems, packageMenus: proposals.packageMenus })
     .from(proposals).where(eq(proposals.ownerId, ownerId));
   let n = 0;
   for (const r of rows) {
-    if (packagesOnLines(pkgs, parseLines(r.lineItems)).some(m => m.pkg.id === pkg.id)) n++;
+    if (packagesOnLines(pkgs, parseLines(r.lineItems), packagePins(r.packageMenus)).some(m => m.pkg.id === pkg.id)) n++;
   }
   return n;
 }

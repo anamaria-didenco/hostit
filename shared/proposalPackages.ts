@@ -89,8 +89,13 @@ const archivedTime = (p: LinePackage) => (p.archivedAt ? new Date(p.archivedAt).
  * name, then a deleted one under its name at the time, then under an earlier
  * one (most recently deleted first). Ties go to the oldest package.
  *
+ * This is the pick for a draft, and for a line on a proposal that went out
+ * before it was pinned. Once a proposal goes out, each line is pinned to the
+ * package picked then (see packageForProposalLine), so a package made later
+ * under an old name never takes over a proposal already sent.
+ *
  * The proposal builder, the client's proposal page and PDF, the BEO and the
- * "already on N proposals" count all use this, so they agree on it.
+ * "already on N proposals" count all pick this way, so they agree on it.
  */
 export function packageForLine<T extends LinePackage>(pkgs: readonly T[], line: string): T | null {
   if (!isPackageLine(line)) return null;
@@ -101,16 +106,116 @@ export function packageForLine<T extends LinePackage>(pkgs: readonly T[], line: 
     ?? deleted.find(current) ?? deleted.find(p => lineIsPackage(p, line)) ?? null;
 }
 
-/** The packages a proposal's lines stand for, one per package line, in line order (each package once). */
-export function packagesOnLines<T extends LinePackage>(pkgs: readonly T[], lines: ReadonlyArray<{ description?: string | null }>): Array<{ line: string; pkg: T }> {
+/**
+ * What a proposal that has gone out showed for one of its package lines,
+ * saved on it (proposals.packageMenus) so a later change in Settings doesn't
+ * change it. `packageId` is the package the line stood for at the time, or
+ * null when no package did (then nothing is shown for the line). Copies saved
+ * before the id was kept have none (undefined): their wording still counts.
+ */
+export type SavedPackageMenu = {
+  line: string;
+  packageId?: number | null;
+  description: string | null;
+  /** What the client's page and PDF list under the package ("what's on it"). */
+  menu: string | null;
+  /** What the kitchen sheet (BEO) prints: the written menu as typed, or the ticked items. */
+  kitchenMenu?: string | null;
+  pricePerHead?: string | null;
+  customPriceLabel?: string | null;
+};
+
+const textOrNull = (v: unknown) => (typeof v === "string" ? v : null);
+
+/** A proposal's saved copies, by line. Anything malformed is ignored. */
+export function savedPackageMenus(value: unknown): Map<string, SavedPackageMenu> {
+  const out = new Map<string, SavedPackageMenu>();
+  if (!Array.isArray(value)) return out;
+  for (const v of value) {
+    if (!v || typeof v !== "object" || typeof (v as any).line !== "string") continue;
+    const s = v as any;
+    const packageId = typeof s.packageId === "number" ? s.packageId : s.packageId === null ? null : undefined;
+    // Left out (not null) when an older copy didn't save it.
+    const optional = (key: string) => (key in s ? textOrNull(s[key]) : undefined);
+    out.set(s.line, {
+      line: s.line, packageId,
+      description: textOrNull(s.description), menu: textOrNull(s.menu), kitchenMenu: optional("kitchenMenu"),
+      pricePerHead: optional("pricePerHead"), customPriceLabel: optional("customPriceLabel"),
+    });
+  }
+  return out;
+}
+
+/** Which package each line stood for, from a proposal's saved copies (or
+ *  the builder's own record of what was ticked). null: no package. */
+export type PackagePins = ReadonlyMap<string, number | null> | Readonly<Record<string, number | null>>;
+
+/** The package pins in a proposal's saved copies. */
+export function packagePins(saved: unknown): Map<string, number | null> {
+  const out = new Map<string, number | null>();
+  for (const [line, s] of Array.from(savedPackageMenus(saved))) if (s.packageId !== undefined) out.set(line, s.packageId);
+  return out;
+}
+
+function pinFor(pins: PackagePins | undefined, line: string): number | null | undefined {
+  if (!pins) return undefined;
+  if (pins instanceof Map) return pins.get(line);
+  return Object.prototype.hasOwnProperty.call(pins, line) ? (pins as Record<string, number | null>)[line] : undefined;
+}
+
+/**
+ * The package a line on this proposal stands for. A line pinned when the
+ * proposal went out keeps meaning that package, whatever has been renamed,
+ * deleted or added since; any other line is picked as packageForLine does.
+ */
+export function packageForProposalLine<T extends LinePackage>(pkgs: readonly T[], line: string, pins?: PackagePins): T | null {
+  if (!isPackageLine(line)) return null;
+  const pinned = pinFor(pins, line);
+  if (pinned === undefined) return packageForLine(pkgs, line);
+  return pinned === null ? null : pkgs.find(p => p.id === pinned) ?? null;
+}
+
+/** The packages a proposal's lines stand for, one per package line, in line
+ *  order (each package once). `pins`: see packageForProposalLine. */
+export function packagesOnLines<T extends LinePackage>(pkgs: readonly T[], lines: ReadonlyArray<{ description?: string | null }>, pins?: PackagePins): Array<{ line: string; pkg: T }> {
   const out: Array<{ line: string; pkg: T }> = [];
   const seen = new Set<number>();
   for (const l of lines) {
     const line = String(l?.description ?? "");
-    const pkg = packageForLine(pkgs, line);
+    const pkg = packageForProposalLine(pkgs, line, pins);
     if (pkg && !seen.has(pkg.id)) { seen.add(pkg.id); out.push({ line, pkg }); }
   }
   return out;
+}
+
+/**
+ * Ticking or unticking a package card in the proposal builder: the lines and
+ * pins after. Unticking takes off every line that stands for the package.
+ * Ticking adds its line at its price per head, and pins the line to it; if
+ * that line text is already there (standing for another package, say one
+ * sent under this name before it was renamed, or for none), that line
+ * becomes this package's, at this package's price, so no line is doubled.
+ */
+export function togglePackageOnLines<T extends LinePackage & { pricePerHead?: string | number | null }>(
+  pkgs: readonly T[], lines: readonly PricingLine[], pins: Readonly<Record<string, number | null>>, pkg: T, qty: number,
+): { lines: PricingLine[]; pins: Record<string, number | null> } {
+  const picked = packagesOnLines(pkgs, lines, pins).some(m => m.pkg.id === pkg.id);
+  if (picked) {
+    const gone = new Set(lines.filter(l => packageForProposalLine(pkgs, l.description, pins)?.id === pkg.id).map(l => l.description));
+    return {
+      lines: lines.filter(l => !gone.has(l.description)),
+      pins: Object.fromEntries(Object.entries(pins).filter(([line]) => !gone.has(line))),
+    };
+  }
+  const description = packageLineDescription(pkg);
+  const unitPrice = Number(pkg.pricePerHead) || 0;
+  const line = { description, qty, unitPrice, total: qty * unitPrice };
+  return {
+    lines: lines.some(l => l.description === description)
+      ? lines.map(l => (l.description === description ? { ...l, ...line } : l))
+      : [...lines, line],
+    pins: { ...pins, [description]: pkg.id },
+  };
 }
 
 /** Why a package can't take this name and kind: another live package already has it. */
