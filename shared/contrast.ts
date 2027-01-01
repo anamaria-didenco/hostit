@@ -3,7 +3,9 @@
  * accent) and the theme tests (every colour scheme in client/src/index.css).
  *
  * Accepts the colour forms the stylesheet uses: #rgb, #rrggbb, #rrggbbaa,
- * rgb()/rgba() and oklch(). Colours are [r, g, b, a] with r/g/b in 0-255.
+ * rgb()/rgba(), oklch(), black/white/transparent, and
+ * color-mix(in oklab, <colour> <n>%, <colour>) once its var()s are filled in.
+ * Colours are [r, g, b, a] with r/g/b in 0-255.
  */
 export type RGBA = [number, number, number, number];
 
@@ -31,10 +33,49 @@ function oklchToRgb(l: number, c: number, hDeg: number): [number, number, number
   return [enc(lin[0]), enc(lin[1]), enc(lin[2])];
 }
 
+function rgbToOklab(c: RGBA): [number, number, number] {
+  const dec = (v: number) => {
+    const x = v / 255;
+    return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+  };
+  const [r, g, b] = [dec(c[0]), dec(c[1]), dec(c[2])];
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  ];
+}
+
+function oklabToRgb(L: number, a: number, b: number): [number, number, number] {
+  const c = Math.hypot(a, b);
+  return oklchToRgb(L, c, (Math.atan2(b, a) * 180) / Math.PI);
+}
+
+/** CSS color-mix(in oklab, a p, b): premultiplied, so a transparent side only fades the other. */
+export function mixOklab(a: RGBA, b: RGBA, pA: number): RGBA {
+  const alpha = a[3] * pA + b[3] * (1 - pA);
+  if (alpha === 0) return [0, 0, 0, 0];
+  const la = rgbToOklab(a), lb = rgbToOklab(b);
+  const ch = (i: number) => (la[i] * a[3] * pA + lb[i] * b[3] * (1 - pA)) / alpha;
+  const [r, g, bl] = oklabToRgb(ch(0), ch(1), ch(2));
+  return [r, g, bl, alpha];
+}
+
+const NAMED: Record<string, RGBA> = { black: [0, 0, 0, 1], white: [255, 255, 255, 1], transparent: [0, 0, 0, 0] };
+
 /** Parse a CSS colour string, or null when the form isn't supported. */
 export function parseColor(input: string): RGBA | null {
   const s = input.trim().toLowerCase();
-  let m = /^#([0-9a-f]{3,8})$/.exec(s);
+  if (NAMED[s]) return [...NAMED[s]] as RGBA;
+  let m = /^color-mix\(\s*in\s+oklab\s*,\s*(.+?)\s+([\d.]+)%\s*,\s*(.+?)\s*\)$/.exec(s);
+  if (m) {
+    const a = parseColor(m[1]), b = parseColor(m[3]);
+    return a && b ? mixOklab(a, b, parseFloat(m[2]) / 100) : null;
+  }
+  m = /^#([0-9a-f]{3,8})$/.exec(s);
   if (m) {
     let h = m[1];
     if (h.length === 3 || h.length === 4) h = h.split("").map(ch => ch + ch).join("");
