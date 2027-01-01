@@ -109,6 +109,7 @@ import { LANE_INK, LANE_MARK, rowLane } from "@shared/enquiryLane";
 import { statusPalette } from "@shared/statusPalette";
 import { singleKeyShortcutAllowed, readCalendarShortcutsOn, writeCalendarShortcutsOn } from "@/lib/shortcutGuard";
 import { useDashboardHistory } from "@/hooks/useDashboardHistory";
+import { settingsSectionAllowed } from "@/lib/settingsSections";
 
 // ─── Contact Form Config ─────────────────────────────────────────────────────
 import { formFieldNames, mergeFormFields, type FormFieldDef } from "@shared/formFields";
@@ -927,18 +928,14 @@ export default function Dashboard() {
   // Integrations: the "New API connection" button opens the key set-up form.
   const [newApiConnection, setNewApiConnection] = useState(0);
   const newApiConnectionRef = useRef<HTMLButtonElement>(null);
-  // A sub-tab this login can't open — an owner-only one for a manager (e.g. a
-  // bookmarked ?sub=integrations), the platform owner's Waitlist for anyone
-  // else, or an unknown value — is moved to Venue, so the sidebar and the
-  // panel never disagree and no URL shows a blank panel. The server refuses
-  // those calls regardless.
+  // A sub-tab this login can't open (e.g. a bookmarked ?sub=integrations for
+  // a manager) is moved to Venue, so the sidebar and the panel never
+  // disagree (lib/settingsSections.ts).
   useEffect(() => {
-    const ownerOnly = settingsSubTab === "brand-pack" || settingsSubTab === "team" || settingsSubTab === "integrations";
-    const adminOnly = settingsSubTab === "waitlist";
-    if (!isSettingsSubTab(settingsSubTab) || (ownerOnly && !canManageAccount) || (adminOnly && !!user && user.role !== "admin")) {
+    if (!settingsSectionAllowed(settingsSubTab, SETTINGS_SUB_TABS, { canManageAccount, role: user?.role })) {
       setSettingsSubTab("venue");
     }
-  }, [canManageAccount, settingsSubTab, user]);
+  }, [canManageAccount, settingsSubTab, user?.role]);
   // A second URL param picks the section WITHIN a settings tab (Venue's
   // Spaces, Menu's catalogue), so a deep link like ?sub=venue&stab=spaces
   // lands on the right section instead of the tab's default.
