@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { eq, inArray } from "drizzle-orm";
-import { addBusinessHours, describeBusinessHours, venueBusinessHours, zonedTimeToUtcMs, DEFAULT_BUSINESS_HOURS } from "../shared/businessHours";
+import {
+  addBusinessHours, describeBusinessHours, hasOwnOpeningHours, openingHoursForForm, openingHoursToSave, venueBusinessHours,
+  venueFormToSave, zonedTimeToUtcMs, DEFAULT_BUSINESS_HOURS, OLD_FORM_DEFAULT_HOURS, UNSET_FORM_HOURS,
+} from "../shared/businessHours";
 import { classifyClashes, findClashes, venueTimeZone } from "./availability";
 import { getDb } from "./db";
 import { bookings, leads, venueNotifications, venueSettings } from "../drizzle/schema";
@@ -47,6 +50,70 @@ describe("the venue's own opening hours", () => {
     expect(addBusinessHours(at, 2, bh).getTime()).toBe(zonedTimeToUtcMs(2027, 10, 3, 12 * 60, "Pacific/Auckland"));
     // The old fixed week (closed Sundays) made it Monday 11am.
     expect(addBusinessHours(at, 2).getTime()).toBe(zonedTimeToUtcMs(2027, 10, 4, 11 * 60, "Pacific/Auckland"));
+  });
+});
+
+describe("hours nobody chose", () => {
+  // Exactly what the Profile form used to start with, and what both Venue
+  // forms saved with every save (the Dashboard built it this way).
+  const formDefault = JSON.stringify([
+    { day: "Sunday", enabled: true, start: "08:00", end: "22:00" },
+    { day: "Monday", enabled: true, start: "08:00", end: "22:00" },
+    { day: "Tuesday", enabled: true, start: "08:00", end: "22:00" },
+    { day: "Wednesday", enabled: true, start: "08:00", end: "22:00" },
+    { day: "Thursday", enabled: true, start: "08:00", end: "22:00" },
+    { day: "Friday", enabled: true, start: "08:00", end: "22:00" },
+    { day: "Saturday", enabled: true, start: "08:00", end: "22:00" },
+  ]);
+
+  it("the old untouched form default counts as not set: Mon–Sat 9–6 in the venue's zone", () => {
+    expect(JSON.stringify(OLD_FORM_DEFAULT_HOURS)).toBe(formDefault);
+    const bh = venueBusinessHours({ operatingHours: formDefault, timezone: "Pacific/Auckland" });
+    expect(bh).toEqual(DEFAULT_BUSINESS_HOURS);
+    expect(describeBusinessHours(bh)).toBe("Monday to Saturday, 9am–6pm");
+    expect(hasOwnOpeningHours(formDefault)).toBe(false);
+    expect(hasOwnOpeningHours(null)).toBe(false);
+    // A Saturday 9pm enquiry with 2 business hours is due Monday 11am, not Sunday 9am.
+    const sat9pm = new Date("2026-12-05T08:00:00Z");
+    expect(addBusinessHours(sat9pm, 2, bh).toISOString()).toBe("2026-12-06T22:00:00.000Z");
+    expect(venueBusinessHours({ operatingHours: formDefault, timezone: "Australia/Perth" }).timeZone).toBe("Australia/Perth");
+  });
+
+  it("any change to it is the venue's own choice", () => {
+    const sundayOff = JSON.stringify(OLD_FORM_DEFAULT_HOURS.map(r => r.day === "Sunday" ? { ...r, enabled: false } : r));
+    expect(hasOwnOpeningHours(sundayOff)).toBe(true);
+    expect(venueBusinessHours({ operatingHours: sundayOff, timezone: null }).days).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(venueBusinessHours({ operatingHours: sundayOff, timezone: null }).openMin).toBe(8 * 60);
+    // Every day 8am–10pm chosen from today's form (Monday first) is honoured.
+    const chosen = JSON.stringify(UNSET_FORM_HOURS.map(r => ({ ...r, enabled: true, start: "08:00", end: "22:00" })));
+    expect(describeBusinessHours(venueBusinessHours({ operatingHours: chosen, timezone: null }))).toBe("Every day, 8am–10pm");
+  });
+
+  it("the form shows the hours in use, and a save sends hours only when they were edited", () => {
+    const unset = JSON.stringify(UNSET_FORM_HOURS);
+    expect(openingHoursForForm(null)).toBe(unset);
+    expect(openingHoursForForm(formDefault)).toBe(unset);
+    expect(describeBusinessHours(venueBusinessHours({ operatingHours: unset }))).toBe("Monday to Saturday, 9am–6pm");
+    const own = allWeek("10:00", "16:00", ["Monday"]);
+    expect(openingHoursForForm(own)).toBe(own);
+
+    // Saving the address with the hours untouched: no hours sent.
+    expect(openingHoursToSave(unset, null)).toBeUndefined();
+    expect(openingHoursToSave(unset, formDefault)).toBeUndefined();
+    expect(openingHoursToSave(own, own)).toBeUndefined();
+    expect(venueFormToSave({ name: "Harbour Rooms", operatingHours: unset }, null)).toEqual({ name: "Harbour Rooms" });
+    // Edited: sent.
+    const edited = JSON.stringify(UNSET_FORM_HOURS.map(r => r.day === "Sunday" ? { ...r, enabled: true } : r));
+    expect(openingHoursToSave(edited, null)).toBe(edited);
+    expect(venueFormToSave({ name: "Harbour Rooms", operatingHours: edited }, formDefault)).toEqual({ name: "Harbour Rooms", operatingHours: edited });
+  });
+
+  it("the Dashboard seeds and saves the Venue forms through these helpers", async () => {
+    const { readFileSync } = await import("node:fs");
+    const dash = readFileSync(new URL("../client/src/pages/Dashboard.tsx", import.meta.url), "utf8");
+    expect(dash).toContain("operatingHours: openingHoursForForm(vs?.operatingHours)");
+    expect(dash).not.toContain("updateSettings.mutate(settingsForm)");
+    expect(dash.match(/updateSettings\.mutate\(venueFormToSave\(settingsForm,/g)?.length).toBe(2);
   });
 });
 

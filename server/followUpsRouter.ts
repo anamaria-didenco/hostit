@@ -11,7 +11,7 @@ import { leads } from "../drizzle/schema";
 import {
   applySequenceUpdate, readSequenceSettings, SEQUENCE_KEYS, SEQUENCE_BY_KEY, type SequenceKey,
 } from "@shared/followUpSequences";
-import { describeBusinessHours, venueBusinessHours } from "@shared/businessHours";
+import { describeBusinessHours, hasOwnOpeningHours, venueBusinessHours } from "@shared/businessHours";
 import { DEFAULT_REPLY_OVERDUE_HOURS, isAwaitingFirstReply, replyDueAt } from "./speedToLead";
 import {
   enquiryFormLinkFor, leadFollowUpOutlook, proposalLinkFor, renderFollowUpEmail,
@@ -44,6 +44,8 @@ export const followUpsRouter = router({
       hasNotificationEmail: !!s.vs?.notificationEmail?.trim(),
       // The hours reply time is counted in (the venue's opening hours).
       businessHoursText: describeBusinessHours(venueBusinessHours(s.vs)),
+      // False: no opening hours set yet, so the Mon–Sat 9–6 default is used.
+      ownOpeningHours: hasOwnOpeningHours(s.vs?.operatingHours),
       timeZone: venueBusinessHours(s.vs).timeZone,
     };
   }),

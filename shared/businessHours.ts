@@ -174,18 +174,80 @@ function knownTimeZone(tz: string | null | undefined): string | null {
   try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); return tz; } catch { return null; }
 }
 
+export type OpeningHoursRow = { day: string; enabled: boolean; start: string; end: string };
+
+/**
+ * What Settings › Venue › Profile › Operating Hours used to start with: every
+ * day, 8am–10pm. Both Venue forms sent the whole form on every save, so a
+ * venue that only ever saved its address has exactly this stored without
+ * having chosen it. It counts as "not set".
+ */
+export const OLD_FORM_DEFAULT_HOURS: readonly OpeningHoursRow[] =
+  DAY_NAMES.map(day => ({ day, enabled: true, start: "08:00", end: "22:00" }));
+
+/**
+ * What the form shows when no hours are set: the hours used until then
+ * (Mon–Sat 9am–6pm). Monday first, so hours chosen from it never match the
+ * old Sunday-first default exactly, even every day 8am–10pm.
+ */
+export const UNSET_FORM_HOURS: readonly OpeningHoursRow[] =
+  [...DAY_NAMES.slice(1), DAY_NAMES[0]].map(day => ({ day, enabled: day !== "Sunday", start: "09:00", end: "18:00" }));
+
+/** The stored list is exactly the old untouched form default. */
+function isOldFormDefault(list: unknown[]): boolean {
+  return list.length === OLD_FORM_DEFAULT_HOURS.length && list.every((row: any, i) => {
+    const d = OLD_FORM_DEFAULT_HOURS[i];
+    return !!row && row.day === d.day && row.enabled === true && row.start === d.start && row.end === d.end;
+  });
+}
+
+function storedHoursList(raw: string | null | undefined): unknown[] | null {
+  if (!raw) return null;
+  try {
+    const list = JSON.parse(raw);
+    return Array.isArray(list) && !isOldFormDefault(list) ? list : null;
+  } catch { return null; }
+}
+
+/** Whether the venue has opening hours of its own (not nothing, and not the old untouched default). */
+export function hasOwnOpeningHours(raw: string | null | undefined): boolean {
+  return venueBusinessHours({ operatingHours: raw }).byDay !== undefined;
+}
+
+/** The Operating Hours form's starting value: the venue's own hours, else the ones in use (Mon–Sat 9–6). */
+export function openingHoursForForm(raw: string | null | undefined): string {
+  return hasOwnOpeningHours(raw) ? raw! : JSON.stringify(UNSET_FORM_HOURS);
+}
+
+/**
+ * What a Venue form save should send as operatingHours: the form's value only
+ * when it differs from what the form started with (the hours were edited),
+ * else nothing, so saving an address never writes hours nobody chose.
+ */
+export function openingHoursToSave(formValue: string | null | undefined, stored: string | null | undefined): string | undefined {
+  if (formValue == null || formValue === openingHoursForForm(stored)) return undefined;
+  return formValue;
+}
+
+/** A Venue form's save with operatingHours left out unless the hours were edited (openingHoursToSave). */
+export function venueFormToSave<T extends { operatingHours?: string | null }>(form: T, stored: string | null | undefined): Omit<T, "operatingHours"> & { operatingHours?: string } {
+  const { operatingHours, ...rest } = form;
+  const hours = openingHoursToSave(operatingHours, stored);
+  return hours === undefined ? rest : { ...rest, operatingHours: hours };
+}
+
 /**
  * The venue's business hours: its opening hours (venue_settings.operatingHours,
  * [{ day: "Monday", enabled, start: "09:00", end: "18:00" }, …]) in its time
- * zone. No hours saved, none open, or unreadable: Mon–Sat 9:00–18:00 in the
- * venue's time zone. A day that closes after midnight counts until midnight.
+ * zone. No hours saved, none open, unreadable, or the old form default nobody
+ * chose (OLD_FORM_DEFAULT_HOURS): Mon–Sat 9:00–18:00 in the venue's time
+ * zone. A day that closes after midnight counts until midnight.
  */
 export function venueBusinessHours(vs: { operatingHours?: string | null; timezone?: string | null } | null | undefined): BusinessHours {
   const timeZone = knownTimeZone(vs?.timezone) ?? DEFAULT_BUSINESS_HOURS.timeZone;
   const fallback: BusinessHours = { ...DEFAULT_BUSINESS_HOURS, timeZone };
-  let list: unknown;
-  try { list = vs?.operatingHours ? JSON.parse(vs.operatingHours) : null; } catch { return fallback; }
-  if (!Array.isArray(list)) return fallback;
+  const list = storedHoursList(vs?.operatingHours);
+  if (!list) return fallback;
   const byDay: NonNullable<BusinessHours["byDay"]> = {};
   const days: number[] = [];
   for (const row of list as any[]) {

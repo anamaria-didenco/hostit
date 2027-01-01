@@ -63,6 +63,7 @@ import { LeadResponseInfo } from "@/components/LeadResponseInfo";
 import InboxSettingsCard from "@/components/InboxSettingsCard";
 import LeadConversation, { ClientWroteChip, useReplyStatus, type buildReply } from "@/components/LeadConversation";
 import { PARTIAL_LEAD_NOTE } from "@shared/leadConstants";
+import { hasOwnOpeningHours, openingHoursForForm, venueFormToSave } from "@shared/businessHours";
 import { DEFAULT_PROPOSAL_TEMPLATE, PROPOSAL_SCALAR_TOKENS, PROPOSAL_BLOCK_TOKENS } from "@shared/proposalTemplate";
 import { leadFollowUpState, followUpDateArrived, CLOSED_LEAD_STATUSES as CLOSED_FOLLOWUP_STATUSES } from "@shared/followUp";
 import { awaitingVenue } from "@shared/needsReply";
@@ -3554,15 +3555,10 @@ export default function Dashboard() {
         walkthroughEnd: (vs as any)?.walkthroughEnd ?? "16:00",
         walkthroughSlotMinutes: (vs as any)?.walkthroughSlotMinutes ?? 30,
         walkthroughDaysAhead: (vs as any)?.walkthroughDaysAhead ?? 14,
-        operatingHours: vs?.operatingHours ?? JSON.stringify([
-          { day: "Sunday", enabled: true, start: "08:00", end: "22:00" },
-          { day: "Monday", enabled: true, start: "08:00", end: "22:00" },
-          { day: "Tuesday", enabled: true, start: "08:00", end: "22:00" },
-          { day: "Wednesday", enabled: true, start: "08:00", end: "22:00" },
-          { day: "Thursday", enabled: true, start: "08:00", end: "22:00" },
-          { day: "Friday", enabled: true, start: "08:00", end: "22:00" },
-          { day: "Saturday", enabled: true, start: "08:00", end: "22:00" },
-        ]),
+        // The venue's own hours, or the ones reply times use until it sets
+        // some (Mon–Sat 9–6). Only sent when edited (venueFormToSave), so
+        // saving an address never stores hours nobody chose.
+        operatingHours: openingHoursForForm(vs?.operatingHours),
         emailSignature: vs?.emailSignature ?? "",
         emailSignatureLogo: (vs as any)?.emailSignatureLogo ?? "",
         emailSignatures: Array.isArray((vs as any)?.emailSignatures) ? (vs as any).emailSignatures : [],
@@ -6272,7 +6268,7 @@ export default function Dashboard() {
                   const errors = venueDetailsErrors(settingsForm);
                   setVenueErrors(errors);
                   if (Object.keys(errors).length) { focusFirstError(errors, VENUE_DETAIL_FIELDS); return; }
-                  updateSettings.mutate(settingsForm);
+                  updateSettings.mutate(venueFormToSave(settingsForm, (venueSettings as any)?.operatingHours));
                 }} className="space-y-6">
 
                   {/* ── Venue Details ── */}
@@ -6517,7 +6513,7 @@ export default function Dashboard() {
                     setTimeout(() => focusFirstError(errors, VENUE_DETAIL_FIELDS), 0);
                     return;
                   }
-                  updateSettings.mutate(settingsForm);
+                  updateSettings.mutate(venueFormToSave(settingsForm, (venueSettings as any)?.operatingHours));
                 }} className="space-y-6">
 
                   {/* ── Banner Image ── */}
@@ -6655,7 +6651,12 @@ export default function Dashboard() {
 
                   {/* ── Operating Hours ── */}
                   <div className="dante-card p-6">
-                    <h2 className="font-bebas text-xs tracking-widest text-sage mb-4">OPERATING HOURS</h2>
+                    <h2 className="font-bebas text-xs tracking-widest text-sage mb-2">OPERATING HOURS</h2>
+                    <p className="font-dm text-sm text-ink/70 mb-4">
+                      {hasOwnOpeningHours((venueSettings as any)?.operatingHours)
+                        ? "Reply-time alerts count business hours within these hours."
+                        : "You haven't set your hours yet. Until you do, reply-time alerts count Monday to Saturday, 9am–6pm, as shown. Change any day and save to use your own."}
+                    </p>
                     <div className="space-y-3">
                       {(() => {
                         let hours: any[] = [];
