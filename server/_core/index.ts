@@ -585,12 +585,8 @@ async function startServer() {
     startXeroSyncScheduler();
     // Follow-ups, reply-overdue alerts, hold expiry, inbox polling… (server/backgroundJobs.ts)
     void (async () => { const { startBackgroundJobs } = await import("../backgroundJobs"); await startBackgroundJobs(); })();
-    // Bar Franco's Event menus 2026 (once per venue), then the general backfill
-    // of missing beer / non-alcoholic categories — in that order, so the
-    // backfill sees the updated catalogue.
+    // The general backfill of missing beer / non-alcoholic categories.
     void (async () => {
-      const { runEventMenus2026Backfill } = await import("../eventMenus2026Backfill");
-      await runEventMenus2026Backfill();
       const { seedDrinksCatalog } = await import("../seedDrinksCatalog");
       await seedDrinksCatalog();
     })();
