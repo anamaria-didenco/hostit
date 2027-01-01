@@ -10,8 +10,7 @@
     "check": "tsc --noEmit",
     "format": "prettier --write .",
     "test": "vitest run",
-    "nbi:fake": "tsx server/nbi/testing/fakeNbiServer.ts",
-    "db:push": "drizzle-kit generate && drizzle-kit migrate"
+    "nbi:fake": "tsx server/nbi/testing/fakeNbiServer.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.693.0",
