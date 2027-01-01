@@ -109,7 +109,7 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 
 ## menu
 
-Menu packages, edited in Settings › Menu & Catalogue. A package's items are `menu_items` rows copied from the catalogue (the BEO matches a run sheet's dishes against them); a proposal holds a package as a pricing line (`🍽 Food Package: <name>`).
+Menu packages, edited in Settings › Menu & Catalogue. A package's items are `menu_items` rows copied from the catalogue; a proposal holds a package as a pricing line (`🍽 Food Package: <name>`). The BEO prints the packages sold on the event's proposal (server/beoMenuPackages.ts); matching run sheet dishes by name is kept only for items typed in before the editor (`catalogueItemId` null).
 
 - **listPackages** `query` _(auth)_ — input: `z.object({ includeArchived: z.boolean().optional() }).optional()`. Deleted packages are left out unless `includeArchived` (the proposal builder uses it to recognise one already on an older proposal)
 - **getPackage** `query` _(auth)_ — input: `z.object({ id: z.number() })`. The package plus `catalogueItemIds` (its catalogue items still in the catalogue, in order), `items` (every picked item, in order, `{ catalogueItemId, name, inCatalogue }`; `inCatalogue: false` once deleted from the catalogue) and `proposalCount` (proposals with a line that stands for it, see `packageForLine` in shared/proposalPackages.ts)

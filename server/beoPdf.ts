@@ -34,8 +34,6 @@ import {
   proposalDrinks,
   quoteSettings,
   leads,
-  menuPackages,
-  menuItems,
   staffPortalLinks,
 } from "../drizzle/schema";
 import { eq, and, inArray } from "drizzle-orm";
@@ -54,6 +52,7 @@ import { isSharedMenu, SET_MENUS, setMenuCoursesText, setMenuSummary } from "@sh
 import { eventBillingSteps, allQuantitiesOne, dishQuantity } from "@shared/nowNext";
 import { paidTowardBookingBill } from "./eventPayments";
 import { renderRunSheetHtml, type RunSheetData, type RunSheetDish, type RunSheetFloorRow } from "./beoRunSheet";
+import { beoMenuPackages, type BeoMenuPackage } from "./beoMenuPackages";
 
 const VENUE_AREA_LABELS: Record<string, string> = {
   bar: "Bar",
@@ -281,81 +280,16 @@ export function detectEmbeddedMenu(foodItems: any[]): ParsedCourse[] | null {
 }
 
 /**
- * Finds menu packages whose items appear on this booking's F&B list,
- * loads any attached PDFs from disk, and appends their pages onto the
- * end of the BEO PDF. No-op when nothing matches.
- *
- * Match strategy: dish names on fnb_items → menu_items.name (case-
- * insensitive) → distinct package IDs → menuPackages.pdfUrl. This way
- * we only include menus the kitchen is actually cooking from, not every
- * menu the venue has on file.
+ * Appends the attached PDFs of the menu packages this BEO prints (see
+ * beoMenuPackages: the ones sold on the event's proposal, plus older
+ * packages matched by a run sheet dish) onto the end of the BEO PDF, so the
+ * kitchen prints one document. No-op when none has a PDF.
  */
-/**
- * The menu packages this booking's food actually comes from, matched the same
- * way the PDF-append does (dish name → menu_items.name → package). Returns the
- * package's own wording — the name, the short description and the full chef
- * menu text — so the BEO can print the menu rather than only attaching a PDF
- * of it. Without this, "SHARED FRANCO" and what's on it lived in Settings and
- * never reached the kitchen.
- */
-async function findLinkedMenuPackages(opts: {
-  db: any; userId: number; fnbList: any[];
-}): Promise<Array<{ name: string; description: string | null; chefNotes: string | null; customPriceLabel: string | null; pricePerHead: string | null }>> {
-  const { db, userId, fnbList } = opts;
-  try {
-    const dishNames = Array.from(new Set(
-      fnbList.map(i => String(i.dishName || "").trim().toLowerCase()).filter(Boolean)
-    ));
-    if (dishNames.length === 0) return [];
-    const allItems = await db.select({ name: menuItems.name, packageId: menuItems.packageId })
-      .from(menuItems).where(eq(menuItems.ownerId, userId));
-    const packageIds = new Set<number>();
-    for (const mi of allItems) {
-      if (dishNames.includes(String(mi.name || "").trim().toLowerCase())) packageIds.add(mi.packageId);
-    }
-    if (packageIds.size === 0) return [];
-    const pkgs = await db.select().from(menuPackages)
-      .where(and(eq(menuPackages.ownerId, userId), inArray(menuPackages.id, Array.from(packageIds))));
-    return pkgs
-      .filter((p: any) => (p.description && p.description.trim()) || (p.chefNotes && p.chefNotes.trim()))
-      .map((p: any) => ({
-        name: p.name, description: p.description, chefNotes: p.chefNotes,
-        customPriceLabel: p.customPriceLabel, pricePerHead: p.pricePerHead,
-      }));
-  } catch (err: any) {
-    console.warn("[BEO] linked menu lookup failed:", err?.message ?? err);
-    return [];
-  }
-}
-
 async function appendLinkedMenuPdfs(opts: {
   beoPdfBytes: Uint8Array;
-  db: any;
-  userId: number;
-  fnbList: any[];
+  pkgs: Array<{ pdfUrl: string | null }>;
 }): Promise<Uint8Array> {
-  const { beoPdfBytes, db, userId, fnbList } = opts;
-  const dishNames = Array.from(new Set(
-    fnbList.map(i => String(i.dishName || "").trim().toLowerCase()).filter(Boolean)
-  ));
-  if (dishNames.length === 0) return beoPdfBytes;
-
-  // Look up matching menu items for this owner. We compare normalised
-  // (lowercase + trimmed) names so casing differences between the
-  // saved F&B row and the menu library don't miss a match.
-  const allItems = await db.select({ name: menuItems.name, packageId: menuItems.packageId })
-    .from(menuItems)
-    .where(eq(menuItems.ownerId, userId));
-  const packageIds = new Set<number>();
-  for (const mi of allItems) {
-    if (dishNames.includes(String(mi.name || "").trim().toLowerCase())) {
-      packageIds.add(mi.packageId);
-    }
-  }
-  if (packageIds.size === 0) return beoPdfBytes;
-
-  const pkgs = await db.select().from(menuPackages)
-    .where(and(eq(menuPackages.ownerId, userId), inArray(menuPackages.id, Array.from(packageIds))));
+  const { beoPdfBytes, pkgs } = opts;
   const pdfPkgs = pkgs.filter((p: any) => p.pdfUrl && /\.pdf$/i.test(p.pdfUrl));
   if (pdfPkgs.length === 0) return beoPdfBytes;
 
@@ -627,10 +561,6 @@ async function _renderBeo(req: Request, res: Response, mode: "auth" | "token" | 
              SERVICE_TIMING_DRINK_NAMES.has(String((i as any).dishName ?? "").trim().toLowerCase()))
     );
 
-    // Menu packages this food comes from — their own wording is printed below
-    // so the kitchen reads the actual menu, not just the dish list.
-    const linkedMenus = await findLinkedMenuPackages({ db, userId, fnbList });
-
     // Linked proposal
     let proposal: any = null;
     let drinks: any = null;
@@ -647,6 +577,22 @@ async function _renderBeo(req: Request, res: Response, mode: "auth" | "token" | 
         .where(eq(quoteSettings.proposalId, booking.proposalId)).limit(1);
       quoteSettingsRow = qs ?? null;
     }
+
+    // Menu packages sold on the proposal (and older ones matched by a run
+    // sheet dish). Their own wording is printed below so the kitchen reads
+    // the actual menu, not just the dish list; their PDFs go at the end.
+    let linkedPackages: BeoMenuPackage[] = [];
+    try {
+      linkedPackages = await beoMenuPackages(db, userId, { fnbList, proposalLineItems: proposal?.lineItems ?? null });
+    } catch (err: any) {
+      console.warn("[BEO] linked menu lookup failed:", err?.message ?? err);
+    }
+    const linkedMenus = linkedPackages
+      .filter(p => String(p.description ?? "").trim() || String(p.menuText ?? "").trim())
+      .map(p => ({
+        name: p.name, description: p.description, menuText: p.menuText,
+        customPriceLabel: p.customPriceLabel, pricePerHead: p.pricePerHead,
+      }));
 
     // Prefer runsheet's drinksData (which includes barNotes saved from RunsheetBuilder).
     // Merge over proposalDrinks so runsheet edits win, but proposal data still acts as fallback.
@@ -1008,7 +954,7 @@ async function _renderBeo(req: Request, res: Response, mode: "auth" | "token" | 
     // headings rather than a wall of text. Falls back to preserved line
     // breaks when it isn't structured enough to parse.
     const linkedMenuSection = linkedMenus.length === 0 ? "" : linkedMenus.map(pkg => {
-      const body = (pkg.chefNotes ?? "").trim();
+      const body = (pkg.menuText ?? "").trim();
       // Normalise course headings to the standard names (Entrée / Main /
       // Sides / Dessert) so every menu prints consistently, whatever the
       // kitchen typed. Unstructured text falls through to preserved lines.
@@ -2052,7 +1998,7 @@ ${sheetsHtml}
         .filter(pkg => !printedNames.has(String(pkg.name ?? "").trim().toLowerCase()))
         .flatMap(pkg => {
           const setMenu = SET_MENUS.find(m => m.name.toLowerCase() === String(pkg.name ?? "").trim().toLowerCase());
-          const body = setMenu ? setMenuCoursesText(setMenu) : (String(pkg.chefNotes ?? "").trim() || String(pkg.description ?? "").trim());
+          const body = setMenu ? setMenuCoursesText(setMenu) : (String(pkg.menuText ?? "").trim() || String(pkg.description ?? "").trim());
           const parsed = body && countMenuHeadings(body) >= 2 ? parseMenuBlob(body) : [];
           const shared = isSharedMenu(pkg.name, pkg.description);
           const cs = parsed.filter(c => c.label !== "Menu" || parsed.length === 1);
@@ -2250,12 +2196,7 @@ ${sheetsHtml}
       let finalPdf: Uint8Array = pdf;
       if (!isPublic && !hideSet.has('menus')) {
         try {
-          finalPdf = await appendLinkedMenuPdfs({
-            beoPdfBytes: pdf,
-            db,
-            userId,
-            fnbList,
-          });
+          finalPdf = await appendLinkedMenuPdfs({ beoPdfBytes: pdf, pkgs: linkedPackages });
         } catch (mergeErr) {
           console.warn("[BEO PDF] menu merge failed, sending BEO without menus:", mergeErr);
         }
