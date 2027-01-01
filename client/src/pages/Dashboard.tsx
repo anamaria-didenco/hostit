@@ -112,7 +112,7 @@ import { singleKeyShortcutAllowed, readCalendarShortcutsOn, writeCalendarShortcu
 import { useDashboardHistory } from "@/hooks/useDashboardHistory";
 import { useSettingsAddress } from "@/hooks/useSettingsAddress";
 import { settingsPlace } from "@/lib/settingsAddress";
-import { settingsSectionAllowed } from "@/lib/settingsSections";
+import { shownSettingsSection } from "@/lib/settingsSections";
 
 // ─── Contact Form Config ─────────────────────────────────────────────────────
 import { formFieldNames, mergeFormFields, type FormFieldDef } from "@shared/formFields";
@@ -929,18 +929,17 @@ export default function Dashboard() {
   useEffect(() => {
     if (isStaff && tab !== "calendar" && tab !== "tasks") setTab("calendar");
   }, [isStaff, tab]);
-  const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>(_initSubTab);
+  // The section asked for (a click, a link, Back), and the one shown: a
+  // sub-tab this login can't open (e.g. a bookmarked ?sub=integrations for a
+  // manager) shows Venue, so the sidebar and the panel never disagree. Worked
+  // out here rather than by moving the login afterwards, which counted as a
+  // new choice and left Back stuck on Settings (lib/settingsSections.ts).
+  const [askedSettingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>(_initSubTab);
+  const settingsWho = { canManageAccount, role: user?.role };
+  const settingsSubTab = shownSettingsSection(askedSettingsSubTab, SETTINGS_SUB_TABS, settingsWho, "venue");
   // Integrations: the "Connect Now Book It" button opens its key set-up form.
   const [newApiConnection, setNewApiConnection] = useState(0);
   const newApiConnectionRef = useRef<HTMLButtonElement>(null);
-  // A sub-tab this login can't open (e.g. a bookmarked ?sub=integrations for
-  // a manager) is moved to Venue, so the sidebar and the panel never
-  // disagree (lib/settingsSections.ts).
-  useEffect(() => {
-    if (!settingsSectionAllowed(settingsSubTab, SETTINGS_SUB_TABS, { canManageAccount, role: user?.role })) {
-      setSettingsSubTab("venue");
-    }
-  }, [canManageAccount, settingsSubTab, user?.role]);
   // A second URL param picks the section WITHIN a settings tab (Venue's
   // Spaces, Menu's catalogue), so a deep link like ?sub=venue&stab=spaces
   // lands on the right section instead of the tab's default.
@@ -2759,13 +2758,17 @@ export default function Dashboard() {
   });
   // The Settings section is in the address too (?sub=, ?stab=), so Reload,
   // Back and a copied link come back to it.
+  const settingsPartOf = (sub: string) => sub === "venue" ? venueSettingsSection : sub === "menu" ? menuSettingsSection : null;
   useSettingsAddress({
     active: tab === "settings",
-    place: settingsPlace(settingsSubTab, settingsSubTab === "venue" ? venueSettingsSection : settingsSubTab === "menu" ? menuSettingsSection : null),
+    place: settingsPlace(settingsSubTab, settingsPartOf(settingsSubTab)),
+    asked: settingsPlace(askedSettingsSubTab, settingsPartOf(askedSettingsSubTab)),
     onRestore: (sub, stab) => {
-      const s: SettingsSubTab = isSettingsSubTab(sub) ? sub : "venue";
-      setSettingsSubTab(s);
-      const venuePart = s === "venue" && (["details", "profile", "spaces"] as const).includes(stab as any) ? stab as "details" | "profile" | "spaces" : "details";
+      const asked: SettingsSubTab = isSettingsSubTab(sub) ? sub : "venue";
+      setSettingsSubTab(asked);
+      // The same check as drawing: a section this login can't open shows Venue.
+      const s = shownSettingsSection(asked, SETTINGS_SUB_TABS, settingsWho, "venue");
+      const venuePart = s === "venue" && asked === "venue" && (["details", "profile", "spaces"] as const).includes(stab as any) ? stab as "details" | "profile" | "spaces" : "details";
       const menuPart = s === "menu" && (["packages", "catalogue"] as const).includes(stab as any) ? stab as "packages" | "catalogue" : "catalogue";
       if (s === "venue") setVenueSettingsSection(venuePart);
       if (s === "menu") setMenuSettingsSection(menuPart);

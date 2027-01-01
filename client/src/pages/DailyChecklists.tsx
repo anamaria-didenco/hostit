@@ -6,6 +6,8 @@ import { useState, useRef, useEffect, useId } from "react";
 import { trpc } from "../lib/trpc";
 import { toast } from "sonner";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
+import { useAuth } from "@/_core/hooks/useAuth";
+import { logoSettingsLink } from "@/lib/settingsSections";
 import { moveAnnouncement, moveInList } from "@shared/listOrder";
 import { Plus, Trash2, ExternalLink, Copy, ChevronDown, ChevronRight, Camera, X, Edit2, Check, CopyPlus, Save, Pencil, Settings, ArrowUp, ArrowDown, Image, Sparkles } from "lucide-react";
 
@@ -1101,6 +1103,9 @@ function SettingsPanel({
   }
 
   const logo = venueSettings?.logoUrl;
+  // Brand Pack is for the account owner; a manager sets the logo in Contact Form.
+  const { isTeamMember, isStaff } = useAuth();
+  const logoLink = logoSettingsLink(!isTeamMember && !isStaff);
 
   return (
     <div className="fixed inset-0 z-[9999] flex items-start justify-end" onClick={onClose}>
@@ -1122,7 +1127,7 @@ function SettingsPanel({
                 <img src={logo} alt="Logo" className="h-12 w-auto max-w-[140px] object-contain rounded" />
                 <div>
                   <p className="font-dm text-xs text-[#1a1209] font-medium">Logo set</p>
-                  <a href="/dashboard?tab=settings&sub=brand-pack" className="font-dm text-xs text-[#2f5488] hover:underline">Change it in Settings › Brand Pack →</a>
+                  <a href={logoLink.href} className="font-dm text-xs text-[#2f5488] hover:underline">Change it in {logoLink.label} →</a>
                 </div>
               </div>
             ) : (
@@ -1130,7 +1135,7 @@ function SettingsPanel({
                 <Image className="w-8 h-8 text-[#c9a84c]/50" />
                 <div>
                   <p className="font-dm text-xs text-[#83745b]">No logo uploaded yet.</p>
-                  <a href="/dashboard?tab=settings&sub=brand-pack" className="font-dm text-xs text-[#2f5488] hover:underline">Upload it in Settings › Brand Pack →</a>
+                  <a href={logoLink.href} className="font-dm text-xs text-[#2f5488] hover:underline">Upload it in {logoLink.label} →</a>
                 </div>
               </div>
             )}
