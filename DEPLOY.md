@@ -49,7 +49,8 @@ runs DB migrations automatically on boot. **Push to `main` → Render auto-deplo
 | `PUBLIC_BASE_URL` | recommended | `https://venueflowhq.com` |
 | `REPORT_EMAIL` | optional | `anamaria@barfranco.nz` (weekly report). Used only for the platform owner's venue (Bar Franco) when it has no notification email; other venues' reports go to their own notification email or aren't sent. |
 | `DEPOSIT_PROMPT_EMAIL` | optional | `anamaria@barfranco.nz` (deposit reminder). Used only for the platform owner's venue; other venues use their own notification email. |
-| `REPORT_WEEKDAY` / `REPORT_HOUR` | optional | default Mon / 08 (NZ) |
+| `REPORT_WEEKDAY` / `REPORT_HOUR` | optional | default Mon / 08, in each venue's own time zone |
+| `DISABLE_BACKGROUND_JOBS` | leave unset on Render | `true` stops every background job on this server: follow-ups, reply alerts, hold expiry, inbox checks, the weekly report and the Xero sync. Use it for a test copy that must not email anyone or touch Xero. |
 | `AI_INTEGRATIONS_OPENAI_API_KEY` + `_BASE_URL` | only for AI helpers | your OpenAI key + `https://api.openai.com/v1` |
 | `NBI_ALLOW_REAL_HOSTS` | leave unset on Render | VenueFlow only contacts Now Book It's platform API (live or test system) from the hosted server, where Render sets `RENDER=true`. Any other copy (a laptop, a local test server, even with `NODE_ENV=production`) refuses, unless this is `true`. For trying things out locally, run `pnpm nbi:fake` and set `NBI_PLATFORM_BASE_URL=http://127.0.0.1:5491` instead. |
 | `NBI_WRITES_DISABLED` | leave unset | Emergency stop: `true` makes this server only read from Now Book It. Nothing is added, changed or cancelled there, whatever the owner chose; what would have been sent is logged as a preview instead. Unset it to carry on (events changed meanwhile, and ones the owner chose to send, go out then; others on the next daily check). |
