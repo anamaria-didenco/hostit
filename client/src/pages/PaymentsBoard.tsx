@@ -208,6 +208,10 @@ export default function PaymentsBoard({ initialFilter }: { initialFilter?: "depo
 
   const { data, isLoading, isError, refetch } = trpc.payments.overview.useQuery(undefined, { refetchOnWindowFocus: true });
   const { data: xeroStatus } = trpc.xero.status.useQuery();
+  // Invoices go out through Xero, so Send invoice and Xero invoices wait for a
+  // connection: the rule the event drawer's INVOICE buttons use.
+  const { data: xeroConnection } = trpc.xero.hasConnection.useQuery(undefined, { staleTime: 60_000 });
+  const canInvoice = !!xeroConnection?.connected;
   // Invoices raised straight in Xero that VenueFlow isn't following (so never synced).
   const unlinkedCount = useUnlinkedXeroCount(!!xeroStatus?.connected);
 
@@ -603,7 +607,7 @@ export default function PaymentsBoard({ initialFilter }: { initialFilter?: "depo
       )}
 
       {view === "received" ? (xeroStatus?.connected ? <XeroEventPayments q={q} /> : <PaymentsReceived q={q} />) : view === "deposits" ? (
-        <DepositsSent rows={all} q={q} loading={isLoading} xeroConnected={!!xeroStatus?.connected}
+        <DepositsSent rows={all} q={q} loading={isLoading} xeroConnected={canInvoice}
           onOpen={r => navigate(`/event/${r.bookingId}`)} onRecord={r => navigate(recordUrl(r))} />
       ) : view === "invoices" ? (
         // Connected: the event invoices exactly as Xero shows them, live.
@@ -702,7 +706,7 @@ export default function PaymentsBoard({ initialFilter }: { initialFilter?: "depo
                       onOpen={() => navigate(`/event/${r.bookingId}`)}
                       onRecord={() => navigate(recordUrl(r))}
                       onXero={() => setXeroFor(r)}
-                      canInvoice={!!xeroStatus?.connected}
+                      canInvoice={canInvoice}
                       onMarkAllPaid={() => markAllPaid(r)}
                       busy={update.isPending || !!settling}
                       past={!isFuture(r)}
