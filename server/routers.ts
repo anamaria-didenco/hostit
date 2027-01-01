@@ -152,6 +152,15 @@ export const appRouter = router({
   system: systemRouter,
   inbox: inboxRouter,
 
+  // Whether this server has an AI key, so "Smart paste" is only offered where
+  // it can work (server/_core/llm.ts).
+  ai: router({
+    available: protectedProcedure.query(async () => {
+      const { aiConfigured } = await import('./_core/llm');
+      return { available: aiConfigured() };
+    }),
+  }),
+
   auth: router({
     me: publicProcedure.query(opts => ({
       // Never send the password hash to the browser (it used to ride along in
@@ -5087,6 +5096,18 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
   // them there before anything reaches a client. Owner-only for anything that
   // writes — team-link sessions can view status but not connect/push.
   xero: router({
+    // Is Xero connected at all? From the database only (no call to Xero),
+    // for showing the INVOICE buttons, which only work through Xero.
+    hasConnection: protectedProcedure.query(async ({ ctx }) => {
+      const { getDb } = await import('./db');
+      const { xeroConnections } = await import('../drizzle/schema');
+      const { eq } = await import('drizzle-orm');
+      const db = await getDb();
+      if (!db) return { connected: false };
+      const [conn] = await db.select({ id: xeroConnections.id }).from(xeroConnections)
+        .where(eq(xeroConnections.ownerId, ctx.user.id)).limit(1);
+      return { connected: !!conn };
+    }),
     status: protectedProcedure.query(async ({ ctx }) => {
       const { ENV } = await import('./_core/env');
       const { getDb } = await import('./db');
@@ -6479,10 +6500,11 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           .orderBy((t: any) => t.createdAt);
         return rows[rows.length - 1];
       }),
+    // Rename (Menu & Catalogue's pencil) or retype a catalogue category.
     updateCategory: protectedProcedure
       .input(z.object({
         id: z.number(),
-        name: z.string().min(1).max(255).optional(),
+        name: z.string().trim().min(1).max(255).optional(),
         type: z.enum(['food', 'drink']).optional(),
         description: z.string().nullable().optional(),
         sortOrder: z.number().optional(),

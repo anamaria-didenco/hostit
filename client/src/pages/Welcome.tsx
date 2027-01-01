@@ -72,7 +72,7 @@ export default function Welcome() {
             <ArrowRight className="w-4 h-4" aria-hidden="true" />
           </button>
           <p className="font-dm text-xs text-sage text-center max-w-md">
-            Next you'll see a short checklist to set up your venue — your spaces, deposit terms and branding. You can do it now or come back to it anytime.
+            Next you'll see a short checklist to set up your venue: its name, your spaces and menu, your email, and where new enquiries are sent. You can do it now or come back to it anytime.
           </p>
         </div>
       </div>

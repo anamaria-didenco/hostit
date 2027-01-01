@@ -389,7 +389,7 @@ async function startServer() {
   const signupLimit = expressRateLimit("auth:signup", 5, 60 * 60_000); // 5 / hour / IP
   app.post("/api/auth/signup", signupLimit, async (req, res) => {
     try {
-      const { email, password, name } = req.body ?? {};
+      const { email, password, name, venueName } = req.body ?? {};
       if (typeof email !== "string" || typeof password !== "string") {
         res.status(400).json({ error: "Email and password are required." });
         return;
@@ -397,7 +397,11 @@ async function startServer() {
       const { createVenueOwner, SignupError } = await import("../signup");
       let owner;
       try {
-        owner = await createVenueOwner({ email, password, name: typeof name === "string" ? name : undefined });
+        owner = await createVenueOwner({
+          email, password,
+          name: typeof name === "string" ? name : undefined,
+          venueName: typeof venueName === "string" ? venueName : undefined,
+        });
       } catch (err) {
         if (err instanceof SignupError) {
           res.status(err.code === "email_taken" ? 409 : err.code === "db_unavailable" ? 503 : 400).json({ error: err.message });

@@ -37,7 +37,7 @@ function dropConnectParam() {
 }
 
 type Props = {
-  /** Goes up by one each time the page's "New API connection" button is pressed. */
+  /** Goes up by one each time the page's "Connect Now Book It" button is pressed. */
   openSignal?: number;
   /** That button: focus goes back to it when the form closes or the connection is deleted. */
   returnFocusRef?: React.RefObject<HTMLButtonElement | null>;
@@ -59,13 +59,13 @@ export default function NowBookItConnection({ openSignal = 0, returnFocusRef }: 
   const venueRef = useRef<HTMLInputElement>(null);
   const replaceRef = useRef<HTMLButtonElement>(null);
   // Where focus goes once the key field / Replace button / key choice /
-  // the page's "New API connection" button is back on screen.
+  // the page's "Connect Now Book It" button is back on screen.
   const focusNext = useRef<"key" | "replace" | "setup" | "connect" | null>(null);
   const testing = useRef(false);
   // The Areas card below has unsaved changes (a change of venue clears them).
   const [areasDirty, setAreasDirty] = useState(false);
-  // With nothing connected the card stays off the page. The page's "New API
-  // connection" button opens the set-up form, and so does
+  // With nothing connected the card stays off the page. The page's "Connect
+  // Now Book It" button opens the set-up form, and so does
   // /dashboard?tab=settings&sub=integrations&connect=nowbookit.
   const [setupWanted, setSetupWanted] = useState(
     () => new URLSearchParams(window.location.search).get("connect") === "nowbookit");
@@ -86,7 +86,7 @@ export default function NowBookItConnection({ openSignal = 0, returnFocusRef }: 
     else if (focusNext.current === "setup" && venueRef.current) { focusNext.current = null; venueRef.current.focus(); }
     else if (focusNext.current === "connect") { focusNext.current = null; returnFocusRef?.current?.focus(); }
   });
-  // The page's "New API connection" button: open the set-up form and put the
+  // The page's "Connect Now Book It" button: open the set-up form and put the
   // cursor on its first choice. Already connected: go to the card that's there.
   useEffect(() => {
     if (!openSignal) return;
@@ -143,7 +143,7 @@ export default function NowBookItConnection({ openSignal = 0, returnFocusRef }: 
       setResult(null);
       setReplacing(false);
       // Deleted means gone: the card leaves the page, and focus goes back to
-      // the page's "New API connection" button.
+      // the page's "Connect Now Book It" button.
       setSetupWanted(false);
       dropConnectParam();
       focusNext.current = "connect";
@@ -223,8 +223,8 @@ export default function NowBookItConnection({ openSignal = 0, returnFocusRef }: 
       ? <div className="dante-card p-4 font-dm text-sm text-red-700">Couldn't load the Now Book It connection. Reload the page to try again.</div>
       : null;
   }
-  // Not connected and not being set up: no card. The page's "New API
-  // connection" button opens the set-up form.
+  // Not connected and not being set up: no card. The page's "Connect Now Book
+  // It" button opens the set-up form.
   if (!conn.keySaved && !conn.venueId && !setupWanted) return null;
   // Being set up, nothing saved yet: Cancel closes the form again.
   const canCancelSetup = !conn.keySaved && !conn.venueId;
