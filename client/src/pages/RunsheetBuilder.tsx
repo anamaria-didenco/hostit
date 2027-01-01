@@ -3147,7 +3147,7 @@ export default function RunsheetBuilder() {
       <div className="min-h-screen bg-cream">
         <div className="bg-forest border-b border-white/10 px-6 py-4 flex items-center justify-between sticky top-0 z-20">
           <div className="flex items-center gap-4">
-            <button aria-label="Back to dashboard" onClick={() => navigate("/dashboard")} className="text-white/50 hover:text-white transition-colors p-2.5 -m-2.5 inline-flex items-center justify-center">
+            <button aria-label="Back to dashboard" onClick={() => navigate("/dashboard")} className="text-white hover:bg-white/10 rounded-sm transition-colors w-11 h-11 -m-3 inline-flex items-center justify-center">
               <ArrowLeft className="w-5 h-5" />
             </button>
             <span className="font-bebas tracking-widest text-white text-sm">RUNSHEET BUILDER</span>
@@ -3565,7 +3565,7 @@ export default function RunsheetBuilder() {
             <div className="flex items-start gap-6">
               {/* Save current as template */}
               <div className="flex-1">
-                <div className="font-bebas tracking-widest text-gold text-sm mb-3">SAVE CURRENT TIMELINE AS TEMPLATE</div>
+                <div className="font-bebas tracking-widest text-cream text-sm mb-3">SAVE CURRENT TIMELINE AS TEMPLATE</div>
                 <div className="flex gap-2">
                   <input
                     value={saveTemplateName}
@@ -3583,23 +3583,23 @@ export default function RunsheetBuilder() {
                   </button>
                 </div>
                 {items.length === 0 && (
-                  <p className="text-white/30 text-xs font-dm mt-2">Add timeline items first before saving as a template.</p>
+                  <p className="text-white text-xs font-dm mt-2">Add timeline items first before saving as a template.</p>
                 )}
               </div>
               {/* Divider */}
               <div className="w-px bg-white/10 self-stretch" />
               {/* Saved templates */}
               <div className="flex-1">
-                <div className="font-bebas tracking-widest text-gold text-sm mb-3">LOAD A SAVED TEMPLATE</div>
+                <div className="font-bebas tracking-widest text-cream text-sm mb-3">LOAD A SAVED TEMPLATE</div>
                 {!templates || templates.length === 0 ? (
-                  <p className="text-white/30 text-sm font-dm">No templates saved yet. Save your first timeline above.</p>
+                  <p className="text-white text-sm font-dm">No templates saved yet. Save your first timeline above.</p>
                 ) : (
                   <div className="space-y-2 max-h-48 overflow-y-auto">
                     {templates.map((tpl: any) => (
                       <div key={tpl.id} className="flex items-center gap-2 bg-[#2a2a2a] border border-white/10 px-3 py-2">
                         <div className="flex-1 min-w-0">
                           <div className="font-dm text-sm text-white truncate">{tpl.name}</div>
-                          <div className="font-dm text-xs text-white/40">
+                          <div className="font-dm text-xs text-white/70">
                             {(tpl.items as any[]).length} items{tpl.eventType ? ` · ${tpl.eventType}` : ''}
                           </div>
                         </div>
@@ -3612,7 +3612,7 @@ export default function RunsheetBuilder() {
                         <button
                           onClick={() => { if (confirm(`Delete template "${tpl.name}"?`)) deleteTemplateMutation.mutate({ id: tpl.id }); }}
                           aria-label="Delete template"
-                          className="text-white/30 hover:text-red-400 transition-colors flex-shrink-0 p-1"
+                          className="text-white/70 hover:text-red-400 transition-colors flex-shrink-0 p-1"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -5402,9 +5402,9 @@ export default function RunsheetBuilder() {
                     )}
                     {(bal.contractTotal > 0 || contra) && (
                       <div className="bg-forest text-cream border border-forest px-3 py-2">
-                        <div className="font-bebas tracking-widest text-[11px] text-cream/85">BALANCE TO COLLECT</div>
+                        <div className="font-bebas tracking-widest text-[11px] text-cream">BALANCE TO COLLECT</div>
                         <div className="font-serif text-lg font-semibold [font-variant-numeric:tabular-nums_lining-nums] tracking-[-0.01em]">{currency(bal.balance)}</div>
-                        <div className="font-dm text-xs text-cream/85">
+                        <div className="font-dm text-xs text-cream">
                           {contra ? 'Contra — food not charged'
                             : `of ${currency(bal.contractTotal)}${bal.basis ? ` · ${bal.basis}` : ''}${bal.depositOffThisBill ? ' · less deposit' : ''}${bal.paidToDate > 0 ? ' · less payments' : ''}`}
                         </div>
@@ -6980,13 +6980,13 @@ export default function RunsheetBuilder() {
           {/* Header */}
           <div className="flex items-center justify-between px-5 py-3 bg-forest text-cream shadow-lg shrink-0">
             <div className="flex items-center gap-2.5">
-              <Eye className="w-5 h-5 text-gold shrink-0" />
+              <Eye className="w-5 h-5 text-cream shrink-0" />
               <div>
                 <RsDialogTitle asChild><div className="font-bebas tracking-widest text-sm leading-none">PREVIEW &amp; PRINT BEO</div></RsDialogTitle>
-                <RsDialogDescription asChild><div className="font-dm text-xs text-cream/85 mt-0.5">This is exactly what will print. Choose what to include on the left.</div></RsDialogDescription>
+                <RsDialogDescription asChild><div className="font-dm text-xs text-cream mt-0.5">This is exactly what will print. Choose what to include on the left.</div></RsDialogDescription>
               </div>
             </div>
-            <button onClick={() => setBeoPreviewOpen(false)} className="text-cream/85 hover:text-gold p-1.5 transition-colors" title="Close" aria-label="Close">
+            <button onClick={() => setBeoPreviewOpen(false)} className="text-cream hover:bg-white/10 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0" title="Close" aria-label="Close">
               <X className="w-5 h-5" />
             </button>
           </div>
@@ -7074,10 +7074,10 @@ export default function RunsheetBuilder() {
             {/* Header */}
             <div className="flex items-center justify-between px-6 py-4 border-b border-gold/50 bg-forest shrink-0">
               <div>
-                <RsDialogTitle asChild><div className="font-bebas tracking-widest text-gold text-lg">SMART PASTE — IMPORT FROM TEXT</div></RsDialogTitle>
-                <RsDialogDescription asChild><div className="font-dm text-white/85 text-xs mt-0.5">Paste an email, booking notes, or Word doc — AI extracts everything relevant</div></RsDialogDescription>
+                <RsDialogTitle asChild><div className="font-bebas tracking-widest text-cream text-lg">SMART PASTE — IMPORT FROM TEXT</div></RsDialogTitle>
+                <RsDialogDescription asChild><div className="font-dm text-white text-xs mt-0.5">Paste an email, booking notes, or Word doc — AI extracts everything relevant</div></RsDialogDescription>
               </div>
-              <button onClick={() => { setShowPasteImport(false); setParsedData(null); setEditedParsedTimeline([]); setPasteText(''); }} className="text-white/50 hover:text-white transition-colors" aria-label="Close">
+              <button onClick={() => { setShowPasteImport(false); setParsedData(null); setEditedParsedTimeline([]); setPasteText(''); }} className="text-white hover:bg-white/10 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0" aria-label="Close">
                 <span className="text-2xl leading-none" aria-hidden>&times;</span>
               </button>
             </div>
@@ -7316,7 +7316,7 @@ export default function RunsheetBuilder() {
                 <Leaf className="w-4 h-4 text-cream" />
                 <RsDialogTitle asChild><span className="font-bebas tracking-widest text-cream">MANAGE DIETARY OPTIONS</span></RsDialogTitle>
               </div>
-              <button aria-label="Close" onClick={() => setShowDietaryManager(false)} className="text-cream/85 hover:text-cream transition-colors">
+              <button aria-label="Close" onClick={() => setShowDietaryManager(false)} className="text-cream hover:bg-white/10 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -7372,7 +7372,7 @@ export default function RunsheetBuilder() {
                 <Building2 className="w-4 h-4 text-cream" />
                 <RsDialogTitle asChild><span className="font-bebas tracking-widest text-cream">MANAGE SETUP TEMPLATES</span></RsDialogTitle>
               </div>
-              <button aria-label="Close" onClick={() => setShowSetupManager(false)} className="text-cream/85 hover:text-cream transition-colors">
+              <button aria-label="Close" onClick={() => setShowSetupManager(false)} className="text-cream hover:bg-white/10 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -7438,13 +7438,13 @@ export default function RunsheetBuilder() {
             {/* Modal header */}
             <div className="flex items-center justify-between px-6 py-4 border-b border-gold/50 bg-forest">
               <div>
-                <RsDialogTitle asChild><div className="font-bebas tracking-widest text-gold text-lg">ADD FROM MENU CATALOGUE</div></RsDialogTitle>
-                <RsDialogDescription asChild><div className="font-dm text-white/85 text-xs mt-0.5">Pick across categories — your selection is kept until you add. Prices exclude GST.</div></RsDialogDescription>
+                <RsDialogTitle asChild><div className="font-bebas tracking-widest text-cream text-lg">ADD FROM MENU CATALOGUE</div></RsDialogTitle>
+                <RsDialogDescription asChild><div className="font-dm text-white text-xs mt-0.5">Pick across categories — your selection is kept until you add. Prices exclude GST.</div></RsDialogDescription>
                 {gstInclusive && (
-                  <div className="font-dm text-gold text-xs mt-1">This runsheet is set to &ldquo;prices include GST&rdquo; — catalogue prices don&rsquo;t, so check the Costs tab.</div>
+                  <div className="font-dm font-semibold text-cream text-xs mt-1 flex items-start gap-1.5"><AlertTriangle className="w-3.5 h-3.5 flex-none mt-px" aria-hidden /><span>This runsheet is set to &ldquo;prices include GST&rdquo; — catalogue prices don&rsquo;t, so check the Costs tab.</span></div>
                 )}
               </div>
-              <button onClick={() => setShowCatalogSelector(false)} className="text-white/50 hover:text-white transition-colors" aria-label="Close">
+              <button onClick={() => setShowCatalogSelector(false)} className="text-white hover:bg-white/10 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0" aria-label="Close">
                 <span className="text-2xl leading-none" aria-hidden>&times;</span>
               </button>
             </div>
@@ -7480,7 +7480,7 @@ export default function RunsheetBuilder() {
                       }`}
                     >
                       {cat.name}
-                      {cat.description && <div className={`text-xs mt-0.5 truncate ${catalogSelectorCategoryId === cat.id ? 'text-white/85' : 'text-ink/75'}`}>{cat.description}</div>}
+                      {cat.description && <div className={`text-xs mt-0.5 truncate ${catalogSelectorCategoryId === cat.id ? 'text-white' : 'text-ink/75'}`}>{cat.description}</div>}
                     </button>
                   ))
                 )}
@@ -7622,12 +7622,12 @@ export default function RunsheetBuilder() {
             {/* Header */}
             <div className="flex items-center justify-between px-6 py-4 border-b border-gold/50 bg-forest">
               <div>
-                <RsDialogTitle asChild><div className="font-bebas tracking-widest text-gold text-lg flex items-center gap-2">
+                <RsDialogTitle asChild><div className="font-bebas tracking-widest text-cream text-lg flex items-center gap-2">
                   <Sparkles className="w-5 h-5" aria-hidden /> AI F&B PASTE
                 </div></RsDialogTitle>
-                <RsDialogDescription asChild><div className="font-dm text-white/85 text-xs mt-0.5">Paste a catering brief, menu notes, or email — AI will extract the F&B items</div></RsDialogDescription>
+                <RsDialogDescription asChild><div className="font-dm text-white text-xs mt-0.5">Paste a catering brief, menu notes, or email — AI will extract the F&B items</div></RsDialogDescription>
               </div>
-              <button aria-label="Close" onClick={() => setShowFnbPaste(false)} className="text-white/50 hover:text-white transition-colors">
+              <button aria-label="Close" onClick={() => setShowFnbPaste(false)} className="text-white hover:bg-white/10 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0">
                 <X className="w-5 h-5" />
               </button>
             </div>
