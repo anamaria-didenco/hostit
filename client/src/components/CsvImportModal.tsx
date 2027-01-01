@@ -47,6 +47,12 @@ function normalizeStatus(raw: string): typeof STATUS_VALUES[number] {
   return map[s] ?? "new";
 }
 
+/** How each status reads in the preview. */
+const STATUS_LABEL: Record<string, string> = {
+  new: "New Enquiry", contacted: "Contacted", proposal_sent: "Proposal Sent", negotiating: "Negotiating",
+  booked: "Confirmed", lost: "Lost", cancelled: "Lost (cancelled)",
+};
+
 function normalizeHeader(h: string): string {
   return h.toLowerCase().replace(/[\s_\-\.&]+/g, "");
 }
@@ -92,7 +98,7 @@ export default function CsvImportModal({ onClose, onImported }: Props) {
   const [headers, setHeaders] = useState<string[]>([]);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [dragging, setDragging] = useState(false);
-  const [result, setResult] = useState<{ imported: number; errors: string[] } | null>(null);
+  const [result, setResult] = useState<{ imported: number; events?: number; changed?: number; errors: string[] } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const bulkCreate = trpc.leads.bulkCreate.useMutation();
@@ -177,11 +183,9 @@ export default function CsvImportModal({ onClose, onImported }: Props) {
         eventType: occasion || eventTitle || undefined,
         eventDate: getMappedValue(row, "eventDate").trim() || undefined,
         guestCount: guestStr ? parseInt(guestStr) : undefined,
-        message: [
-          eventTitle ? `Event: ${eventTitle}` : "",
-          eventSpace ? `Space: ${eventSpace}` : "",
-        ].filter(Boolean).join(" | ") || undefined,
-        company: eventSpace || undefined,
+        message: eventTitle ? `Event: ${eventTitle}` : undefined,
+        // The space goes in the enquiry's space (it used to land in Company).
+        spaceName: eventSpace || undefined,
         source: "csv_import",
         status,
       };
@@ -293,8 +297,9 @@ export default function CsvImportModal({ onClose, onImported }: Props) {
           {/* ── Step 3: Preview ── */}
           {step === "preview" && (
             <div className="space-y-4">
-              <div className="bg-blue-50 border border-blue-100 rounded-xl px-4 py-3 text-sm text-blue-800">
-                Showing first 5 of <strong>{totalValid}</strong> rows that will be imported.
+              <div className="bg-blue-50 border border-blue-100 rounded-xl px-4 py-3 text-sm text-blue-800 space-y-1">
+                <p>Showing first 5 of <strong>{totalValid}</strong> rows that will be imported.</p>
+                <p>A row marked Confirmed becomes an event (and blocks its date) when its space is one of your spaces, it has a date and that date is free. Otherwise it comes in as Negotiating, with a note on the enquiry saying what to fix.</p>
               </div>
               <div className="overflow-x-auto rounded-xl border border-gray-100">
                 <table className="w-full text-xs">
@@ -305,6 +310,7 @@ export default function CsvImportModal({ onClose, onImported }: Props) {
                       <th className="px-3 py-2 text-left">Occasion</th>
                       <th className="px-3 py-2 text-left">Event Date</th>
                       <th className="px-3 py-2 text-left">Guests</th>
+                      <th className="px-3 py-2 text-left">Space</th>
                       <th className="px-3 py-2 text-left">Status</th>
                     </tr>
                   </thead>
@@ -316,8 +322,9 @@ export default function CsvImportModal({ onClose, onImported }: Props) {
                         <td className="px-3 py-2 text-gray-500">{r.eventType || "—"}</td>
                         <td className="px-3 py-2 text-gray-500">{r.eventDate || "—"}</td>
                         <td className="px-3 py-2 text-gray-500">{r.guestCount ?? "—"}</td>
+                        <td className="px-3 py-2 text-gray-500">{r.spaceName || "—"}</td>
                         <td className="px-3 py-2">
-                          <span className="bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded text-xs">{r.status}</span>
+                          <span className="bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded text-xs">{STATUS_LABEL[r.status] ?? r.status}</span>
                         </td>
                       </tr>
                     ))}
@@ -333,6 +340,14 @@ export default function CsvImportModal({ onClose, onImported }: Props) {
               <CheckCircle2 className="w-14 h-14 text-[#8D957E] mx-auto mb-4" />
               <h3 className="text-xl font-bold text-gray-900 mb-1">{result.imported} enquiries imported</h3>
               <p className="text-gray-500 text-sm mb-4">They are now visible in your Enquiries dashboard.</p>
+              {(result.events ?? 0) > 0 && (
+                <p className="text-gray-700 text-sm mb-2">{result.events} confirmed {result.events === 1 ? "event was" : "events were"} created, with {result.events === 1 ? "its date" : "their dates"} blocked.</p>
+              )}
+              {(result.changed ?? 0) > 0 && (
+                <p className="text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-sm text-left">
+                  {result.changed} {result.changed === 1 ? "row" : "rows"} came in differently from the file (for example, marked Confirmed but with no space or date, or a date that's taken). Each one has a note on the enquiry saying what to fix.
+                </p>
+              )}
               {result.errors.length > 0 && (
                 <div className="text-left bg-red-50 border border-red-100 rounded-xl px-4 py-3 mt-4">
                   <p className="text-sm font-medium text-red-700 mb-2">{result.errors.length} rows had errors:</p>

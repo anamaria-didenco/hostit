@@ -1775,35 +1775,14 @@ export const appRouter = router({
         status: z.string().optional(),
         source: z.string().optional(),
         internalNotes: z.string().optional(),
+        // The space column (Enquiries › Import): the enquiry's space, not its company.
+        spaceName: z.string().max(200).optional(),
       })).min(1).max(500))
       .mutation(async ({ input, ctx }) => {
-        const { createLead } = await import('./db');
-        let imported = 0;
-        const errors: string[] = [];
-        for (const row of input) {
-          try {
-            await createLead({
-              ownerId: ctx.user.id,
-              firstName: row.firstName,
-              lastName: row.lastName,
-              email: row.email ?? '',
-              phone: row.phone,
-              company: row.company,
-              eventType: row.eventType,
-              eventDate: row.eventDate ? new Date(row.eventDate) : undefined,
-              guestCount: row.guestCount,
-              budget: row.budget?.toString() as any,
-              message: row.message,
-              internalNotes: row.internalNotes,
-              source: row.source ?? "csv_import",
-              status: row.status ?? "new",
-            });
-            imported++;
-          } catch (err: any) {
-            errors.push(`Row ${imported + errors.length + 1}: ${err?.message ?? 'Unknown error'}`);
-          }
-        }
-        return { imported, errors };
+        // Confirmed rows become real events, as "Add enquiry as Confirmed" does
+        // (server/csvImport.ts).
+        const { importLeads } = await import('./csvImport');
+        return importLeads(ctx.user.id, input);
       }),
 
     bulkDelete: protectedProcedure
@@ -2547,33 +2526,8 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         if (!lead.eventDate) {
           throw new TRPCError({ code: 'PRECONDITION_FAILED', message: EVENT_DATE_REQUIRED });
         }
-        const created = await createBooking({
-          ownerId: ctx.user.id,
-          leadId: input.leadId,
-          firstName: lead.firstName,
-          lastName: lead.lastName ?? undefined,
-          email: lead.email,
-          eventType: lead.eventType ?? undefined,
-          eventDate: lead.eventDate,
-          eventEndDate: lead.eventEndDate ?? undefined,
-          guestCount: lead.guestCount ?? undefined,
-          spaceName: lead.spaceName,
-          status: lead.status === 'finished' ? 'finished' : 'confirmed',
-        } as any);
-        // A run sheet already started from the enquiry belongs to this event.
-        if (created) {
-          const { linkLeadRunsheets } = await import('./runsheetLinks');
-          await linkLeadRunsheets(null, ctx.user.id, input.leadId, (created as any).id);
-        }
-        // A lead added straight in as Confirmed lands here (no status change
-        // fired the rule). Keyed by lead, so a lead already confirmed via
-        // updateStatus doesn't get the task twice. Past events (legacy rows
-        // backfilled on open) are skipped.
-        const eventAhead = !lead.eventDate || new Date(lead.eventDate).getTime() >= Date.now() - 86_400_000;
-        if (created && lead.status !== 'finished' && eventAhead) {
-          const { fireTaskRules } = await import('./automatedTasks');
-          await fireTaskRules(ctx.user.id, { trigger: 'on_booking_confirmed', leadId: input.leadId, bookingId: (created as any).id });
-        }
+        const { createEventForLead } = await import('./leadEvent');
+        const created = await createEventForLead(ctx.user.id, lead);
         return created;
       })),
 
