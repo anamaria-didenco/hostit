@@ -22,6 +22,7 @@ import { isProposalLocked, proposalLockedMessage, proposalMoney } from "@shared/
 import { proposalPhotosRouter } from "./proposalPhotos";
 import { LOST_REASON_KEYS, lostReasonLabel } from "@shared/lostReasons";
 import { venueUpdateErrors } from "@shared/settingsValidation";
+import { normaliseThemeKey } from "@shared/themes";
 import { normaliseTaskPriority } from "@shared/taskFields";
 import { CHECKLIST_ITEM_MAX_CHARS, EVENT_CHECKLIST_CATEGORIES } from "@shared/eventChecklistEdit";
 import { publicVenue } from "./publicVenue";
@@ -265,7 +266,8 @@ export const appRouter = router({
         bufferTime: z.string().optional(),
         operatingHours: z.string().optional(),
         primaryColor: z.string().optional(),
-        themeKey: z.string().optional(),
+        // One of the app's colour schemes; anything else (an old "blush") is the default.
+        themeKey: z.string().transform(normaliseThemeKey).optional(),
         brandAccentColor: z.string().optional(),
         brandFontKey: z.string().optional(),
         logoUrl: z.string().optional(),

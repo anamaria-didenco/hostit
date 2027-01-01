@@ -39,6 +39,7 @@ import WinBackPanel from "@/components/WinBackPanel";
 import CsvImportModal from "@/components/CsvImportModal";
 import StatusManager, { parseCustomStatuses, COLOR_PRESETS } from "@/components/StatusManager";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
+import { COLOUR_THEMES, normaliseThemeKey, useAppTheme } from "@/contexts/ThemeContext";
 import TasksPage from "@/pages/Tasks";
 import ReportsPage from "@/pages/Reports";
 import PaymentsBoard from "@/pages/PaymentsBoard";
@@ -3566,11 +3567,15 @@ export default function Dashboard() {
     }
    }, [venueSettings, venueSettingsFetched]);
 
-  // Apply colour theme from venue settings
+  // The venue's colour scheme is the one colour setting (shared/themes.ts):
+  // put it in the theme context once the settings have loaded (the context
+  // keeps a copy for other pages). A key with no theme behind it reads as the
+  // default.
+  const { setColourTheme } = useAppTheme();
   useEffect(() => {
-    const themeKey = (venueSettings as any)?.themeKey ?? 'sage';
-    document.documentElement.setAttribute('data-theme', themeKey);
-  }, [venueSettings]);
+    if (venueSettings === undefined) return;
+    setColourTheme(normaliseThemeKey((venueSettings as any)?.themeKey));
+  }, [venueSettings]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Load kanban stage prefs from localStorage once user is known
   useEffect(() => {
@@ -6448,20 +6453,15 @@ export default function Dashboard() {
                     <h2 className="font-bebas text-xs tracking-widest text-sage mb-4">COLOUR SCHEME</h2>
                     <p className="font-dm text-sm text-ink/60 mb-4">Choose a colour palette for your VenueFlowHQ workspace. This applies across the dashboard, runsheets, and public forms.</p>
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                      {[
-                        { key: 'sage', label: 'Sage Green', swatches: ['#2D4A3E','#C9A84C','#F5F0E8','#1a2e27'] },
-                        { key: 'forest', label: 'Deep Forest', swatches: ['#1B3A2D','#D4AF37','#FAF7F0','#0d1f18'] },
-                        { key: 'dusty-merlot', label: 'Dusty Merlot', swatches: ['#62202F','#C9DAA8','#FBF7E8','#3d1320'] },
-                        { key: 'brique', label: 'Brique', swatches: ['#741D28','#B9AC39','#FFD2D9','#4a1219'] },
-                        { key: 'charcoal', label: 'Charcoal', swatches: ['#1C1C1E','#C9A84C','#F5F0E8','#0a0a0b'] },
-                        { key: 'blush', label: 'Blush & Olive', swatches: ['#FF88BE','#B9AC39','#FFF5F8','#cc6699'] },
-                      ].map(theme => (
+                      {/* Every scheme the app has (shared/themes.ts), with the colours it really uses. */}
+                      {COLOUR_THEMES.map(t => ({ key: t.id, label: t.label, swatches: t.swatches })).map(theme => (
                         <button
                           key={theme.key}
                           type="button"
+                          aria-pressed={normaliseThemeKey(settingsForm.themeKey) === theme.key}
                           onClick={() => setSettingsForm((f: any) => ({ ...f, themeKey: theme.key }))}
-                          className={`p-3 border-2 transition-all text-left ${
-                            settingsForm.themeKey === theme.key
+                          className={`p-3 min-h-[44px] border-2 transition-all text-left ${
+                            normaliseThemeKey(settingsForm.themeKey) === theme.key
                               ? 'border-forest bg-forest/5'
                               : 'border-gold/20 hover:border-gold/50'
                           }`}
@@ -6472,7 +6472,7 @@ export default function Dashboard() {
                             ))}
                           </div>
                           <span className="font-bebas text-xs tracking-widest text-ink">{theme.label}</span>
-                          {settingsForm.themeKey === theme.key && (
+                          {normaliseThemeKey(settingsForm.themeKey) === theme.key && (
                             <span className="ml-2 font-bebas text-xs text-forest">✓ ACTIVE</span>
                           )}
                         </button>
