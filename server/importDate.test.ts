@@ -25,6 +25,35 @@ describe("reading imported dates", () => {
     expect(iso(readImportDate(46480, NZ))).toBe("2027-04-03T00:00:00.000Z");
   });
 
+  it("reads Excel's 3-Apr-2027 and two-digit years with a month name", () => {
+    // What new Date() used to read, so these files kept their dates before.
+    for (const t of ["3-Apr-2027", "03-Apr-27", "3 Apr 27", "3/Apr/2027", "3.Apr.2027", "Sat 3-Apr-27", "Apr-03-2027", "April 3, 27"]) {
+      expect(iso(readImportDate(t, NZ)), t).toBe("2027-04-03T00:00:00.000Z");
+    }
+    expect(iso(readImportDate("15-Aug-2027", NZ))).toBe("2027-08-15T00:00:00.000Z");
+    expect(iso(readImportDate("15-Aug-27", NZ))).toBe("2027-08-15T00:00:00.000Z");
+    expect(readImportDate("3-Apr-2027", NZ)).toMatchObject({ kind: "date", label: "Sat 3 Apr 2027" });
+    // With a time, still a time at the venue.
+    expect(iso(readImportDate("3-Apr-27 18:30", NZ))).toBe("2027-04-03T05:30:00.000Z");
+    // Still not guessed: no year, a made-up month, or a time where the year should be.
+    for (const t of ["3-Apr", "3-Smarch-2027", "3 April 18:30", "Apr 3 18:30", "31-Apr-2027"]) {
+      expect(readImportDate(t, NZ).kind, t).toBe("unreadable");
+    }
+  });
+
+  it("reads exact moments with any offset, including an hour-only one", () => {
+    // Postgres writes "+13" for New Zealand daylight time.
+    expect(iso(readImportDate("2027-04-03 18:30:00+13", NZ))).toBe("2027-04-03T05:30:00.000Z");
+    expect(iso(readImportDate("2027-04-03T18:30:00+13:00", NZ))).toBe("2027-04-03T05:30:00.000Z");
+    expect(iso(readImportDate("2027-04-03T18:30:00.000+1300", NZ))).toBe("2027-04-03T05:30:00.000Z");
+    expect(iso(readImportDate("2027-04-03 08:15:00-05", NZ))).toBe("2027-04-03T13:15:00.000Z");
+    expect(iso(readImportDate("2027/04/03 18:30Z", NZ))).toBe("2027-04-03T18:30:00.000Z");
+    expect(readImportDate("2027-04-03 18:30:00+13", NZ)).toMatchObject({ label: "Sat 3 Apr 2027, 6:30 pm" });
+    for (const t of ["2027-04-03 25:30:00+13", "2027-04-03 18:30:00+15", "2027-02-30 18:30:00+13", "2027-04-03 late+13"]) {
+      expect(readImportDate(t, NZ).kind, t).toBe("unreadable");
+    }
+  });
+
   it("takes a time with the date as a time at the venue, in its time zone", () => {
     // 6:30 pm in Auckland on 3 April 2027 (still daylight saving, +13) is 05:30 UTC.
     expect(iso(readImportDate("03/04/2027 18:30", NZ))).toBe("2027-04-03T05:30:00.000Z");
