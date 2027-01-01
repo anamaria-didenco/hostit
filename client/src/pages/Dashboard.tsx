@@ -2687,7 +2687,8 @@ export default function Dashboard() {
       // The same check as drawing: a section this login can't open shows Venue.
       const s = shownSettingsSection(asked, SETTINGS_SUB_TABS, settingsWho, "venue");
       const venuePart = s === "venue" && asked === "venue" && (["details", "profile", "spaces"] as const).includes(stab as any) ? stab as "details" | "profile" | "spaces" : "details";
-      const menuPart = s === "menu" && (["packages", "catalogue"] as const).includes(stab as any) ? stab as "packages" | "catalogue" : "catalogue";
+      // Menu & Catalogue is one page now (the packages are a card on it).
+      const menuPart = "catalogue" as const;
       if (s === "venue") setVenueSettingsSection(venuePart);
       if (s === "menu") setMenuSettingsSection(menuPart);
       return settingsPlace(s, s === "venue" ? venuePart : s === "menu" ? menuPart : null);
