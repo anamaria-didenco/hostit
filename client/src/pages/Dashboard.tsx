@@ -64,7 +64,7 @@ import { LeadResponseInfo } from "@/components/LeadResponseInfo";
 import InboxSettingsCard from "@/components/InboxSettingsCard";
 import LeadConversation, { ClientWroteChip, useReplyStatus, type buildReply } from "@/components/LeadConversation";
 import { PARTIAL_LEAD_NOTE } from "@shared/leadConstants";
-import { hasOwnOpeningHours, openingHoursForForm, venueFormToSave } from "@shared/businessHours";
+import { openingHoursForForm, openingHoursState, venueFormToSave } from "@shared/businessHours";
 import { DEFAULT_PROPOSAL_TEMPLATE, PROPOSAL_SCALAR_TOKENS, PROPOSAL_BLOCK_TOKENS } from "@shared/proposalTemplate";
 import { leadFollowUpState, followUpDateArrived, CLOSED_LEAD_STATUSES as CLOSED_FOLLOWUP_STATUSES } from "@shared/followUp";
 import { awaitingVenue } from "@shared/needsReply";
@@ -6679,9 +6679,11 @@ export default function Dashboard() {
                   <div className="dante-card p-6">
                     <h2 className="font-bebas text-xs tracking-widest text-sage mb-2">OPERATING HOURS</h2>
                     <p className="font-dm text-sm text-ink/70 mb-4">
-                      {hasOwnOpeningHours((venueSettings as any)?.operatingHours)
-                        ? "Reply-time alerts count business hours within these hours."
-                        : "You haven't set your hours yet. Until you do, reply-time alerts count Monday to Saturday, 9am–6pm, as shown. Change any day and save to use your own."}
+                      {{
+                        own: "Reply-time alerts count business hours within these hours.",
+                        closed: "Every day is marked closed. Reply-time alerts need some open hours to count in, so until you open a day they count Monday to Saturday, 9am–6pm.",
+                        unset: "You haven't set your hours yet. Until you do, reply-time alerts count Monday to Saturday, 9am–6pm, as shown. Change any day and save to use your own.",
+                      }[openingHoursState((venueSettings as any)?.operatingHours)]}
                     </p>
                     <div className="space-y-3">
                       {(() => {

@@ -4,7 +4,9 @@
  *
  * A venue's own week comes from its opening hours (Settings › Venue ›
  * Profile › Operating hours) in its own time zone: venueBusinessHours(). A
- * venue that never set them gets Mon–Sat 9:00–18:00, in its time zone. An
+ * venue that never set them gets Mon–Sat 9:00–18:00, in its time zone, and
+ * so does one that marked every day closed (there's no open time to count
+ * in; openingHoursState() tells the two apart for what Settings says). An
  * enquiry that lands at 2am is due at opening + N; one that lands at 5:30pm
  * with N = 2 uses the last half hour today and is due at 10:30am on the next
  * open day.
@@ -214,9 +216,37 @@ export function hasOwnOpeningHours(raw: string | null | undefined): boolean {
   return venueBusinessHours({ operatingHours: raw }).byDay !== undefined;
 }
 
-/** The Operating Hours form's starting value: the venue's own hours, else the ones in use (Mon–Sat 9–6). */
+/**
+ * A stored list the Operating Hours form can show as it is: one row per
+ * known day name. Saved by the form, so chosen, even with every day unticked.
+ */
+function formHoursList(raw: string | null | undefined): any[] | null {
+  const list = storedHoursList(raw);
+  if (!list || list.length === 0) return null;
+  return list.every((row: any) => !!row && typeof row === "object" && DAY_NAMES.includes(String(row.day))) ? list : null;
+}
+
+/**
+ * Where the venue's opening hours stand:
+ *  - "own": it has hours of its own, and reply-time alerts count in them;
+ *  - "closed": it marked every day closed on purpose (events by appointment,
+ *    say). The form shows that as saved. Reply-time alerts still need open
+ *    hours to count in, so they use Mon–Sat 9am–6pm, and Settings says so;
+ *  - "unset": nothing saved, unreadable, or the old untouched 8am–10pm form
+ *    default nobody chose (OLD_FORM_DEFAULT_HOURS): Mon–Sat 9am–6pm.
+ */
+export function openingHoursState(raw: string | null | undefined): "own" | "closed" | "unset" {
+  if (hasOwnOpeningHours(raw)) return "own";
+  const list = formHoursList(raw);
+  return list && list.every((row: any) => !row.enabled) ? "closed" : "unset";
+}
+
+/**
+ * The Operating Hours form's starting value: the venue's saved hours as they
+ * are (every day closed included), else the ones in use (Mon–Sat 9–6).
+ */
 export function openingHoursForForm(raw: string | null | undefined): string {
-  return hasOwnOpeningHours(raw) ? raw! : JSON.stringify(UNSET_FORM_HOURS);
+  return hasOwnOpeningHours(raw) || formHoursList(raw) ? raw! : JSON.stringify(UNSET_FORM_HOURS);
 }
 
 /**
@@ -239,9 +269,10 @@ export function venueFormToSave<T extends { operatingHours?: string | null }>(fo
 /**
  * The venue's business hours: its opening hours (venue_settings.operatingHours,
  * [{ day: "Monday", enabled, start: "09:00", end: "18:00" }, …]) in its time
- * zone. No hours saved, none open, unreadable, or the old form default nobody
- * chose (OLD_FORM_DEFAULT_HOURS): Mon–Sat 9:00–18:00 in the venue's time
- * zone. A day that closes after midnight counts until midnight.
+ * zone. No hours saved, none open (every day closed on purpose included:
+ * there's no open time to count a reply in), unreadable, or the old form
+ * default nobody chose (OLD_FORM_DEFAULT_HOURS): Mon–Sat 9:00–18:00 in the
+ * venue's time zone. A day that closes after midnight counts until midnight.
  */
 export function venueBusinessHours(vs: { operatingHours?: string | null; timezone?: string | null } | null | undefined): BusinessHours {
   const timeZone = knownTimeZone(vs?.timezone) ?? DEFAULT_BUSINESS_HOURS.timeZone;
