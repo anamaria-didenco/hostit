@@ -26,6 +26,8 @@ import { venueUpdateErrors } from "@shared/settingsValidation";
 import { normaliseTaskPriority } from "@shared/taskFields";
 import { CHECKLIST_ITEM_MAX_CHARS, EVENT_CHECKLIST_CATEGORIES } from "@shared/eventChecklistEdit";
 import { publicVenue } from "./publicVenue";
+import { isPlatformOwner, platformOwnerVenue } from "./platformOwner";
+import { isSlugUniqueViolation, normaliseVenueSlug, slugTakenError, slugUsedByAnotherVenue } from "./venueSlug";
 import { enquiryEventInstant, isValidEnquiryDateInput, isWallTime } from "@shared/enquiryWallTime";
 import { ENQUIRY_LIMITS, sameEnquiryName } from "@shared/enquiryRules";
 import { IDEMPOTENT_SUBMIT_MS } from "@shared/enquiryTiming";
@@ -61,7 +63,7 @@ function withoutOldNbi<T extends object>(row: T): Omit<T, OldNbiField> {
   return out as Omit<T, OldNbiField>;
 }
 import {
-  getVenueSettings, upsertVenueSettings,
+  getVenueSettings, upsertVenueSettings, unusedVenueSlug,
   getEventSpaces, createEventSpace,
   getContacts, getContactById, createContact,
   getDb, getLeads, getLeadById, createLead, completePartialLead, updatePartialLeadContact, touchPartialLead, updateLeadStatus, updateLead, markLeadLost,
@@ -156,6 +158,8 @@ export const appRouter = router({
       user: opts.ctx.user ? { ...opts.ctx.user, passwordHash: undefined } : opts.ctx.user,
       isTeamMember: opts.ctx.isTeamMember,
       isStaff: opts.ctx.isStaff,
+      // Bar Franco's workspace (server/platformOwner.ts): shows its own tools.
+      isPlatformOwner: isPlatformOwner(opts.ctx.user),
     })),
     logout: publicProcedure.mutation(({ ctx }) => {
       const cookieOptions = getSessionCookieOptions(ctx.req);
@@ -329,33 +333,20 @@ export const appRouter = router({
       .mutation(async ({ input, ctx }) => {
         const data: Record<string, any> = { ...input };
         if (input.depositPercent !== undefined) data.depositPercent = input.depositPercent.toString();
-        // Normalise the embed slug to a URL-safe form and keep it unique across
-        // venues, so every venue owns a stable /enquire/<slug> URL that names it.
+        // Normalise the embed slug to a URL-safe form. A slug another venue
+        // already has is refused (its /enquire/<slug> link is theirs). An
+        // unchanged slug is never re-checked, so an old duplicate can't block
+        // the venue's other saves.
         if (typeof input.slug === "string") {
-          const base = input.slug
-            .toLowerCase().trim()
-            .replace(/[^a-z0-9]+/g, "-")
-            .replace(/^-+|-+$/g, "")
-            .slice(0, 60) || "venue";
-          let unique = base;
-          const { getDb } = await import("./db");
-          const { venueSettings } = await import("../drizzle/schema");
-          const { eq } = await import("drizzle-orm");
-          const db = await getDb();
-          if (db) {
-            for (let n = 2; n < 1000; n++) {
-              const clash = await db
-                .select({ ownerId: venueSettings.ownerId })
-                .from(venueSettings)
-                .where(eq(venueSettings.slug, unique))
-                .limit(1);
-              if (!clash[0] || clash[0].ownerId === ctx.user.id) break;
-              unique = `${base}-${n}`;
-            }
-          }
-          data.slug = unique;
+          const slug = normaliseVenueSlug(input.slug);
+          const current = await getVenueSettings(ctx.user.id);
+          if (slug !== current?.slug && await slugUsedByAnotherVenue(slug, ctx.user.id)) throw slugTakenError(slug);
+          data.slug = slug;
         }
-        const saved = await upsertVenueSettings(ctx.user.id, data);
+        const saved = await upsertVenueSettings(ctx.user.id, data).catch(err => {
+          if (isSlugUniqueViolation(err) && typeof data.slug === "string") throw slugTakenError(data.slug);
+          throw err;
+        });
         // A new "before the event" rule should cover events already booked
         // now, not at the next hourly sweep.
         if (input.automatedTaskRules !== undefined) {
@@ -429,14 +420,11 @@ export const appRouter = router({
         const result = await db.select().from(venueSettings).where(eq(venueSettings.slug, input.slug)).limit(1);
         return result[0] ? publicVenue(result[0]) : null;
       }),
+    // The venue for /enquire and /book with no slug: the platform owner's
+    // (Bar Franco), never "whichever row comes first". Null when there is none.
     getDefault: publicProcedure.query(async () => {
-      // Returns the first venue (single-venue system) for use on /enquire without a slug
-      const { getDb } = await import("./db");
-      const { venueSettings } = await import("../drizzle/schema");
-      const db = await getDb();
-      if (!db) return null;
-      const result = await db.select().from(venueSettings).limit(1);
-      return result[0] ? publicVenue(result[0]) : null;
+      const vs = await platformOwnerVenue();
+      return vs ? publicVenue(vs) : null;
     }),
 
     testEmail: protectedProcedure
@@ -4758,11 +4746,10 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         return { success: true };
       }),
 
-    // VenueFlowHQ's own marketing waitlist — the platform admin's, never a
-    // venue's. Without the role check every venue account could read every
-    // signup's name and email.
+    // VenueFlowHQ's own marketing waitlist: the platform owner's own login
+    // only. Every self-serve venue is role 'admin' too, so the role is no guard.
     list: protectedProcedure.query(async ({ ctx }) => {
-      if (ctx.user.role !== 'admin' || ctx.isTeamMember || ctx.isStaff || ctx.loginId) throw new TRPCError({ code: 'FORBIDDEN', message: 'Not available for this account' });
+      if (!isPlatformOwner(ctx.user) || ctx.isTeamMember || ctx.isStaff || ctx.loginId) throw new TRPCError({ code: 'FORBIDDEN', message: 'Not available for this account' });
       const { getDb } = await import('./db');
       const { waitlist } = await import('../drizzle/schema');
       const db = await getDb();
@@ -10388,7 +10375,7 @@ Return ONLY valid JSON.`;
           await db.update(venueSettings).set({ staffEmails: next, updatedAt: new Date() })
             .where(eq(venueSettings.ownerId, ctx.user.id));
         } else {
-          await db.insert(venueSettings).values({ ownerId: ctx.user.id, staffEmails: next });
+          await db.insert(venueSettings).values({ ownerId: ctx.user.id, slug: await unusedVenueSlug(`venue-${ctx.user.id}`, ctx.user.id), staffEmails: next });
         }
         return next;
       }),
@@ -10451,7 +10438,7 @@ Return ONLY valid JSON.`;
           await db.update(venueSettings).set({ staffEmails: next, updatedAt: new Date() })
             .where(eq(venueSettings.ownerId, ctx.user.id));
         } else {
-          await db.insert(venueSettings).values({ ownerId: ctx.user.id, staffEmails: next });
+          await db.insert(venueSettings).values({ ownerId: ctx.user.id, slug: await unusedVenueSlug(`venue-${ctx.user.id}`, ctx.user.id), staffEmails: next });
         }
         return { added, total: next.length, skippedDuplicates, skippedInvalid };
       }),

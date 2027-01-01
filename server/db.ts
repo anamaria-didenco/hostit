@@ -115,9 +115,25 @@ export async function upsertVenueSettings(ownerId: number, data: Partial<Omit<Ve
       await db.update(venueSettings).set(data).where(eq(venueSettings.ownerId, ownerId));
     }
   } else {
-    await db.insert(venueSettings).values({ ownerId, name: "My Venue", slug: "my-venue", ...data });
+    const slug = data.slug ?? await unusedVenueSlug(`venue-${ownerId}`, ownerId);
+    await db.insert(venueSettings).values({ ownerId, name: "My Venue", ...data, slug });
   }
   return getVenueSettings(ownerId);
+}
+
+/** `base`, or `base-2`, `base-3`… if another venue has it: a new settings row
+ *  must not share a slug (its /enquire/<slug> link) with another venue. */
+export async function unusedVenueSlug(base: string, ownerId: number): Promise<string> {
+  const db = await getDb();
+  if (!db) return base;
+  let slug = base;
+  for (let n = 2; n < 1000; n++) {
+    const [clash] = await db.select({ ownerId: venueSettings.ownerId }).from(venueSettings)
+      .where(and(eq(venueSettings.slug, slug), ne(venueSettings.ownerId, ownerId))).limit(1);
+    if (!clash) break;
+    slug = `${base}-${n}`;
+  }
+  return slug;
 }
 
 // ─── Event Spaces ─────────────────────────────────────────────────────────────

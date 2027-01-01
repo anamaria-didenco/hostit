@@ -467,6 +467,10 @@ async function startServer() {
   // button, the staff briefing email attachment, and the booking
   // download. Don't reintroduce a second staff PDF.
 
+  // Bar Franco's own tools, for the platform owner's workspace only (server/toolPages.ts).
+  const { registerToolPages } = await import("../toolPages");
+  registerToolPages(app, { authenticate: req => sdk.authenticateWithAccess(req) });
+
   // Serve uploaded files statically
   const uploadsDir = path.join(process.cwd(), "public", "uploads");
   if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });

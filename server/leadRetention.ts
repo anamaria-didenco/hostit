@@ -42,7 +42,8 @@ export async function resolveTemplateLinks(ownerId: number, lead: Pick<Lead, "id
   const [vs] = await db.select({ slug: venueSettings.slug, timezone: venueSettings.timezone })
     .from(venueSettings).where(eq(venueSettings.ownerId, ownerId)).limit(1);
   out.timeZone = vs?.timezone || "Pacific/Auckland";
-  out.enquiryFormLink = vs?.slug ? `${base}/enquire/${encodeURIComponent(vs.slug)}` : `${base}/enquire`;
+  // Never bare /enquire: that opens the platform owner's form, not this venue's.
+  out.enquiryFormLink = vs?.slug ? `${base}/enquire/${encodeURIComponent(vs.slug)}` : null;
 
   // Latest proposal — preferring one that has actually gone out over a draft.
   const props = await db.select({ publicToken: proposals.publicToken, status: proposals.status, depositNzd: proposals.depositNzd })

@@ -43,9 +43,9 @@ services:
         value: /opt/render/project/.cache/puppeteer
       - key: PUBLIC_BASE_URL      # used in email links etc.
         value: https://venueflowhq.com
-      - key: REPORT_EMAIL         # weekly pipeline report recipient
+      - key: REPORT_EMAIL         # weekly report recipient, Bar Franco's venue only
         value: anamaria@barfranco.nz
-      - key: DEPOSIT_PROMPT_EMAIL # "send the deposit" reminder recipient
+      - key: DEPOSIT_PROMPT_EMAIL # deposit reminder recipient, Bar Franco's venue only
         value: anamaria@barfranco.nz
       # ── Set these yourself in the Render dashboard (sync:false = kept out of git) ──
       - key: ADMIN_PASSWORD       # REQUIRED — your login password for the app

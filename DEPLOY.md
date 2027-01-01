@@ -36,8 +36,8 @@ runs DB migrations automatically on boot. **Push to `main` → Render auto-deplo
 | `ADMIN_PASSWORD` | ✅ **you set** | Your login password for the app |
 | `NODE_ENV` | ✅ (auto) | `production` |
 | `PUBLIC_BASE_URL` | recommended | `https://venueflowhq.com` |
-| `REPORT_EMAIL` | optional | `anamaria@barfranco.nz` (weekly report) |
-| `DEPOSIT_PROMPT_EMAIL` | optional | `anamaria@barfranco.nz` (deposit reminder) |
+| `REPORT_EMAIL` | optional | `anamaria@barfranco.nz` (weekly report). Used only for the platform owner's venue (Bar Franco) when it has no notification email; other venues' reports go to their own notification email or aren't sent. |
+| `DEPOSIT_PROMPT_EMAIL` | optional | `anamaria@barfranco.nz` (deposit reminder). Used only for the platform owner's venue; other venues use their own notification email. |
 | `REPORT_WEEKDAY` / `REPORT_HOUR` | optional | default Mon / 08 (NZ) |
 | `AI_INTEGRATIONS_OPENAI_API_KEY` + `_BASE_URL` | only for AI helpers | your OpenAI key + `https://api.openai.com/v1` |
 | `NBI_ALLOW_REAL_HOSTS` | leave unset on Render | VenueFlow only contacts Now Book It's platform API (live or test system) from the hosted server, where Render sets `RENDER=true`. Any other copy (a laptop, a local test server, even with `NODE_ENV=production`) refuses, unless this is `true`. For trying things out locally, run `pnpm nbi:fake` and set `NBI_PLATFORM_BASE_URL=http://127.0.0.1:5491` instead. |

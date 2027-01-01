@@ -7,9 +7,10 @@
  * need a deposit. Sent automatically every Monday ~8am NZ by an in-process
  * scheduler (startEnquiryReportScheduler), and on demand via reports.sendNow.
  *
- * Recipient: the venue's notification email (Settings → Venue), else the
- * REPORT_EMAIL env var, else the venue's own sending address. Never another
- * venue's address: with none of those, the report is skipped.
+ * Recipient: the venue's notification email (Settings → Venue). Only the
+ * platform owner's venue (Bar Franco) falls back to the REPORT_EMAIL env var,
+ * then its own sending address. Any other venue with no notification email
+ * gets no report (logged): the env address is Bar Franco's inbox.
  * Schedule overridable with REPORT_WEEKDAY (default "Mon") + REPORT_HOUR (8).
  * Never throws — failures are logged so they can't crash the server loop.
  */
@@ -20,6 +21,7 @@ import { leads, bookings, venueSettings } from "../drizzle/schema";
 import { eq } from "drizzle-orm";
 import { bookedLeadIds, isImportedBooking, isRealEnquiry, leadOutcome } from "../shared/conversion";
 import { publicBaseUrl } from "./publicUrl";
+import { isPlatformOwnerId } from "./platformOwner";
 import { leadLink } from "./notify";
 import { leadFollowUpState, leadLastActivityMs } from "../shared/followUp";
 import { awaitingVenue } from "../shared/needsReply";
@@ -36,10 +38,15 @@ function esc(s: any): string {
 function titleCase(s: string): string {
   return s.replace(/[_-]+/g, " ").replace(/\b\w/g, c => c.toUpperCase());
 }
-/** Exported for tests. Venue's notification inbox first, then the REPORT_EMAIL env var,
- *  then `ownAddress` (the venue's own SMTP address). Empty when none is known. */
-export function reportRecipients(notificationEmail: string | null | undefined, ownAddress?: string | null): string[] {
-  const raw = (notificationEmail ?? "").trim() || (process.env.REPORT_EMAIL ?? "").trim() || (ownAddress ?? "").trim();
+/** Exported for tests. The venue's notification inbox. Only for the platform
+ *  owner's venue, then the REPORT_EMAIL env var, then `ownAddress` (its own
+ *  SMTP address). Empty when none applies. */
+export function reportRecipients(
+  notificationEmail: string | null | undefined,
+  opts: { platformVenue: boolean; ownAddress?: string | null },
+): string[] {
+  const raw = (notificationEmail ?? "").trim()
+    || (opts.platformVenue ? (process.env.REPORT_EMAIL ?? "").trim() || (opts.ownAddress ?? "").trim() : "");
   return raw.split(/[,;]+/).map(s => s.trim()).filter(Boolean);
 }
 
@@ -241,9 +248,10 @@ export async function sendEnquiryReport(
     } as any);
     const fromName = vs.smtpFromName ?? vs.name ?? "VenueFlowHQ";
     const fromEmail = vs.smtpFromEmail ?? vs.smtpUser;
-    const recipients = reportRecipients(vs.notificationEmail, vs.smtpFromEmail || vs.smtpUser);
+    const platformVenue = await isPlatformOwnerId(ownerId);
+    const recipients = reportRecipients(vs.notificationEmail, { platformVenue, ownAddress: vs.smtpFromEmail || vs.smtpUser });
     if (recipients.length === 0) {
-      console.log(`[EnquiryReport:${opts.source}] owner ${ownerId} — no recipient configured, skip`);
+      console.log(`[EnquiryReport:${opts.source}] owner ${ownerId} — no notification email set, nothing sent`);
       return { sent: false, reason: "no_recipient" };
     }
 
