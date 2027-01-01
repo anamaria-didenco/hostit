@@ -20,6 +20,7 @@ import {
   packagesOnLines, previousLinesAfterEdit, savedPackageMenus, togglePackageOnLines,
 } from "../shared/proposalPackages";
 import { menuPackageErrors, packagePriceError } from "../shared/menuPackageForm";
+import { settingsPlace, settingsSearch } from "../client/src/lib/settingsAddress";
 
 describe("package line helpers", () => {
   const pkg = { type: "food", name: "Shared menu" };
@@ -161,6 +162,22 @@ describe("Settings › Menu & Catalogue has the package editor", () => {
     for (const dead of ["createMenuPackage", "updateMenuPackage", "deleteMenuPackage", "togglePackageActive", "setShowMenuForm"]) {
       expect(dashboard, dead).not.toContain(dead);
     }
+  });
+
+  it("?stab=packages lands on the packages card, though the address drops it at once", () => {
+    // The Settings address keeps only real sections, and Menu & Catalogue has
+    // one, so stab=packages is gone straight after the page opens (while the
+    // dashboard is still loading, before the editor draws).
+    expect(settingsSearch("?tab=settings&sub=menu&stab=packages", settingsPlace("menu", "catalogue"))).toBe("?tab=settings&sub=menu");
+    // So it is read once, as the page opens, not from the address on each draw.
+    expect(dashboard).toContain('const [openMenuPackages] = useState(_initSubTab === "menu" && _rawStab === "packages");');
+    expect(dashboard).not.toMatch(/const openMenuPackages\s*=/);
+    // The catalogue above loads after that and pushes the card down: the card
+    // is put back each time the page above it grows, until they move.
+    const editor = fs.readFileSync(path.resolve(__dirname, "../client/src/components/MenuPackagesEditor.tsx"), "utf8");
+    expect(editor).toContain("const observer = new ResizeObserver(place);");
+    expect(editor).toContain("observer.observe(card.parentElement ?? card);");
+    expect(editor).toContain('const userMoves = ["wheel", "touchstart", "pointerdown", "keydown"] as const;');
   });
 });
 

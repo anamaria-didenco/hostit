@@ -870,8 +870,11 @@ export default function Dashboard() {
     _initSubTab === "venue" && (["details","profile","spaces"] as const).includes(_rawStab as any) ? _rawStab as any : "details");
   // Menu & Catalogue shows the catalogue and the menu packages on one page;
   // ?stab=packages (the proposal builder's link) scrolls to the packages.
+  // Read once, as the page opens: the address is tidied straight after
+  // (packages isn't a section of its own, so useSettingsAddress drops it),
+  // and the editor only draws once the dashboard has loaded.
   const [menuSettingsSection, setMenuSettingsSection] = useState<"catalogue">("catalogue");
-  const openMenuPackages = _initSubTab === "menu" && _rawStab === "packages";
+  const [openMenuPackages] = useState(_initSubTab === "menu" && _rawStab === "packages");
   const [showCatalogAiPanel, setShowCatalogAiPanel] = useState(false);
   const [catalogAiText, setCatalogAiText] = useState("");
   const [catalogPdfLoading, setCatalogPdfLoading] = useState(false);

@@ -56,9 +56,31 @@ export default function MenuPackagesEditor({ scrollOnOpen = false }: { scrollOnO
 
   const { data: details } = trpc.menu.getPackage.useQuery({ id: editingId ?? 0 }, { enabled: !!editingId });
 
-  // ?sub=menu&stab=packages (the proposal builder's link) lands here.
+  // ?sub=menu&stab=packages (the proposal builder's link) lands here. The
+  // catalogue above is still loading then and pushes this card down, so it
+  // is put back at the top each time the page above it grows, for a few
+  // seconds or until they scroll, tap or press a key.
   useEffect(() => {
-    if (scrollOnOpen) requestAnimationFrame(() => cardRef.current?.scrollIntoView({ behavior: scrollBehavior(), block: "start" }));
+    const card = cardRef.current;
+    if (!scrollOnOpen || !card) return;
+    let frame = 0;
+    const place = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => card.scrollIntoView({ block: "start" }));
+    };
+    const observer = new ResizeObserver(place);
+    observer.observe(card.parentElement ?? card);
+    const userMoves = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    const stop = () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      for (const e of userMoves) window.removeEventListener(e, stop, true);
+    };
+    const timer = setTimeout(stop, 4000);
+    for (const e of userMoves) window.addEventListener(e, stop, { capture: true, passive: true });
+    place();
+    return stop;
   }, [scrollOnOpen]);
 
   // Fill the form once the package's details arrive (not on every refetch).
