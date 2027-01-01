@@ -7,7 +7,7 @@ import {
 } from "@shared/enquiryFilters";
 import { groupLane, type Lane } from "@shared/enquiryLane";
 import { trpc } from "@/lib/trpc";
-import { fillQuickReply, leftOutText, ownTemplates, quickReplyChoices, sendFailedText, unfilledPlaceholder, type QuickReplyDateState, type QuickTemplate } from "@/lib/quickReply";
+import { fillQuickReply, leftOutText, ownTemplates, quickReplyChoices, sendFailedText, unfilledPlaceholder, unfilledPlaceholderProblem, type QuickReplyDateState, type QuickTemplate } from "@/lib/quickReply";
 import type { VenueVarData } from "@/lib/templateVars";
 import { allShownSelected } from "@shared/bulkSelection";
 import MovedNote from "@/components/MovedNote";
@@ -357,10 +357,11 @@ export default function EnquiryListC(props: EnquiryListCProps) {
 
   const doSend = (lead: any, group: string) => {
     if (!draft.trim()) return;
-    const left = unfilledPlaceholder(draft);
-    if (left) { setSendProblem(`Replace ${left} with the real details, or take it out, before sending.`); return; }
     const tpl = [...choicesFor(group, replyCtx), ...ownList].find((t) => t.key === tplKey);
     const subject = tpl ? fillFor(tpl, lead, replyCtx).subject : `Your enquiry with ${venueName || "us"}`;
+    // Any [ … ] cue or {{placeholder}} left in the subject or the text.
+    const left = unfilledPlaceholder(`${subject}\n${draft}`);
+    if (left) { setSendProblem(unfilledPlaceholderProblem(left)); return; }
     // Keep the reply open until the send has worked: if it fails, the text
     // is still there and the reason shows under it.
     const req = replyReq.current;

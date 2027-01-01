@@ -4612,7 +4612,8 @@ export default function Dashboard() {
                       // has gone, and shows the problem (keeping the text) if not.
                       onSend={({ lead, subject, body }: any) => {
                         if (!lead.email) return Promise.reject(new Error('There is no email address on this enquiry. Add one from the enquiry first.'));
-                        return quickReplySend.mutateAsync({ to: lead.email, toName: `${lead.firstName ?? ''} ${lead.lastName ?? ''}`.trim() || undefined, subject, body, leadId: lead.id });
+                        // quickReply: the server refuses it too if a [ … ] cue is left in.
+                        return quickReplySend.mutateAsync({ to: lead.email, toName: `${lead.firstName ?? ''} ${lead.lastName ?? ''}`.trim() || undefined, subject, body, leadId: lead.id, quickReply: true });
                       }}
                       sending={quickReplySend.isPending}
                       emailReady={venueEmailReady}

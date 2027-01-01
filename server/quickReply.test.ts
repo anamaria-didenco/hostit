@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { eq } from "drizzle-orm";
-import { emailAccountReady, fillQuickReply, leftOutText, ownTemplates, quickReplyChoices, sendFailedText, unfilledPlaceholder, FIRST_REPLY } from "../client/src/lib/quickReply";
+import { emailAccountReady, fillQuickReply, leftOutText, ownTemplates, quickReplyChoices, sendFailedText, unfilledPlaceholder, unfilledPlaceholderProblem, FIRST_REPLY } from "../client/src/lib/quickReply";
 import { EMAIL_NOT_SET_UP } from "../shared/emailDelivery";
 import { STARTER_TEMPLATES } from "../shared/starterTemplates";
 import { quickReplyDate } from "./quickReply";
@@ -85,7 +85,16 @@ describe("quick reply: filling a template", () => {
   it("spots text that must not be sent as is", () => {
     expect(unfilledPlaceholder("Here: [your proposal link]")).toBe("[your proposal link]");
     expect(unfilledPlaceholder("Hi {{firstName}}")).toBe("{{firstName}}");
-    expect(unfilledPlaceholder("All good [see below]")).toBeNull();
+    // Any [ … ] made of words is a cue for the sender, not just a fixed list.
+    for (const cue of ["[Insert your name]", "[Name]", "[date]", "[ add menu link ]", "[Venue manager, phone]", "[ingoa o te wāhi]", "[Day 2: times TBC]"]) {
+      expect(unfilledPlaceholder(`Kind regards,\n${cue}`), cue).toBe(cue);
+    }
+    expect(unfilledPlaceholder("All good [see below]")).toBe("[see below]");
+    // Not cues: a footnote, a link written [text](address), an address or email.
+    for (const ok of ["See note [1].", "Our [menu](https://example.test/menu) is attached.", "[https://example.test/p]", "[events@example.test]", "[www.example.test]", "Plain text.", "[]"]) {
+      expect(unfilledPlaceholder(ok), ok).toBeNull();
+    }
+    expect(unfilledPlaceholderProblem("[Name]")).toBe("Replace [Name] with the real details, or take it out, before sending.");
   });
 });
 
@@ -245,6 +254,27 @@ d("quick reply context (DB)", () => {
     await db.update(proposals).set({ expiresAt: new Date(Date.now() - 86_400_000) } as any).where(eq(proposals.publicToken, `qr-v2-draft-${OWNER}`));
     const expired = await caller.leads.getQuickReplyContext({ leadId: l.id });
     expect(expired).toMatchObject({ proposalSent: false, links: { proposalLink: null, depositAmount: null } });
+  });
+
+  it("email.send refuses a quick reply with a [ … ] cue left in, but not an ordinary email", async () => {
+    const l = await newLead({ status: "contacted" });
+    const send = (body: string, quickReply?: boolean) =>
+      caller.email.send({ to: "quinn@example.test", subject: "Your enquiry", body, leadId: l.id, ...(quickReply ? { quickReply } : {}) });
+    await expect(send("Hi Quinn,\nKind regards,\n[Insert your name]", true)).rejects.toMatchObject({
+      code: "BAD_REQUEST", message: "Replace [Insert your name] with the real details, or take it out, before sending.",
+    });
+    await expect(send("Hi {{firstName}}", true)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    // The subject is checked too.
+    await expect(caller.email.send({ to: "quinn@example.test", subject: "About [event name]", body: "Hi Quinn", quickReply: true }))
+      .rejects.toMatchObject({ code: "BAD_REQUEST" });
+    // Without the flag (the full composer), brackets are the owner's call: this
+    // one only stops because the test venue has no email account set up.
+    await expect(send("Hi Quinn,\nKind regards,\n[Insert your name]")).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    // A clean quick reply gets as far as the email account too.
+    await expect(send("Hi Quinn,\nThanks for getting in touch.", true)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    // And the quick reply says why, keeping the text.
+    expect(sendFailedText({ message: "Replace [Insert your name] with the real details, or take it out, before sending.", data: { code: "BAD_REQUEST" } }))
+      .toBe("Your reply wasn't sent: Replace [Insert your name] with the real details, or take it out, before sending. It's still here, so you can try again.");
   });
 
   it("refuses another venue's enquiry", async () => {
