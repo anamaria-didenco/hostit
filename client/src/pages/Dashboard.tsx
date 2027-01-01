@@ -921,16 +921,16 @@ export default function Dashboard() {
     window.location.href = "/login";
   };
   type DashTab = "overview"|"enquiries"|"pipeline"|"calendar"|"menu"|"settings"|"tasks"|"reports"|"payments";
-  type SettingsSubTab = "venue"|"brand-pack"|"lead-form"|"integrations"|"menu"|"templates"|"email"|"staff-emails"|"automated-tasks"|"taxes"|"team"|"billing"|"group-settings"|"profile"|"email-settings"|"floor-plans"|"statuses"|"waitlist"|"follow-ups";
+  type SettingsSubTab = "venue"|"brand-pack"|"lead-form"|"integrations"|"menu"|"templates"|"email"|"staff-emails"|"automated-tasks"|"taxes"|"team"|"floor-plans"|"statuses"|"waitlist"|"follow-ups";
   // "expressbook" is left out on purpose: the feature is unfinished, so an
   // old ?tab=expressbook link falls back to the overview.
   // "contacts" and "expressbook" are gone: Contacts was an empty, unlinked
   // list (repeat clients show on their enquiries instead) and Express Book is
   // unfinished. Old links fall back to the overview.
   const DASH_TABS: readonly DashTab[] = ["overview","enquiries","pipeline","calendar","menu","settings","tasks","reports","payments"];
-  const SETTINGS_SUB_TABS: readonly SettingsSubTab[] = ["venue","brand-pack","lead-form","integrations","menu","templates","email","staff-emails","automated-tasks","taxes","team","group-settings","floor-plans","statuses","waitlist","follow-ups"];
-  // "profile" and "email-settings" are mock-ups whose buttons do nothing, so
-  // they're no longer reachable by URL (?sub=profile falls back to Venue).
+  const SETTINGS_SUB_TABS: readonly SettingsSubTab[] = ["venue","brand-pack","lead-form","integrations","menu","templates","email","staff-emails","automated-tasks","taxes","team","floor-plans","statuses","waitlist","follow-ups"];
+  // Any other ?sub= value (old mock-ups such as group-settings or profile)
+  // falls back to Venue.
   const isDashTab = (v: string | null): v is DashTab => v !== null && (DASH_TABS as readonly string[]).includes(v);
   const isSettingsSubTab = (v: string | null): v is SettingsSubTab => v !== null && (SETTINGS_SUB_TABS as readonly string[]).includes(v);
   const _qp = new URLSearchParams(window.location.search);
@@ -955,14 +955,18 @@ export default function Dashboard() {
   // Integrations: the "New API connection" button opens the key set-up form.
   const [newApiConnection, setNewApiConnection] = useState(0);
   const newApiConnectionRef = useRef<HTMLButtonElement>(null);
-  // A manager (or any non-account-manager) who lands on an owner-only sub-tab —
-  // e.g. a bookmarked ?sub=integrations — is moved to Venue, so the sidebar and
-  // the panel never disagree. The server refuses those calls regardless.
+  // A sub-tab this login can't open — an owner-only one for a manager (e.g. a
+  // bookmarked ?sub=integrations), the platform owner's Waitlist for anyone
+  // else, or an unknown value — is moved to Venue, so the sidebar and the
+  // panel never disagree and no URL shows a blank panel. The server refuses
+  // those calls regardless.
   useEffect(() => {
-    if (!canManageAccount && (settingsSubTab === "brand-pack" || settingsSubTab === "team" || settingsSubTab === "integrations")) {
+    const ownerOnly = settingsSubTab === "brand-pack" || settingsSubTab === "team" || settingsSubTab === "integrations";
+    const adminOnly = settingsSubTab === "waitlist";
+    if (!isSettingsSubTab(settingsSubTab) || (ownerOnly && !canManageAccount) || (adminOnly && !!user && user.role !== "admin")) {
       setSettingsSubTab("venue");
     }
-  }, [canManageAccount, settingsSubTab]);
+  }, [canManageAccount, settingsSubTab, user]);
   // A second URL param picks the section WITHIN a settings tab (Venue's
   // Spaces, Menu's catalogue), so a deep link like ?sub=venue&stab=spaces
   // lands on the right section instead of the tab's default.
@@ -4120,82 +4124,31 @@ export default function Dashboard() {
         <button onClick={() => setTab("overview" as any)} className="flex items-center pr-3 border-r border-border mr-2 flex-shrink-0 focus:outline-none">
           <img src="/logo-full.png" alt="VenueFlow" className="h-6 w-auto" />
         </button>
-        {/* Primary nav tabs — hidden on mobile (shown in bottom bar instead) */}
-        <div className="hidden md:flex items-center">
-          {[
-            { id: "overview", label: "Home" },
-            { id: "enquiries", label: "Enquiries" },
-            { id: "tasks", label: "Tasks" },
-            { id: "reports", label: "Reports" },
-          ].map(item => (
-            <button
-              key={item.id}
-              onClick={() => navTo(item.id)}
-              className={`h-14 px-4 font-inter text-sm transition-colors border-b-2 flex-shrink-0 relative ${
-                tab === item.id
-                  ? "text-primary border-primary font-semibold"
-                  : "text-muted-foreground border-transparent hover:text-foreground hover:border-input"
-              }`}
-            >
-              {item.label}
-              {item.id === "enquiries" && replyCount !== 0 && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 bg-red-700 text-white text-[11px] font-bold rounded-full flex items-center justify-center px-1 leading-none">
-                  {replyBadge(99)}
-                </span>
-              )}
-              {item.id === "tasks" && navOverdueTasks > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 bg-red-700 text-white text-[11px] font-bold rounded-full flex items-center justify-center px-1 leading-none">
-                  {tasksBadge(99)}
-                </span>
-              )}
-            </button>
-          ))}
-          {/* Settings */}
-          <button
-            onClick={() => setTab("settings" as any)}
-            className={`h-14 px-4 font-inter text-sm transition-colors border-b-2 flex-shrink-0 ${
-              tab === "settings"
-                ? "text-primary border-primary font-semibold"
-                : "text-muted-foreground border-transparent hover:text-foreground hover:border-input"
-            }`}
-          >
-            Settings
-          </button>
-        </div>
         {/* Mobile: current tab label */}
         {/* The name only shows where it fits whole (420px+); on narrower phones the
             bottom tab bar and the page title already say where you are, and a
             cut-off "Enquir…" helped no one. The empty box still pushes the
             buttons to the right edge. */}
-        <div className="md:hidden flex-1 min-w-0 text-center">
+        <div className="flex-1 min-w-0 text-center">
           <span className="hidden min-[420px]:block truncate font-inter text-sm font-semibold text-sage-dark">
             {tab === "overview" ? "Home" : tab === "enquiries" ? "Enquiries" : tab === "calendar" ? "Calendar" : tab === "payments" ? "Payments" : tab === "tasks" ? "Tasks" : tab === "reports" ? "Reports" : "Settings"}
           </span>
         </div>
-        {/* Spacer (desktop only) */}
-        <div className="hidden md:flex flex-1" />
-        {/* Right: venue name + avatar */}
-        <div className="flex items-center gap-1 md:gap-3 flex-shrink-0">
+        <div className="flex items-center gap-1 flex-shrink-0">
           {/* Alerts bell — one instance per viewport so browser alerts never double. Staff logins can't read alerts. */}
           <button onClick={() => setFinderOpen(true)} aria-label="Find an enquiry or event" title="Find"
-            className="md:hidden w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 transition-colors">
+            className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 transition-colors">
             <Search className="w-4 h-4 text-gray-500" aria-hidden="true" />
           </button>
           {!isStaff && (
             <button onClick={() => setInvoiceLauncherOpen(true)} aria-label="Send an invoice" title="Invoice"
-              className="md:hidden w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 transition-colors">
+              className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 transition-colors">
               <FileText className="w-4 h-4 text-gray-500" aria-hidden="true" />
             </button>
           )}
           {!isStaff && !isDesktop && <NotificationBell variant="light" onOpenLink={openAlertLink} side="bottom" align="end" />}
           {/* Hidden only on the very narrowest phones, where it would push Sign out off-screen. */}
           <div className="hidden min-[340px]:block"><ThemeSwitcher /></div>
-          <span className="font-inter text-stormy text-sm hidden md:block">{venueSettings?.name ?? "Your Venue"}</span>
-          {/* Initial badge: decoration only, so it is dropped on phones where the
-              six controls left no room and Sign out ended up off-screen. */}
-          <div className="hidden md:flex w-8 h-8 rounded-full bg-sage-green items-center justify-center font-inter text-white text-sm font-semibold">
-            {(user?.name ?? "U").charAt(0).toUpperCase()}
-          </div>
           <button onClick={() => { if (Date.now() - drawerClosedAt.current > 800) void handleSignOut(); }} aria-label="Sign out" title="Sign out"
             className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 transition-colors">
             <LogOut className="w-4 h-4 text-gray-500" aria-hidden="true" />
@@ -4233,15 +4186,6 @@ export default function Dashboard() {
           const indicator = isActive ? (
             <span className="absolute top-0 left-1/2 -translate-x-1/2 h-0.5 w-8 bg-primary rounded-full" aria-hidden="true" />
           ) : null;
-          if ((item as any).href) {
-            return (
-              <a key={item.id} href={(item as any).href} className={baseClass}>
-                {indicator}
-                {item.icon}
-                <span className="text-[12px] font-inter font-medium leading-none">{item.label}</span>
-              </a>
-            );
-          }
           return (
             <button
               key={item.id}
@@ -8134,23 +8078,6 @@ export default function Dashboard() {
 
                   {/* ── Xero (live) ── */}
                   <XeroSettingsCard />
-
-                  {/* ── Placeholder integrations ── */}
-                  {/* Hidden until built: these cards only fire toast.info('coming soon')
-                      and read as half-finished scaffolding. Gated behind `false`
-                      so they don't render; re-enable when the integrations ship. */}
-                  {false && [{name:'Google Calendar',desc:'Sync bookings to your Google Calendar automatically.',icon:'📅'},{name:'Xero',desc:'Export invoices and payments to Xero accounting.',icon:'💼'},{name:'Mailchimp',desc:'Add new contacts to your Mailchimp mailing list.',icon:'📧'},{name:'Zapier',desc:'Connect VenueFlowHQ to 5,000+ apps via Zapier webhooks.',icon:'⚡'}].map(i => (
-                    <div key={i.name} className="dante-card p-4 flex items-center justify-between">
-                      <div className="flex items-center gap-3">
-                        <span className="text-2xl">{i.icon}</span>
-                        <div>
-                          <div className="font-cormorant font-semibold text-base text-ink">{i.name}</div>
-                          <div className="font-dm text-xs text-ink/60">{i.desc}</div>
-                        </div>
-                      </div>
-                      <button onClick={() => toast.info('Integration coming soon')} className="font-bebas tracking-widest text-xs px-4 py-2 border border-gold/30 text-ink hover:bg-gold/10">COMING SOON</button>
-                    </div>
-                  ))}
                 </div>
                 </div>
               )}
@@ -8169,18 +8096,6 @@ export default function Dashboard() {
                     </div>
                     <span className="font-bebas text-sm text-forest bg-forest/10 px-3 py-1">15%</span>
                   </div>
-                  {/* Hidden until built: custom service fees only fire
-                      toast.info('coming soon'). Gated behind `false` so the row
-                      doesn't read as half-finished; re-enable when implemented. */}
-                  {false && (
-                  <div className="flex items-center justify-between py-3">
-                    <div>
-                      <div className="font-cormorant font-semibold text-ink">Service Fee</div>
-                      <div className="font-dm text-xs text-ink/60">Optional service charge added to proposals</div>
-                    </div>
-                    <button onClick={() => toast.info('Custom fees coming soon')} className="font-bebas tracking-widest text-xs px-3 py-1 border border-gold/30 text-ink hover:bg-gold/10">CONFIGURE</button>
-                  </div>
-                  )}
                 </div>
               </div>
               </div>
@@ -8705,94 +8620,6 @@ export default function Dashboard() {
                 </div>
                 );
               })()}
-
-              {/* Group Settings tab removed — panel was non-functional placeholder UI */}
-              {false && settingsSubTab === ("group-settings" as any) && (
-              <div className="max-w-3xl mx-auto space-y-6">
-                <h1 className="font-cormorant text-3xl font-semibold text-ink">Group Settings</h1>
-                {/* Automated Reminder Emails */}
-                <div className="bg-white border border-gray-200 rounded">
-                  <div className="flex items-center justify-between p-4 border-b border-gray-200">
-                    <h2 className="font-semibold text-gray-800">Automated Reminder Emails</h2>
-                    <button className="btn-forest text-cream text-xs font-bebas tracking-widest px-4 py-2">Add</button>
-                  </div>
-                  <table className="w-full">
-                    <thead><tr className="border-b border-gray-100">
-                      <th className="text-left p-3 text-xs font-medium text-gray-500">Name</th>
-                      <th className="text-left p-3 text-xs font-medium text-gray-500">Send When</th>
-                      <th className="text-left p-3 text-xs font-medium text-gray-500">Event Types</th>
-                      <th className="p-3"></th>
-                    </tr></thead>
-                    <tbody>
-                      {[{name:'Final Guest Count Reminder',when:'Off',type:'All Events'},{name:'Post-Event Feedback and Thank You',when:'Off',type:'All Events'},{name:'Remaining Balance Reminder',when:'Off',type:'All Events'}].map((row,i) => (
-                        <tr key={i} className="border-b border-gray-50 hover:bg-gray-50">
-                          <td className="p-3 text-sm text-gray-700">{row.name}</td>
-                          <td className="p-3 text-sm text-gray-500">{row.when}</td>
-                          <td className="p-3 text-sm text-gray-500">{row.type}</td>
-                          <td className="p-3 text-right"><button aria-label="Delete" className="text-red-400 hover:text-red-600"><Trash2 className="w-4 h-4" /></button></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {/* Template Emails */}
-                <div className="bg-white border border-gray-200 rounded">
-                  <div className="flex items-center justify-between flex-wrap gap-y-2 p-4 border-b border-gray-200">
-                    <h2 className="font-semibold text-gray-800">Template Emails</h2>
-                    <button className="btn-forest text-cream text-xs font-bebas tracking-widest px-4 py-2">Add</button>
-                  </div>
-                  <div className="p-3 text-xs text-gray-600 border-b border-gray-100">Name</div>
-                  {['Available - Pay Deposit','Available - Select Menu Items','Lead Follow Up','New Event Software Email','Not Available','Proposal Sent Follow Up'].map((name,i) => (
-                    <div key={i} className="flex items-center justify-between flex-wrap gap-y-2 p-3 border-b border-gray-50 hover:bg-gray-50">
-                      <span className="text-sm text-gray-700">{name}</span>
-                      <button aria-label="Delete" className="text-red-400 hover:text-red-600"><Trash2 className="w-4 h-4" /></button>
-                    </div>
-                  ))}
-                </div>
-                {/* Attachment Library */}
-                <div className="bg-white border border-gray-200 rounded">
-                  <div className="flex items-center justify-between p-4 border-b border-gray-200">
-                    <h2 className="font-semibold text-gray-800">Attachment Library</h2>
-                    <button className="btn-forest text-cream text-xs font-bebas tracking-widest px-4 py-2">Add</button>
-                  </div>
-                  <table className="w-full">
-                    <thead><tr className="border-b border-gray-100">
-                      <th className="text-left p-3 text-xs font-medium text-gray-500">Name</th>
-                      <th className="text-left p-3 text-xs font-medium text-gray-500">Date Added</th>
-                      <th className="text-left p-3 text-xs font-medium text-gray-500">Size</th>
-                    </tr></thead>
-                    <tbody><tr><td colSpan={3} className="p-6 text-center text-sm text-gray-600">No attachments yet</td></tr></tbody>
-                  </table>
-                </div>
-                {/* Reporting Settings */}
-                <div className="bg-white border border-gray-200 rounded p-4">
-                  <h2 className="font-semibold text-gray-800 mb-4">Reporting Settings</h2>
-                  <label htmlFor="set-revenue-basis" className="block text-xs text-gray-500 mb-1">Revenue projections based on</label>
-                  <select id="set-revenue-basis" className="w-full border border-gray-200 rounded p-2 text-sm text-gray-700">
-                    <option>Grand Total</option>
-                    <option>Subtotal</option>
-                  </select>
-                  <p className="text-xs text-gray-600 mt-2">Choose whether to calculate revenue projections based on the grand total or subtotal.</p>
-                </div>
-                {/* Event Types */}
-                <div className="bg-white border border-gray-200 rounded">
-                  <div className="flex items-center justify-between flex-wrap gap-y-2 p-4 border-b border-gray-200">
-                    <h2 className="font-semibold text-gray-800">Event Types</h2>
-                    <button className="btn-forest text-cream text-xs font-bebas tracking-widest px-4 py-2">Add</button>
-                  </div>
-                  {['Anniversary','Birthday','Catering','Corporate','Engagement','Graduation','Happy Hour','Holiday Party','Large Group','Non Profit','Rehearsal Dinner','Wedding'].map((type,i) => (
-                    <div key={i} className="flex items-center justify-between p-3 border-b border-gray-50 hover:bg-gray-50">
-                      <span className="text-sm text-gray-700">{type}</span>
-                      <button aria-label="Delete" className="text-red-400 hover:text-red-600"><Trash2 className="w-4 h-4" /></button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-              )}
-
-
-
-              {/* ── GROUP CONTACT FORM ──────────────────────────── */}
 
               {/* ── FLOOR PLANS ─────────────────────────────────── */}
               {settingsSubTab === "floor-plans" && (
