@@ -82,9 +82,11 @@ export interface EnquiryListCProps {
 }
 
 /** What the quick reply knows about an enquiry once the server has answered
- *  (leads.getQuickReplyContext): its links, and whether its date is free. */
+ *  (leads.getQuickReplyContext): its links (a proposal link only from one
+ *  that has been sent, never a draft), and whether its date is free. */
 type ReplyCtx = {
   links: Record<string, any> | null;
+  proposalSent?: boolean;
   date: { state: QuickReplyDateState; summary: string | null };
 };
 
@@ -307,7 +309,7 @@ export default function EnquiryListC(props: EnquiryListCProps) {
   // reply never promises a date that's taken or carries a "[link]" cue.
   const ownList = React.useMemo(() => ownTemplates(props.templates), [props.templates]);
   const choicesFor = (group: string, c: ReplyCtx | null) =>
-    quickReplyChoices(group, c?.date.state ?? "unsure", { proposalLink: !!c?.links?.proposalLink });
+    quickReplyChoices(group, c?.date.state ?? "unsure", { proposalLink: !!c?.proposalSent && !!c?.links?.proposalLink });
   const fillFor = (tpl: QuickTemplate, lead: any, c: ReplyCtx | null) =>
     fillQuickReply(tpl, { ...lead, holdUntil: c?.links?.holdUntil ?? lead.holdUntil }, { name: venueName, ...(props.venue ?? {}) }, c?.links ?? null);
   const applyTemplate = (tpl: QuickTemplate | undefined, lead: any, c: ReplyCtx | null) => {
@@ -330,7 +332,7 @@ export default function EnquiryListC(props: EnquiryListCProps) {
       applyTemplate(choicesFor(row.signal.group, c)[0] ?? ownList[0], lead, c);
     };
     utils.leads.getQuickReplyContext.fetch({ leadId: lead.id })
-      .then((r: any) => done({ links: r?.links ?? null, date: r?.date ?? { state: "unsure", summary: null } }))
+      .then((r: any) => done({ links: r?.links ?? null, proposalSent: !!r?.proposalSent, date: r?.date ?? { state: "unsure", summary: null } }))
       // No answer: no links (their lines are left out) and no promise about the date.
       .catch(() => done({ links: null, date: { state: "unsure", summary: null } }));
   };

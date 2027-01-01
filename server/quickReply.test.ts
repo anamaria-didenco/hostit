@@ -171,6 +171,31 @@ d("quick reply context (DB)", () => {
     expect(r.links.proposalLink).toContain(`/proposal/qr-${OWNER}`);
   });
 
+  it("never offers or fills in a draft proposal: only one that has been sent", async () => {
+    const db = (await getDb())!;
+    const l = await newLead({ eventDate: null, status: "contacted" });
+    await db.insert(proposals).values({ ownerId: OWNER, leadId: l.id, title: "Still a draft", publicToken: `qr-draft-${OWNER}`, status: "draft", depositNzd: "500" } as any);
+    const r = await caller.leads.getQuickReplyContext({ leadId: l.id });
+    expect(r.links.proposalLink).toBeNull();
+    expect(r.links.depositAmount).toBeNull();
+    expect(r.proposalSent).toBe(false);
+    // So the follow-up group offers "Checking in" only, and a template that
+    // uses the link leaves that line out instead of sending the draft.
+    const choices = quickReplyChoices("followup", r.date.state, { proposalLink: r.proposalSent && !!r.links.proposalLink });
+    expect(choices.map(t => t.name)).toEqual(["Checking in"]);
+    const filled = fillQuickReply(starter("Proposal follow-up"), { firstName: "Quinn" } as any, { name: "Quick Reply Venue" }, r.links as any);
+    expect(filled.body).not.toContain(`qr-draft-${OWNER}`);
+    expect(filled.body).not.toContain("/proposal/");
+    expect(filled.leftOut).toEqual(["proposal link"]);
+
+    // Once it's sent, it's offered and filled.
+    await db.update(proposals).set({ status: "sent" } as any).where(eq(proposals.publicToken, `qr-draft-${OWNER}`));
+    const after = await caller.leads.getQuickReplyContext({ leadId: l.id });
+    expect(after.proposalSent).toBe(true);
+    expect(after.links.proposalLink).toContain(`/proposal/qr-draft-${OWNER}`);
+    expect(quickReplyChoices("followup", after.date.state, { proposalLink: after.proposalSent })[0].name).toBe("Proposal follow-up");
+  });
+
   it("refuses another venue's enquiry", async () => {
     const db = (await getDb())!;
     const [other] = await db.insert(leads).values({ ownerId: OWNER + 1, firstName: "Other", email: "other@example.test", status: "new", source: "manual" }).returning();
