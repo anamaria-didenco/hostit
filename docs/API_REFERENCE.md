@@ -238,6 +238,7 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 ## contracts
 
 - **list** `query` _(auth)_ — input: `z.object({ bookingId: z.number().optional(), leadId: z.number().optional() })`
+- **get** `query` _(auth)_ — input: `z.object({ id: z.number() })`
 - **getByToken** `query` _(public)_ — input: `z.object({ token: z.string() })`
 - **create** `mutation` _(auth)_ — input: `z.object({ title: z.string(), body: z.string(), bookingId: z.number().optional(), leadId: z.number().optional(), clientName: z.string().optional(), clientEmail: z.string().optional(), expiresAt: z.number().optional(), })`
 - **send** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
@@ -313,6 +314,7 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 ## shiftRunsheets
 
 - **list** `?` _(auth)_
+- **get** `query` _(auth)_ — input: `z.object({ id: z.number() })`
 - **getByToken** `query` _(public)_ — input: `z.object({ token: z.string() })`
 - **create** `mutation` _(auth)_ — input: `z.object({ date: z.string().optional(), dutyManager: z.string().optional(), sections: z.record(z.string(), z.string().optional()).optional(), specials: z.string().optional(), budget: z.string().optional(), specialNotes: z.string().optional(), marketFish: z.string().optional(), thingsToPush: z.string().optional(), linke`
 - **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), date: z.string().optional().nullable(), dutyManager: z.string().optional().nullable(), sections: z.record(z.string(), z.string().optional()).optional().nullable(), specials: z.string().optional().nullable(), budget: z.string().optional().nullable(), specialNotes: z.string().optional().nullabl`

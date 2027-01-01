@@ -7039,6 +7039,18 @@ Return ONLY valid JSON.`;
         else if (input.leadId) conditions.push(eq(contracts.leadId, input.leadId));
         return db.select().from(contracts).where(and(...conditions)).orderBy(desc(contracts.createdAt));
       }),
+    get: protectedProcedure
+      .input(z.object({ id: z.number() }))
+      .query(async ({ ctx, input }) => {
+        const { getDb } = await import('./db');
+        const { contracts } = await import('../drizzle/schema');
+        const { eq, and } = await import('drizzle-orm');
+        const db = await getDb();
+        if (!db) throw new Error('DB not available');
+        const rows = await db.select().from(contracts).where(and(eq(contracts.id, input.id), eq(contracts.ownerId, ctx.user.id))).limit(1);
+        if (!rows[0]) throw new TRPCError({ code: 'NOT_FOUND', message: 'Not found' });
+        return rows[0];
+      }),
     getByToken: publicProcedure
       .input(z.object({ token: z.string() }))
       .query(async ({ input, ctx }) => {
@@ -8784,6 +8796,19 @@ Return ONLY valid JSON.`;
         .where(eq(shiftRunsheets.ownerId, ctx.user.id))
         .orderBy(desc(shiftRunsheets.date), desc(shiftRunsheets.createdAt));
     }),
+
+    get: protectedProcedure
+      .input(z.object({ id: z.number() }))
+      .query(async ({ ctx, input }) => {
+        const { getDb } = await import('./db');
+        const { shiftRunsheets } = await import('../drizzle/schema');
+        const { and, eq } = await import('drizzle-orm');
+        const db = await getDb();
+        if (!db) return null;
+        const [sr] = await db.select().from(shiftRunsheets)
+          .where(and(eq(shiftRunsheets.id, input.id), eq(shiftRunsheets.ownerId, ctx.user.id))).limit(1);
+        return sr ?? null;
+      }),
 
     getByToken: publicProcedure
       .input(z.object({ token: z.string() }))

@@ -1,9 +1,7 @@
 /**
- * Bar Franco's "Event menus · 2026" for the live catalogue.
+ * Bar Franco's "Event menus · 2026" reaches the live catalogue on deploy.
  *
- * Ran on boot for Bar Franco only, exactly once. It has been applied and no
- * longer runs on boot; the planner and apply step stay for their tests and
- * for seedDrinksCatalog (hasEventMenus2026). What it did:
+ * Runs on boot (after migrations), for Bar Franco only, exactly once:
  *   - upserts every 2026 food and drink item into Settings → Menu & Catalogue
  *     by name (case/accent-insensitive), fixing prices (excl. GST), wording,
  *     dietary tags, units and grouping;
@@ -13,7 +11,7 @@
  *     proposals, runsheets and BEOs still show what was sold.
  *
  * "Exactly once" is a `data_updates` row claimed in the same transaction as
- * the update. Once it exists the update never touches the venue's catalogue
+ * the update. Once it exists the job never touches the venue's catalogue
  * again, so later edits in Settings stick.
  *
  * Categories the PDF doesn't cover but says are on request (spirits) are left
@@ -21,7 +19,7 @@
  */
 import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "./db";
-import { dataUpdates, menuCategories, menuCategoryItems, menuPackages } from "../drizzle/schema";
+import { dataUpdates, menuCategories, menuCategoryItems, menuPackages, venueSettings } from "../drizzle/schema";
 import {
   eventMenus2026Catalogue, eventMenus2026Packages, KEEP_CATEGORY_RE,
   type CatalogueCategorySpec, type MenuPackageSpec,
@@ -265,4 +263,24 @@ export async function hasEventMenus2026(db: Db, ownerId: number): Promise<boolea
   const rows = await db.select({ id: dataUpdates.id }).from(dataUpdates)
     .where(and(eq(dataUpdates.ownerId, ownerId), eq(dataUpdates.key, EVENT_MENUS_2026_KEY))).limit(1);
   return rows.length > 0;
+}
+
+/** Boot entry point. Never throws. */
+export async function runEventMenus2026Backfill(): Promise<void> {
+  try {
+    const db = await getDb();
+    if (!db) return;
+    const venues = await db.select({
+      ownerId: venueSettings.ownerId, name: venueSettings.name, slug: venueSettings.slug,
+      email: venueSettings.email, website: venueSettings.website,
+    }).from(venueSettings);
+    const owners = Array.from(new Set(venues.filter(isBarFrancoVenue).map(v => v.ownerId)));
+    if (owners.length === 0) { console.log("[EventMenus2026] no Bar Franco venue found — nothing to do"); return; }
+    for (const ownerId of owners) {
+      const res = await applyEventMenus2026(db, ownerId);
+      if (res.status === "applied") console.log(`[EventMenus2026] owner ${ownerId}: applied`, JSON.stringify(res.summary));
+    }
+  } catch (err: any) {
+    console.error("[EventMenus2026] update failed:", err?.message ?? err);
+  }
 }
