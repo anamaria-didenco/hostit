@@ -326,6 +326,7 @@ export default function CsvImportModal({ onClose, onImported, timeZone }: Props)
                 <p>{dateRules.order === "mdy"
                   ? "This file puts the month first (like 12/25/2027), so 3/4/2027 is read as 4 March 2027."
                   : "Dates are read day first, so 3/4/2027 is 3 April 2027."} Check the Event Date column below.</p>
+                <p>No automatic follow-up email goes to a client whose event date has already passed.</p>
               </div>
               {unusableDates > 0 && (
                 <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-sm text-amber-900 flex gap-2">
@@ -334,7 +335,7 @@ export default function CsvImportModal({ onClose, onImported, timeZone }: Props)
                     {dateRules.mixed
                       ? `${unusableDates} ${unusableDates === 1 ? "date" : "dates"} can't be used: either unreadable, or this file writes dates both ways round (like 25/12/2027 and 12/25/2027), so 3/4/2027 could be two different days.`
                       : `${unusableDates} ${unusableDates === 1 ? "date" : "dates"} couldn't be read.`}
-                    {" "}{unusableDates === 1 ? "That row comes" : "Those rows come"} in with no date and a note quoting what the file had, and never as a confirmed event. Fix the file and import again if you'd rather.
+                    {" "}{unusableDates === 1 ? "That row comes" : "Those rows come"} in with no date and a note quoting what the file had, and never as a confirmed event. As {unusableDates === 1 ? "it" : "they"} may be past events, automatic follow-up emails are stopped for {unusableDates === 1 ? "it" : "them"} if {unusableDates === 1 ? "it's" : "they're"} Contacted, Proposal Sent or Negotiating. Fix the file and import again if you'd rather.
                   </span>
                 </div>
               )}

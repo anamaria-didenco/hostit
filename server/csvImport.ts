@@ -10,7 +10,10 @@
  * never as a Confirmed enquiry with no event behind it. Those rows (and rows
  * on hold) have their automatic follow-up emails stopped: Negotiating is one
  * of the statuses the "still thinking about it?" email goes to, and a client
- * whose booking was confirmed elsewhere mustn't get it.
+ * whose booking was confirmed elsewhere mustn't get it. So do open rows whose
+ * date couldn't be read, which may well be past events. A row whose date has
+ * passed gets no automatic email anyway (server/followUpSchedule.ts), which
+ * is what keeps an imported history quiet.
  *
  * Dates are read by shared/importDate.ts: day first as in New Zealand (unless
  * the file shows it puts the month first), in the venue's time zone. A date
@@ -47,11 +50,16 @@ export type ImportPlan = {
   makeEvent: boolean;
   /** Said on the enquiry (internal notes) when the row couldn't come in as given. */
   note: string | null;
-  /** Stop its automatic follow-up emails (a Confirmed or on-hold row that came in as Negotiating). */
+  /**
+   * Stop its automatic follow-up emails: a Confirmed or on-hold row that came
+   * in as Negotiating, or an open row whose date couldn't be read.
+   */
   pauseFollowUps: boolean;
 };
 
 const EVENT_STATUSES = new Set(["booked", "finished"]);
+/** The statuses the automatic follow-up emails chase (server/followUpSchedule.ts). */
+const CHASED_STATUSES = new Set(["contacted", "proposal_sent", "negotiating"]);
 const FALLBACK = "negotiating";
 /** Said on every row that came in as Negotiating instead of Confirmed or on hold. */
 export const FOLLOW_UPS_STOPPED_NOTE =
@@ -104,8 +112,17 @@ export function planImportRow(
   const dateProblem = importDateProblem(read);
 
   if (!EVENT_STATUSES.has(status)) {
-    const dateNote = dateProblem ? `${dateProblem[0].toUpperCase()}${dateProblem.slice(1)}, so it came in with no date.` : null;
-    return { status, spaceName, eventDate, makeEvent: false, note: [note, dateNote].filter(Boolean).join(" ") || null, pauseFollowUps };
+    // An open row with a date we couldn't read may be a past event: no
+    // automatic email until someone has looked at it.
+    const pauseForDate = !!dateProblem && CHASED_STATUSES.has(status) && !pauseFollowUps;
+    const dateNote = dateProblem
+      ? `${dateProblem[0].toUpperCase()}${dateProblem.slice(1)}, so it came in with no date.${pauseForDate ? ` ${FOLLOW_UPS_STOPPED_NOTE}` : ""}`
+      : null;
+    return {
+      status, spaceName, eventDate, makeEvent: false,
+      note: [note, dateNote].filter(Boolean).join(" ") || null,
+      pauseFollowUps: pauseFollowUps || pauseForDate,
+    };
   }
 
   const problems = [

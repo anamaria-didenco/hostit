@@ -57,9 +57,23 @@ describe("planImportRow", () => {
   });
 
   it("keeps an unreadable date out and says so, quoting the file", () => {
-    const p = planImportRow({ status: "contacted", eventDate: "25/13/27" }, SPACES, KEYS);
-    expect(p).toMatchObject({ status: "contacted", eventDate: null, pauseFollowUps: false });
+    const p = planImportRow({ status: "new", eventDate: "25/13/27" }, SPACES, KEYS);
+    expect(p).toMatchObject({ status: "new", eventDate: null, pauseFollowUps: false });
     expect(p.note).toBe(`The date "25/13/27" couldn't be read, so it came in with no date.`);
+  });
+
+  it("stops follow-up emails on an open row whose date couldn't be read: it may be a past event", () => {
+    for (const status of ["contacted", "proposal_sent", "negotiating"]) {
+      const p = planImportRow({ status, eventDate: "25/13/27" }, SPACES, KEYS);
+      expect(p, status).toMatchObject({ status, eventDate: null, pauseFollowUps: true });
+      expect(p.note).toBe(`The date "25/13/27" couldn't be read, so it came in with no date. ${FOLLOW_UPS_STOPPED_NOTE}`);
+    }
+    // A readable date, or none at all, keeps them; a hold says it only once.
+    expect(planImportRow({ status: "contacted", eventDate: "3-Apr-2027" }, SPACES, KEYS).pauseFollowUps).toBe(false);
+    expect(planImportRow({ status: "contacted" }, SPACES, KEYS).pauseFollowUps).toBe(false);
+    const held = planImportRow({ status: "tentative", eventDate: "TBC" }, SPACES, KEYS);
+    expect(held.pauseFollowUps).toBe(true);
+    expect(held.note!.split(FOLLOW_UPS_STOPPED_NOTE)).toHaveLength(2);
   });
 
   it("never makes an event from a date that could be two days", () => {
@@ -92,6 +106,16 @@ describe("planImportRow", () => {
     const ordinary = planImportRow({ status: "negotiating" }, SPACES, KEYS);
     expect(ordinary.pauseFollowUps).toBe(false);
     expect(steps(ordinary).map(s => s.key)).toEqual(["quiet_lead"]);
+    // ...but not once its event date has passed, as when moving history across.
+    const past = planImportRow({ status: "proposal_sent", eventDate: "15/03/2025" }, SPACES, KEYS);
+    expect(past.pauseFollowUps).toBe(false);
+    const stepsFor = (eventDate: Date | null) => planLeadSteps({
+      id: 1, status: past.status, email: "past-client@example.test", source: "csv_import", internalNotes: past.note,
+      createdAt: created, firstResponseAt: null, lastInboundAt: null, lastStaffEmailAt: null, lastActivityAt: null,
+      followUpsPaused: past.pauseFollowUps, eventDate,
+    }, [], [], settings, later);
+    expect(stepsFor(past.eventDate)).toEqual([]);
+    expect(stepsFor(new Date("2027-06-01T00:00:00Z")).map(s => s.key)).toEqual(["quiet_lead"]);
   });
 
   it("reads cancelled as Lost, a hold as Negotiating, and an unknown status as New, each with a note", () => {
@@ -170,5 +194,39 @@ d("leads.bulkCreate (DB)", () => {
     const eve = evs.find(e => e.leadId === by("Eve").id)!;
     expect(eve).toMatchObject({ status: "confirmed", spaceName: "Long Room" });
     expect(new Date(eve.eventDate as any).toISOString()).toBe("2027-11-06T00:00:00.000Z");
+  });
+
+  it("sends no automatic follow-up to an imported row whose event date has passed", async () => {
+    const db = (await getDb())!;
+    const importedAt = new Date();
+    // The quiet-lead check-in was switched on yesterday; imported rows are newer than that.
+    await db.update(venueSettings).set({
+      followUpSequences: { quiet_lead: { enabled: true, enabledAt: new Date(importedAt.getTime() - 86_400_000).toISOString(), delay: 14 } } as any,
+    }).where(eq(venueSettings.ownerId, OWNER));
+    const r = await caller.leads.bulkCreate([
+      { firstName: "Gus", email: "gus@example.test", status: "proposal_sent", eventDate: "15/03/2025" },
+      { firstName: "Hana", email: "hana@example.test", status: "negotiating", eventDate: "20/06/2024" },
+      { firstName: "Ivo", email: "ivo@example.test", status: "negotiating", eventDate: "15-Aug-2099" },
+      { firstName: "Jo", email: "jo@example.test", status: "contacted", eventDate: "sometime in spring" },
+    ]);
+    expect(r).toMatchObject({ imported: 4, events: 0, errors: [] });
+    const rows = await db.select().from(leads).where(eq(leads.ownerId, OWNER));
+    const by = (n: string) => rows.find(l => l.firstName === n)!;
+    const { leadFollowUpOutlook } = await import("./followUpSequences");
+    const inFifteenDays = new Date(importedAt.getTime() + 15 * 86_400_000);
+    const outlook = (n: string) => leadFollowUpOutlook(OWNER, by(n).id, inFifteenDays);
+
+    // Past events: nothing planned, and the drawer says why.
+    for (const n of ["Gus", "Hana"]) {
+      expect(by(n).followUpsPaused, n).toBe(false);
+      expect(await outlook(n), n).toMatchObject({ anyEnabled: true, paused: false, datePassed: true, next: null });
+    }
+    // A future event still gets its check-in.
+    expect(by("Ivo").eventDate?.toISOString()).toBe("2099-08-15T00:00:00.000Z");
+    expect((await outlook("Ivo"))?.next).toMatchObject({ key: "quiet_lead" });
+    // A date that couldn't be read may be a past event too: stopped, and the note says so.
+    expect(by("Jo")).toMatchObject({ followUpsPaused: true, eventDate: null });
+    expect(by("Jo").internalNotes).toContain(FOLLOW_UPS_STOPPED_NOTE);
+    expect(await outlook("Jo")).toMatchObject({ paused: true, next: null });
   });
 });

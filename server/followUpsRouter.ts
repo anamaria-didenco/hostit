@@ -121,6 +121,7 @@ export const followUpsRouter = router({
         followUps: {
           anyEnabled: outlook.anyEnabled,
           paused: outlook.paused,
+          datePassed: outlook.datePassed,
           sentCount: outlook.sentCount,
           next: outlook.next,
         },

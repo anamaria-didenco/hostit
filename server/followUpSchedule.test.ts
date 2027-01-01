@@ -183,6 +183,17 @@ describe("across sequences", () => {
   it("nothing at all without an email address", () => {
     expect(planLeadSteps(lead({ email: "" }), [], [], on("quiet_lead"), at(40))).toEqual([]);
   });
+
+  it("nothing at all once the event date has passed (the enquiry can't be won any more)", () => {
+    const all = on("enquiry_no_reply", "proposal_viewed", "proposal_expiring", "quiet_lead");
+    // Would be due: the no-reply nudge on day 4, the quiet-lead check-in on day 15.
+    expect(planLeadSteps(lead({ eventDate: at(30) }), [], [], all, at(5)).map(x => x.key)).toEqual(["enquiry_no_reply", "quiet_lead"]);
+    expect(planLeadSteps(lead({ eventDate: at(3) }), [], [], all, at(5))).toEqual([]);
+    const viewed = proposal({ status: "viewed", expiresAt: at(20) });
+    expect(planLeadSteps(lead({ status: "proposal_sent", eventDate: at(2) }), [viewed], [], all, at(5))).toEqual([]);
+    // An event later today (or within the day's margin) hasn't passed yet.
+    expect(planLeadSteps(lead({ eventDate: at(4.5) }), [], [], all, at(5)).map(x => x.key)).toContain("quiet_lead");
+  });
 });
 
 describe("renderFollowUpEmail", () => {

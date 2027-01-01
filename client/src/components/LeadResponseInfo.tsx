@@ -70,6 +70,7 @@ export function LeadResponseInfo({ leadId, onOpenSettings, readOnly }: {
         <span>
           <span className="font-semibold">Automatic follow-ups:</span>{" "}
           {fu.paused ? "stopped for this enquiry"
+            : fu.datePassed && fu.anyEnabled ? "none, as the event date has passed"
             : fu.next ? `${fu.next.label} ${new Date(fu.next.dueAt).getTime() <= now ? "due now" : `on ${fmtDay(fu.next.dueAt)}`}`
             : fu.anyEnabled ? "nothing scheduled"
             : "off"}
@@ -80,7 +81,7 @@ export function LeadResponseInfo({ leadId, onOpenSettings, readOnly }: {
             Turn back on
           </button>
         )}
-        {!readOnly && !fu.paused && fu.anyEnabled && (
+        {!readOnly && !fu.paused && fu.anyEnabled && !fu.datePassed && (
           <button type="button" onClick={() => setPaused.mutate({ leadId, paused: true })} disabled={setPaused.isPending}
             className="font-semibold text-sage-green underline underline-offset-2 rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50">
             Stop for this lead
