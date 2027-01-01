@@ -14,7 +14,7 @@ import { DRINKS_MENU, DRINKS_BY_KEY, drinkPriceLabel, selectedDrinkItems } from 
 import { SHARED_MENU_SECTIONS, selectedSharedMenuSections } from "@shared/proposalSharedMenu";
 import { catalogueDefaultQty, catalogueLineDescription, cataloguePriceLabel } from "@shared/menuCatalogue";
 import { toLocalDateInput } from "@/lib/dateTime";
-import { duplicatePackageLines, isPackageLine, packageLineDescription, packageNameFromLine, withoutDuplicatePackageLines } from "@shared/proposalPackages";
+import { duplicatePackageLines, isPackageLine, lineIsPackage, packageLineDescription, packageNameFromLine, withoutDuplicatePackageLines } from "@shared/proposalPackages";
 import { isProposalLocked, proposalMoney } from "@shared/proposalTotals";
 import { percentError } from "@shared/settingsValidation";
 import { GST_PERCENT } from "@shared/gst";
@@ -134,8 +134,9 @@ export default function ProposalBuilder() {
     }
   };
 
-  // Menu packages
-  const { data: menuPackages } = trpc.menu.listPackages.useQuery(undefined, { enabled: !!user });
+  // Menu packages (Settings › Menu & Catalogue). Deleted ones come too, so
+  // one already on this proposal is still recognised; they aren't offered.
+  const { data: menuPackages } = trpc.menu.listPackages.useQuery({ includeArchived: true }, { enabled: !!user });
   const [menuSectionOpen, setMenuSectionOpen] = useState(true);
 
   // ── Live food + drink catalogue (kept in sync as menus are updated) ───────
@@ -261,19 +262,22 @@ export default function ProposalBuilder() {
   // the line straight away (so the total updates as you pick) and unpicking
   // removes it. Saving used to append picked packages to lines that already
   // held them, so a package could be charged twice.
+  // A renamed package still matches a line sent under its old name.
+  const packageOnProposal = (p: { type?: string | null; name: string; previousLines?: unknown }) =>
+    lineItems.some(li => lineIsPackage(p, li.description));
   const selectedMenuPackageIds = (menuPackages ?? [])
-    .filter(p => lineDescriptions.has(packageLineDescription(p)))
+    .filter(p => packageOnProposal(p))
     .map(p => p.id);
   const toggleMenuPackage = (id: number) => {
     const pkg = (menuPackages ?? []).find(p => p.id === id);
     if (!pkg) return;
     const description = packageLineDescription(pkg);
-    if (lineDescriptions.has(description)) {
-      setLineItems(prev => prev.filter(li => li.description !== description));
+    if (packageOnProposal(pkg)) {
+      setLineItems(prev => prev.filter(li => !lineIsPackage(pkg, li.description)));
     } else {
       // A second menu of the same kind is almost always an alternative
       // ("Shared Franco or Tutto Franco"), so offer them as a choice.
-      const sameKind = (menuPackages ?? []).some(p => p.id !== pkg.id && p.type === pkg.type && lineDescriptions.has(packageLineDescription(p)));
+      const sameKind = (menuPackages ?? []).some(p => p.id !== pkg.id && p.type === pkg.type && packageOnProposal(p));
       if (sameKind && !menuChoice) {
         setMenuChoice(true);
         toast.info("Menus offered as options — each gets its own price, and the client picks one.");
@@ -281,8 +285,8 @@ export default function ProposalBuilder() {
       addPricingLine(description, covers || 1, pkg.pricePerHead ? Number(pkg.pricePerHead) : 0);
     }
   };
-  // Retired packages stay on file for past events but aren't offered.
-  const offeredPackages = (menuPackages ?? []).filter(p => p.isActive || selectedMenuPackageIds.includes(p.id));
+  // Retired and deleted packages stay on file for past events but aren't offered.
+  const offeredPackages = (menuPackages ?? []).filter(p => (p.isActive && !p.archivedAt) || selectedMenuPackageIds.includes(p.id));
   // Proposals saved before the fix can hold a package twice.
   const doubledPackages = duplicatePackageLines(lineItems);
   // Packages are priced per head: keep their quantity on the guest count, as
@@ -879,7 +883,9 @@ export default function ProposalBuilder() {
                   <div className="text-center py-6 border-2 border-dashed border-border">
                     <ChefHat className="w-8 h-8 text-muted-foreground/30 mx-auto mb-2" />
                     <p className="font-dm text-sm text-muted-foreground">No menu packages yet.</p>
-                    <p className="font-dm text-xs text-muted-foreground mt-1">This venue has no menu packages set up. Add what you're offering as line items under Pricing below.</p>
+                    <p className="font-dm text-xs text-muted-foreground mt-1">
+                      Set up your set menus in <Link href="/dashboard?tab=settings&sub=menu&stab=packages" className="underline underline-offset-2 text-primary">Settings › Menu &amp; Catalogue</Link>, or add what you're offering as lines under Pricing below.
+                    </p>
                   </div>
                 ) : (
                   <div className="space-y-3">

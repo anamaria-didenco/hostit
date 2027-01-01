@@ -611,6 +611,12 @@ export const menuPackages = pgTable("menu_packages", {
   pdfUrl: varchar("pdfUrl", { length: 500 }),
   pdfName: varchar("pdfName", { length: 255 }),
   isActive: boolean("isActive").default(true).notNull(),
+  // Pricing-line texts this package had before a rename or a change of kind
+  // (shared/proposalPackages.ts packageLines), so old proposals still match it.
+  previousLines: json("previousLines").$type<string[]>(),
+  // Set when the package is deleted in Settings: hidden there and off new
+  // proposals, but kept so proposals and BEOs that have it still show it.
+  archivedAt: timestamp("archivedAt"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().notNull(),
 });
@@ -628,6 +634,9 @@ export const menuItems = pgTable("menu_items", {
   category: varchar("category", { length: 100 }),
   portionSize: varchar("portionSize", { length: 100 }),
   sortOrder: integer("sortOrder").default(0).notNull(),
+  // The Menu & Catalogue item (menu_category_items.id) this was picked from
+  // in the package editor. Null on rows from before the editor.
+  catalogueItemId: integer("catalogueItemId"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
 export type MenuItem = typeof menuItems.$inferSelect;

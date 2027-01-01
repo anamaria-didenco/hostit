@@ -54,6 +54,7 @@ import NowBookItConnection from "@/components/NowBookItConnection";
 import NbiEventPanel, { NbiEventNotice, nbiPanelId } from "@/components/NbiEventPanel";
 import FloorPlanEditor, { type CanvasData } from "@/components/FloorPlanEditor";
 import EventSpendSection from "@/components/EventSpendSection";
+import MenuPackagesEditor from "@/components/MenuPackagesEditor";
 import XeroPushModal from "@/components/XeroPushModal";
 import InvoiceLauncher, { type InvoiceTarget } from "@/components/InvoiceLauncher";
 import { NewInvoiceDialog } from "@/components/NewInvoiceDialog";
@@ -864,8 +865,10 @@ export default function Dashboard() {
   const _rawStab = _qp.get('stab');
   const [venueSettingsSection, setVenueSettingsSection] = useState<"details"|"profile"|"spaces">(
     _initSubTab === "venue" && (["details","profile","spaces"] as const).includes(_rawStab as any) ? _rawStab as any : "details");
-  const [menuSettingsSection, setMenuSettingsSection] = useState<"packages"|"catalogue">(
-    _initSubTab === "menu" && (["packages","catalogue"] as const).includes(_rawStab as any) ? _rawStab as any : "catalogue");
+  // Menu & Catalogue shows the catalogue and the menu packages on one page;
+  // ?stab=packages (the proposal builder's link) scrolls to the packages.
+  const [menuSettingsSection, setMenuSettingsSection] = useState<"catalogue">("catalogue");
+  const openMenuPackages = _initSubTab === "menu" && _rawStab === "packages";
   const [showCatalogAiPanel, setShowCatalogAiPanel] = useState(false);
   const [catalogAiText, setCatalogAiText] = useState("");
   const [catalogPdfLoading, setCatalogPdfLoading] = useState(false);
@@ -2790,12 +2793,8 @@ export default function Dashboard() {
   });
   const getBeoTokenMutation = trpc.bookings.getOrCreateBeoToken.useMutation();
 
-  // Menu packages
-  const { data: menuPackages, refetch: refetchMenuPackages } = trpc.menu.listPackages.useQuery(undefined, { enabled: !!user?.id });
-  const [menuForm, setMenuForm] = useState({ name: "", type: "food" as "food"|"beverages"|"food_and_beverages", description: "", pricePerHead: "", customPriceLabel: "", chefNotes: "", pdfUrl: "", pdfName: "" });
-  const [menuPdfUploading, setMenuPdfUploading] = useState(false);
-  const [showMenuForm, setShowMenuForm] = useState(false);
-  const [editingPackageId, setEditingPackageId] = useState<number|null>(null);
+  // Menu packages (edited in Settings › Menu & Catalogue, MenuPackagesEditor)
+  const { data: menuPackages } = trpc.menu.listPackages.useQuery(undefined, { enabled: !!user?.id });
 
   // Email compose state
   const [showEmailModal, setShowEmailModal] = useState(false);
@@ -3148,19 +3147,6 @@ export default function Dashboard() {
     onError: (err) => toast.error(err.message || "Failed to send email"),
   });
 
-  const createMenuPackage = trpc.menu.createPackage.useMutation({
-    onSuccess: () => { refetchMenuPackages(); setShowMenuForm(false); setMenuForm({ name: "", type: "food", description: "", pricePerHead: "", customPriceLabel: "", chefNotes: "", pdfUrl: "", pdfName: "" }); toast.success("Menu package added!"); },
-    onError: () => toast.error("Failed to add menu package"),
-  });
-  const updateMenuPackage = trpc.menu.updatePackage.useMutation({
-    onSuccess: () => { refetchMenuPackages(); setEditingPackageId(null); setShowMenuForm(false); setMenuForm({ name: "", type: "food", description: "", pricePerHead: "", customPriceLabel: "", chefNotes: "", pdfUrl: "", pdfName: "" }); toast.success("Package updated!"); },
-    onError: () => toast.error("Failed to update package"),
-  });
-  const deleteMenuPackage = trpc.menu.deletePackage.useMutation({
-    onSuccess: () => { refetchMenuPackages(); toast.success("Package deleted"); },
-    onError: () => toast.error("Failed to delete package"),
-  });
-
   // Checklist templates
   const { data: checklistTemplates, refetch: refetchChecklistTemplates } = trpc.checklists.listTemplates.useQuery(undefined, { enabled: isAuthenticated });
   const createChecklistTemplate = trpc.checklists.createTemplate.useMutation({
@@ -3235,10 +3221,6 @@ export default function Dashboard() {
   const toggleCatalogItemAvailable = trpc.menuCatalog.updateItem.useMutation({
     onSuccess: () => refetchCatalogItems(),
     onError: () => toast.error("Couldn't update that item"),
-  });
-  const togglePackageActive = trpc.menu.updatePackage.useMutation({
-    onSuccess: () => refetchMenuPackages(),
-    onError: () => toast.error("Couldn't update that package"),
   });
   const updateCatalogItem = trpc.menuCatalog.updateItem.useMutation({
     onSuccess: () => { refetchCatalogItems(); setShowCatalogItemForm(false); setEditingCatalogItemId(null); setCatalogItemForm({ name: '', description: '', pricingType: 'per_person', price: '', unit: 'person', allergens: '' }); toast.success('Item updated!'); }
@@ -8743,8 +8725,7 @@ export default function Dashboard() {
                   </div>
                 )}
 
-                {/* ── PACKAGES TAB ── */}
-                {/* ── CATALOGUE TAB ── */}
+                {/* ── CATALOGUE ── (menu packages follow it) */}
                 {menuSettingsSection === 'catalogue' && (<div>
                 <p className="font-dm text-sm text-ink/70 mb-6">Build your food and drink catalogue. Items can be selected when building proposals and runsheets. Prices exclude GST. Hide an item to take it off the menu without losing it from past events.</p>
 
@@ -9233,6 +9214,9 @@ export default function Dashboard() {
                   </div>
                 </div>
                 </div>)}
+
+                {/* ── MENU PACKAGES ── */}
+                <MenuPackagesEditor scrollOnOpen={openMenuPackages} />
 
               </div>
               )}

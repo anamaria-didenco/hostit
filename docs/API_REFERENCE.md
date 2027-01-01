@@ -109,10 +109,13 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 
 ## menu
 
-- **listPackages** `?` _(auth)_
-- **createPackage** `mutation` _(auth)_ — input: `z.object({ name: z.string().min(1), description: z.string().optional(), type: z.enum(['food', 'beverages', 'food_and_beverages']), pricePerHead: z.number().optional(), })`
-- **updatePackage** `mutation` _(auth)_ — input: `z.object({ id: z.number(), name: z.string().min(1).optional(), description: z.string().optional(), type: z.enum(['food', 'beverages', 'food_and_beverages']).optional(), pricePerHead: z.number().nullable().optional(), isActive: z.boolean().optional(), })`
-- **deletePackage** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
+Menu packages, edited in Settings › Menu & Catalogue. A package's items are `menu_items` rows copied from the catalogue (the BEO matches a run sheet's dishes against them); a proposal holds a package as a pricing line (`🍽 Food Package: <name>`).
+
+- **listPackages** `query` _(auth)_ — input: `z.object({ includeArchived: z.boolean().optional() }).optional()`. Deleted packages are left out unless `includeArchived` (the proposal builder uses it to recognise one already on an older proposal)
+- **getPackage** `query` _(auth)_ — input: `z.object({ id: z.number() })`. The package plus `catalogueItemIds` (its catalogue items, in order) and `proposalCount` (proposals that already have it)
+- **createPackage** `mutation` _(auth)_ — input: `z.object({ name, description?, type: z.enum(['food', 'beverages', 'food_and_beverages']), pricePerHead? (dollars, 2dp), customPriceLabel?, chefNotes?, pdfUrl?, pdfName?, isActive?, catalogueItemIds?: number[] })`. Another venue's catalogue item is NOT_FOUND
+- **updatePackage** `mutation` _(auth)_ — input: `z.object({ id, …the same fields, all optional })`. A new name or kind is remembered in `previousLines`, so proposals sent under the old name still match the package. `catalogueItemIds` replaces the picked items (rows from before the editor stay)
+- **deletePackage** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`. Sets `archivedAt` and `isActive: false`; the row and its items are kept so proposals and BEOs that have the package still show it
 
 ## email
 

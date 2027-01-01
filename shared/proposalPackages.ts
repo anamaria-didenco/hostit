@@ -47,3 +47,30 @@ export function withoutDuplicatePackageLines<T extends PricingLine>(lines: T[]):
 export function packageNameFromLine(description: string): string {
   return description.replace(PACKAGE_LINE_RE, "");
 }
+
+/**
+ * Every pricing-line text that means this package: its current one, then any
+ * it had before a rename or a change of kind. A proposal's line keeps the
+ * text it was sent with, so a renamed package is still recognised on it.
+ */
+export function packageLines(pkg: { type?: string | null; name: string; previousLines?: unknown }): string[] {
+  const previous = Array.isArray(pkg.previousLines) ? pkg.previousLines.filter((l): l is string => typeof l === "string") : [];
+  const current = packageLineDescription(pkg);
+  return [current, ...previous.filter(l => l !== current)];
+}
+
+/** True when this pricing line is this package (under its current or an earlier name). */
+export function lineIsPackage(pkg: { type?: string | null; name: string; previousLines?: unknown }, description: string): boolean {
+  return packageLines(pkg).includes(description);
+}
+
+/** The earlier line texts to keep after an edit: the old text is added when
+ *  the name or kind changes, and the new one never counts as "earlier". */
+export function previousLinesAfterEdit(
+  before: { type?: string | null; name: string; previousLines?: unknown },
+  after: { type?: string | null; name: string },
+): string[] {
+  const now = packageLineDescription(after);
+  const all = packageLines(before);
+  return Array.from(new Set(all)).filter(l => l !== now);
+}

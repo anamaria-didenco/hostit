@@ -3008,93 +3008,156 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
 
   // ─── Menu Packages & Items ────────────────────────────────────────────────
   menu: router({
-    // List all packages for the owner
-    listPackages: protectedProcedure.query(async ({ ctx }) => {
-      const { getDb } = await import('./db');
-      const { menuPackages } = await import('../drizzle/schema');
-      const { eq, asc } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) return [];
-      return db.select().from(menuPackages)
-        .where(eq(menuPackages.ownerId, ctx.user.id))
-        .orderBy(asc(menuPackages.type), asc(menuPackages.name));
-    }),
+    // List the owner's packages. Deleted (archived) ones are left out unless
+    // asked for: the proposal builder needs them to recognise a package that
+    // is already on an older proposal.
+    listPackages: protectedProcedure
+      .input(z.object({ includeArchived: z.boolean().optional() }).optional())
+      .query(async ({ ctx, input }) => {
+        const { getDb } = await import('./db');
+        const { menuPackages } = await import('../drizzle/schema');
+        const { eq, asc, and, isNull } = await import('drizzle-orm');
+        const db = await getDb();
+        if (!db) return [];
+        const where = input?.includeArchived
+          ? eq(menuPackages.ownerId, ctx.user.id)
+          : and(eq(menuPackages.ownerId, ctx.user.id), isNull(menuPackages.archivedAt));
+        return db.select().from(menuPackages)
+          .where(where)
+          .orderBy(asc(menuPackages.type), asc(menuPackages.name));
+      }),
+    // One package for the editor: the catalogue items picked for it and how
+    // many proposals already have it (they keep the name they were sent with).
+    getPackage: protectedProcedure
+      .input(z.object({ id: z.number() }))
+      .query(async ({ ctx, input }) => {
+        const { getDb } = await import('./db');
+        const { menuPackages } = await import('../drizzle/schema');
+        const { eq, and, isNull } = await import('drizzle-orm');
+        const db = await getDb();
+        if (!db) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Database not available' });
+        const [pkg] = await db.select().from(menuPackages)
+          .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id), isNull(menuPackages.archivedAt))).limit(1);
+        if (!pkg) throw new TRPCError({ code: 'NOT_FOUND', message: 'Menu package not found' });
+        const { packageCatalogueItemIds, proposalsUsingPackage } = await import('./menuPackages');
+        return {
+          ...pkg,
+          catalogueItemIds: await packageCatalogueItemIds(db, ctx.user.id, pkg.id),
+          proposalCount: await proposalsUsingPackage(db, ctx.user.id, pkg),
+        };
+      }),
     // Create a package
     createPackage: protectedProcedure
       .input(z.object({
-        name: z.string().min(1),
-        description: z.string().optional(),
+        name: z.string().trim().min(1).max(255),
+        description: z.string().max(2000).optional(),
         type: z.enum(['food', 'beverages', 'food_and_beverages']),
-        pricePerHead: z.number().optional(),
+        pricePerHead: z.number().min(0).max(100000).optional(),
         customPriceLabel: z.string().max(120).optional(),
-        chefNotes: z.string().optional(),
+        chefNotes: z.string().max(20000).optional(),
         // PDF URL must come from /api/upload-pdf — same shape contract as
         // runsheet attachments so we can't be tricked into linking arbitrary URLs.
         pdfUrl: z.string().regex(/^\/uploads\/[A-Za-z0-9._-]+\.pdf$/).optional(),
         pdfName: z.string().max(255).optional(),
+        isActive: z.boolean().optional(),
+        // Menu & Catalogue items in the package (menu_category_items ids).
+        catalogueItemIds: z.array(z.number().int()).max(500).optional(),
       }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import('./db');
         const { menuPackages } = await import('../drizzle/schema');
+        const { menuPackageErrors } = await import('@shared/menuPackageForm');
+        const errors = menuPackageErrors({ name: input.name, pricePerHead: input.pricePerHead, description: input.description, chefNotes: input.chefNotes });
+        if (Object.keys(errors).length) throw new TRPCError({ code: 'BAD_REQUEST', message: Object.values(errors)[0] });
         const db = await getDb();
         if (!db) throw new Error('DB not available');
-        const [result] = await db.insert(menuPackages).values({
-          ownerId: ctx.user.id,
-          name: input.name,
-          description: input.description ?? null,
-          type: input.type,
-          pricePerHead: input.pricePerHead ? String(input.pricePerHead) : null,
-          customPriceLabel: input.customPriceLabel ?? null,
-          chefNotes: input.chefNotes ?? null,
-          pdfUrl: input.pdfUrl ?? null,
-          pdfName: input.pdfName ?? null,
-        }).returning({ id: menuPackages.id });
-        return { id: result.id };
+        const { syncPackageItems } = await import('./menuPackages');
+        const id = await db.transaction(async (tx) => {
+          const [result] = await tx.insert(menuPackages).values({
+            ownerId: ctx.user.id,
+            name: input.name.trim(),
+            description: input.description?.trim() || null,
+            type: input.type,
+            pricePerHead: input.pricePerHead != null ? input.pricePerHead.toFixed(2) : null,
+            customPriceLabel: input.customPriceLabel ?? null,
+            chefNotes: input.chefNotes?.trim() ? input.chefNotes : null,
+            pdfUrl: input.pdfUrl ?? null,
+            pdfName: input.pdfName ?? null,
+            isActive: input.isActive ?? true,
+          }).returning({ id: menuPackages.id });
+          if (input.catalogueItemIds?.length) await syncPackageItems(tx, ctx.user.id, result.id, input.catalogueItemIds);
+          return result.id;
+        });
+        return { id };
       }),
-    // Update a package
+    // Update a package. A new name or kind is remembered (previousLines) so
+    // proposals that already have the package under its old name still match it.
     updatePackage: protectedProcedure
       .input(z.object({
         id: z.number(),
-        name: z.string().min(1).optional(),
-        description: z.string().optional(),
+        name: z.string().trim().min(1).max(255).optional(),
+        description: z.string().max(2000).optional(),
         type: z.enum(['food', 'beverages', 'food_and_beverages']).optional(),
-        pricePerHead: z.number().nullable().optional(),
+        pricePerHead: z.number().min(0).max(100000).nullable().optional(),
         customPriceLabel: z.string().max(120).nullable().optional(),
-        chefNotes: z.string().nullable().optional(),
+        chefNotes: z.string().max(20000).nullable().optional(),
         pdfUrl: z.string().regex(/^\/uploads\/[A-Za-z0-9._-]+\.pdf$/).nullable().optional(),
         pdfName: z.string().max(255).nullable().optional(),
         isActive: z.boolean().optional(),
+        catalogueItemIds: z.array(z.number().int()).max(500).optional(),
       }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import('./db');
         const { menuPackages } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
+        const { eq, and, isNull } = await import('drizzle-orm');
+        const { menuPackageErrors } = await import('@shared/menuPackageForm');
+        const { previousLinesAfterEdit, packageLineDescription } = await import('@shared/proposalPackages');
+        // Only the fields sent are checked (a name left out keeps the saved one).
+        const { name: nameError, ...otherErrors } = menuPackageErrors({ name: input.name, pricePerHead: input.pricePerHead ?? undefined, description: input.description, chefNotes: input.chefNotes });
+        const problem = (input.name !== undefined ? nameError : undefined) ?? Object.values(otherErrors)[0];
+        if (problem) throw new TRPCError({ code: 'BAD_REQUEST', message: problem });
         const db = await getDb();
         if (!db) throw new Error('DB not available');
-        const updates: Record<string, unknown> = {};
-        if (input.name !== undefined) updates.name = input.name;
-        if (input.description !== undefined) updates.description = input.description;
-        if (input.type !== undefined) updates.type = input.type;
-        if (input.pricePerHead !== undefined) updates.pricePerHead = input.pricePerHead !== null ? String(input.pricePerHead) : null;
-        if (input.customPriceLabel !== undefined) updates.customPriceLabel = input.customPriceLabel;
-        if (input.chefNotes !== undefined) updates.chefNotes = input.chefNotes;
-        if (input.pdfUrl !== undefined) updates.pdfUrl = input.pdfUrl;
-        if (input.pdfName !== undefined) updates.pdfName = input.pdfName;
-        if (input.isActive !== undefined) updates.isActive = input.isActive;
-        await db.update(menuPackages).set(updates).where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id)));
+        const { syncPackageItems } = await import('./menuPackages');
+        await db.transaction(async (tx) => {
+          const [before] = await tx.select().from(menuPackages)
+            .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id), isNull(menuPackages.archivedAt)))
+            .for('update').limit(1);
+          if (!before) throw new TRPCError({ code: 'NOT_FOUND', message: 'Menu package not found' });
+          const updates: Record<string, unknown> = { updatedAt: new Date() };
+          if (input.name !== undefined) updates.name = input.name.trim();
+          if (input.description !== undefined) updates.description = input.description.trim() || null;
+          if (input.type !== undefined) updates.type = input.type;
+          if (input.pricePerHead !== undefined) updates.pricePerHead = input.pricePerHead !== null ? input.pricePerHead.toFixed(2) : null;
+          if (input.customPriceLabel !== undefined) updates.customPriceLabel = input.customPriceLabel;
+          if (input.chefNotes !== undefined) updates.chefNotes = input.chefNotes?.trim() ? input.chefNotes : null;
+          if (input.pdfUrl !== undefined) updates.pdfUrl = input.pdfUrl;
+          if (input.pdfName !== undefined) updates.pdfName = input.pdfName;
+          if (input.isActive !== undefined) updates.isActive = input.isActive;
+          const after = { name: (updates.name as string | undefined) ?? before.name, type: (updates.type as string | undefined) ?? before.type };
+          if (packageLineDescription(after) !== packageLineDescription(before)) {
+            updates.previousLines = previousLinesAfterEdit(before, after);
+          }
+          await tx.update(menuPackages).set(updates).where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id)));
+          if (input.catalogueItemIds) await syncPackageItems(tx, ctx.user.id, input.id, input.catalogueItemIds);
+        });
         return { success: true };
       }),
-    // Delete a package
+    // Delete a package: it leaves Settings and new proposals, but the row and
+    // its items are kept, so proposals and BEOs that already have it still
+    // show it as sold.
     deletePackage: protectedProcedure
       .input(z.object({ id: z.number() }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import('./db');
-        const { menuPackages, menuItems } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
+        const { menuPackages } = await import('../drizzle/schema');
+        const { eq, and, isNull } = await import('drizzle-orm');
         const db = await getDb();
         if (!db) throw new Error('DB not available');
-        await db.delete(menuItems).where(and(eq(menuItems.packageId, input.id), eq(menuItems.ownerId, ctx.user.id)));
-        await db.delete(menuPackages).where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id)));
+        const done = await db.update(menuPackages).set({ archivedAt: new Date(), isActive: false, updatedAt: new Date() })
+          .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id), isNull(menuPackages.archivedAt)))
+          .returning({ id: menuPackages.id });
+        if (done.length === 0) throw new TRPCError({ code: 'NOT_FOUND', message: 'Menu package not found' });
         return { success: true };
       }),
   }),
