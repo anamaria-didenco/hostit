@@ -4545,6 +4545,8 @@ export default function Dashboard() {
                       onFiltersChange={enquiryList.setFilters}
                       onSortChange={enquiryList.setSort}
                       venueName={(venueSettings as any)?.name ?? 'the venue'}
+                      venue={venueSettings as any}
+                      templates={isStaff ? null : (emailTemplates as any)}
                       isStaff={isStaff}
                       // getStatusInfo maps the retired 'booked'/'confirmed' keys to one label,
                       // so a confirmed enquiry reads "Confirmed", not raw "confirmed".

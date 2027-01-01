@@ -6,7 +6,9 @@ import {
   type ChipLabels, type EnquiryFilters, type EnquiryView, type KeptPlace, type ListCtx, type ListDivider, type ListLayout, type ListRow, type ListSort, type ListState, type QuickChip, type SortKey,
 } from "@shared/enquiryFilters";
 import { groupLane, type Lane } from "@shared/enquiryLane";
-import { STARTER_TEMPLATES } from "@shared/starterTemplates";
+import { trpc } from "@/lib/trpc";
+import { fillQuickReply, leftOutText, ownTemplates, quickReplyChoices, unfilledPlaceholder, type QuickReplyDateState, type QuickTemplate } from "@/lib/quickReply";
+import type { VenueVarData } from "@/lib/templateVars";
 import { allShownSelected } from "@shared/bulkSelection";
 import MovedNote from "@/components/MovedNote";
 import UnfinishedForms from "@/components/UnfinishedForms";
@@ -39,6 +41,10 @@ export interface EnquiryListCProps {
   onFiltersChange: (f: EnquiryFilters | ((f: EnquiryFilters) => EnquiryFilters)) => void;
   onSortChange: (s: ListSort) => void;
   venueName: string;
+  /** The venue's phone, email and address, for templates that use them. */
+  venue?: VenueVarData | null;
+  /** The venue's own email templates (Settings › Email), offered in the quick reply. */
+  templates?: readonly { id: number; name: string; subject: string; body: string }[] | null;
   statusInfo: (status: string | null | undefined) => { label: string; dot: string };
   /** Owner initials on the rows. */
   teamById?: Map<number, { name: string }>;
@@ -75,31 +81,11 @@ export interface EnquiryListCProps {
   selectAllRef?: React.Ref<HTMLInputElement>;
 }
 
-/** Resolve the simple placeholders a quick reply can fill client-side; leave
- *  anything needing a link as a readable bracketed cue for the sender. */
-function resolveTemplate(text: string, lead: any, venueName: string): string {
-  const eventDate = lead.eventDate
-    ? new Date(lead.eventDate).toLocaleDateString("en-NZ", { weekday: "long", day: "numeric", month: "long" })
-    : "your date";
-  return text
-    .replace(/\{\{firstName\}\}/g, lead.firstName || "there")
-    .replace(/\{\{venueName\}\}/g, venueName || "the venue")
-    .replace(/\{\{eventDate\}\}/g, eventDate)
-    .replace(/\{\{proposalLink\}\}/g, "[your proposal link]")
-    .replace(/\{\{portalLink\}\}/g, "[your booking link]")
-    .replace(/\{\{holdUntil\}\}/g, "[hold date]")
-    .replace(/\{\{depositAmount\}\}/g, "[deposit]")
-    .replace(/\{\{enquiryFormLink\}\}/g, "[enquiry form]")
-    .replace(/\{\{alternativeDates\}\}/g, "[alternative dates]")
-    .replace(/\{\{[^}]+\}\}/g, "");
-}
-
-// Quick-reply chips: the link-free, most-common replies, matched to the row's
-// intent. The full template set (with proposal/portal links) lives in the
-// composer behind "Open enquiry".
-const QUICK_FOR: Record<string, string[]> = {
-  reply: ["First reply: date available", "Checking in"],
-  followup: ["Proposal follow-up", "Checking in"],
+/** What the quick reply knows about an enquiry once the server has answered
+ *  (leads.getQuickReplyContext): its links, and whether its date is free. */
+type ReplyCtx = {
+  links: Record<string, any> | null;
+  date: { state: QuickReplyDateState; summary: string | null };
 };
 
 /** A value that settles: the live count is announced once typing stops. */
@@ -140,8 +126,16 @@ export default function EnquiryListC(props: EnquiryListCProps) {
   const selectedIds = props.selectedIds ?? NO_IDS;
   const [confirmClose, setConfirmClose] = React.useState(false);
   const [replyId, setReplyId] = React.useState<number | null>(null);
-  const [tplName, setTplName] = React.useState<string>("");
+  const [tplKey, setTplKey] = React.useState<string>("");
   const [draft, setDraft] = React.useState("");
+  // The text as last filled from a template (so a template change only asks
+  // before replacing what was typed), and what the fill had to leave out.
+  const [baseline, setBaseline] = React.useState("");
+  const [leftOut, setLeftOut] = React.useState<string[]>([]);
+  const [sendProblem, setSendProblem] = React.useState<string | null>(null);
+  const [replyCtx, setReplyCtx] = React.useState<ReplyCtx | null>(null);
+  const utils = trpc.useUtils();
+  const replyReq = React.useRef(0);
   // Opening a quick reply brings it into view and, when it was opened from the
   // keyboard, puts the cursor in the reply box. A click or tap leaves focus on
   // Reply, as before.
@@ -308,41 +302,68 @@ export default function EnquiryListC(props: EnquiryListCProps) {
   }, [selectAllRef]);
 
   // ── Quick reply ───────────────────────────────────────────────────────────
+  // Opening one asks the server for the enquiry's links and checks its date
+  // (holds, bookings, confirmed enquiries) before anything is filled in, so a
+  // reply never promises a date that's taken or carries a "[link]" cue.
+  const ownList = React.useMemo(() => ownTemplates(props.templates), [props.templates]);
+  const choicesFor = (group: string, c: ReplyCtx | null) =>
+    quickReplyChoices(group, c?.date.state ?? "unsure", { proposalLink: !!c?.links?.proposalLink });
+  const fillFor = (tpl: QuickTemplate, lead: any, c: ReplyCtx | null) =>
+    fillQuickReply(tpl, { ...lead, holdUntil: c?.links?.holdUntil ?? lead.holdUntil }, { name: venueName, ...(props.venue ?? {}) }, c?.links ?? null);
+  const applyTemplate = (tpl: QuickTemplate | undefined, lead: any, c: ReplyCtx | null) => {
+    const filled = tpl ? fillFor(tpl, lead, c) : { body: "", leftOut: [] as string[] };
+    setTplKey(tpl?.key ?? "");
+    setDraft(filled.body);
+    setBaseline(filled.body);
+    setLeftOut(filled.leftOut);
+    setSendProblem(null);
+  };
   const startReply = (row: ListRow) => {
-    const names = QUICK_FOR[row.signal.group] ?? [];
-    const tpl = STARTER_TEMPLATES.find((t) => t.name === names[0]) ?? STARTER_TEMPLATES[0];
-    setReplyId(row.lead.id);
-    setTplName(tpl.name);
-    setDraft(resolveTemplate(tpl.body, row.lead, venueName));
+    const lead = row.lead;
+    const req = ++replyReq.current;
+    setReplyId(lead.id);
+    setReplyCtx(null);
+    setTplKey(""); setDraft(""); setBaseline(""); setLeftOut([]); setSendProblem(null);
+    const done = (c: ReplyCtx) => {
+      if (replyReq.current !== req) return; // closed, or another reply opened
+      setReplyCtx(c);
+      applyTemplate(choicesFor(row.signal.group, c)[0] ?? ownList[0], lead, c);
+    };
+    utils.leads.getQuickReplyContext.fetch({ leadId: lead.id })
+      .then((r: any) => done({ links: r?.links ?? null, date: r?.date ?? { state: "unsure", summary: null } }))
+      // No answer: no links (their lines are left out) and no promise about the date.
+      .catch(() => done({ links: null, date: { state: "unsure", summary: null } }));
   };
+  const closeReply = () => { replyReq.current++; setReplyId(null); setDraft(""); setReplyCtx(null); };
 
-  // A template chip replaces the reply. If the reply has been typed into (it is no
-  // longer the current template's text), ask first: it used to vanish silently.
-  const pickTemplate = (lead: any, tpl: (typeof STARTER_TEMPLATES)[number]) => {
-    const current = STARTER_TEMPLATES.find((t) => t.name === tplName);
-    const typed = !!draft.trim() && (!current || draft !== resolveTemplate(current.body, lead, venueName));
+  // A template replaces the reply. If the reply has been typed into (it is no
+  // longer the text the last template filled in), ask first.
+  const pickTemplate = (lead: any, tpl: QuickTemplate) => {
+    const typed = !!draft.trim() && draft !== baseline;
     if (typed && !window.confirm(`Replace what you've typed with "${tpl.name}"?`)) return;
-    setTplName(tpl.name);
-    setDraft(resolveTemplate(tpl.body, lead, venueName));
+    applyTemplate(tpl, lead, replyCtx);
   };
 
-  const doSend = (lead: any) => {
+  const doSend = (lead: any, group: string) => {
     if (!draft.trim()) return;
-    const tpl = STARTER_TEMPLATES.find((t) => t.name === tplName) ?? STARTER_TEMPLATES[0];
-    onSend({ lead, subject: resolveTemplate(tpl.subject, lead, venueName), body: draft });
-    setReplyId(null); setDraft("");
+    const left = unfilledPlaceholder(draft);
+    if (left) { setSendProblem(`Replace ${left} with the real details, or take it out, before sending.`); return; }
+    const tpl = [...choicesFor(group, replyCtx), ...ownList].find((t) => t.key === tplKey);
+    const subject = tpl ? fillFor(tpl, lead, replyCtx).subject : `Your enquiry with ${venueName || "us"}`;
+    onSend({ lead, subject: subject || `Your enquiry with ${venueName || "us"}`, body: draft });
+    closeReply();
   };
 
   // Reply / Nudge: open (or close) the quick reply under the row.
   const onAction = (e: React.MouseEvent, row: ListRow) => {
     // detail 0 = Enter/Space (a click or tap has 1 or more).
     focusReplyBox.current = e.detail === 0;
-    if (replyId === row.lead.id) setReplyId(null); else startReply(row);
+    if (replyId === row.lead.id) closeReply(); else startReply(row);
   };
 
   // A view change closes an untouched quick reply; one with text stays open
   // (its row is kept, "Not in this view · kept while you reply").
-  const pickView = (v: EnquiryView) => { props.onViewChange(v); if (keepReply == null) setReplyId(null); };
+  const pickView = (v: EnquiryView) => { props.onViewChange(v); if (keepReply == null) closeReply(); };
 
   const sortSelect = (cls: string) => (
     <select value={sortValue} onChange={(e) => { const s = sortFromParam(e.target.value); if (s) props.onSortChange(s); }}
@@ -559,11 +580,13 @@ export default function EnquiryListC(props: EnquiryListCProps) {
                       </div>
                     )}
                     {replying && (
-                      <QuickReply panelRef={replyPanelRef} boxRef={replyBoxRef} lead={lead} group={row.signal.group}
-                        tplName={tplName} draft={draft} setDraft={setDraft} sending={sending}
-                        onPick={(tpl) => pickTemplate(lead, tpl)} onCancel={() => setReplyId(null)}
-                        onOpen={() => onOpen(lead)} onSend={() => doSend(lead)} tz={ctx.tz}
-                        onMarkedReplied={onMarkedReplied ? (res) => { setReplyId(null); setDraft(""); onMarkedReplied(lead, res); } : undefined}
+                      <QuickReply panelRef={replyPanelRef} boxRef={replyBoxRef} lead={lead}
+                        choices={replyCtx ? choicesFor(row.signal.group, replyCtx) : []} own={ownList}
+                        loading={!replyCtx} date={replyCtx?.date ?? null} leftOut={leftOut} problem={sendProblem}
+                        tplKey={tplKey} draft={draft} setDraft={(t) => { setDraft(t); setSendProblem(null); }} sending={sending}
+                        onPick={(tpl) => pickTemplate(lead, tpl)} onCancel={closeReply}
+                        onOpen={() => onOpen(lead)} onSend={() => doSend(lead, row.signal.group)} tz={ctx.tz}
+                        onMarkedReplied={onMarkedReplied ? (res) => { closeReply(); onMarkedReplied(lead, res); } : undefined}
                         // The form is in a popover, outside the list, so the focus
                         // keeper can't follow it: back to this row (the next one
                         // once it leaves the view), as after Send.
@@ -613,10 +636,17 @@ export default function EnquiryListC(props: EnquiryListCProps) {
 const NO_IDS: ReadonlySet<number> = new Set();
 
 /** The inline quick reply under a row: template chips, the text, Send. */
-function QuickReply({ panelRef, boxRef, lead, group, tplName, draft, setDraft, sending, onPick, onCancel, onOpen, onSend, onMarkedReplied, markedFocus, tz }: {
-  panelRef: React.Ref<HTMLDivElement>; boxRef: React.Ref<HTMLTextAreaElement>; lead: any; group: string;
-  tplName: string; draft: string; setDraft: (s: string) => void; sending?: boolean;
-  onPick: (tpl: (typeof STARTER_TEMPLATES)[number]) => void; onCancel: () => void; onOpen: () => void; onSend: () => void;
+function QuickReply({ panelRef, boxRef, lead, choices, own, loading, date, leftOut, problem, tplKey, draft, setDraft, sending, onPick, onCancel, onOpen, onSend, onMarkedReplied, markedFocus, tz }: {
+  panelRef: React.Ref<HTMLDivElement>; boxRef: React.Ref<HTMLTextAreaElement>; lead: any;
+  /** Our templates for this row (the first is filled in), and the venue's own. */
+  choices: QuickTemplate[]; own: QuickTemplate[];
+  /** Still fetching the links and checking the date. */
+  loading: boolean;
+  date: ReplyCtx["date"] | null;
+  leftOut: string[];
+  problem: string | null;
+  tplKey: string; draft: string; setDraft: (s: string) => void; sending?: boolean;
+  onPick: (tpl: QuickTemplate) => void; onCancel: () => void; onOpen: () => void; onSend: () => void;
   onMarkedReplied?: (result: MarkRepliedResult) => void;
   markedFocus?: () => HTMLElement | null;
   /** The venue's time zone: "today" is the venue's, wherever the owner is. */
@@ -624,26 +654,55 @@ function QuickReply({ panelRef, boxRef, lead, group, tplName, draft, setDraft, s
 }) {
   // Offer "Follow up in 3 days" when it's a first reply or the follow-up date has arrived.
   const followUpArrived = followUpDateArrived(lead.followUpDate, Date.now(), tz);
+  const ownId = React.useId();
+  const noteId = React.useId();
+  const ownPicked = own.find((t) => t.key === tplKey);
+  const dateNote = date?.state === "taken"
+    ? `Heads up: ${date.summary} This reply doesn't say the date is free.`
+    : date?.state === "unsure"
+      ? (date.summary ? `Something else is on that day: ${date.summary} Check the space before saying the date is free.` : "We couldn't check the date, so this reply doesn't say it's free.")
+      : null;
+  const notes = [dateNote, leftOutText(leftOut) || null].filter(Boolean) as string[];
   return (
     <div ref={panelRef} className="border-t border-border pl-[15px] pr-3 pt-3 pb-3.5 bg-card" onClick={(e) => e.stopPropagation()}>
       <div className="flex items-center gap-1.5 flex-wrap mb-2">
         <span className="font-sans text-[11px] font-extrabold uppercase tracking-[0.16em] text-muted-foreground mr-1">Quick reply to {lead.firstName}</span>
-        {(QUICK_FOR[group] ?? []).map((name) => {
-          const on = tplName === name;
-          const tpl = STARTER_TEMPLATES.find((t) => t.name === name);
-          if (!tpl) return null;
+        {choices.map((tpl) => {
+          const on = tplKey === tpl.key;
           return (
-            <button key={name} aria-pressed={on} onClick={() => onPick(tpl)}
-              className="h-[26px] px-2.5 rounded-[4px] font-sans text-[12px] font-semibold border-[1.5px] transition-colors"
+            <button key={tpl.key} type="button" aria-pressed={on} onClick={() => onPick(tpl)}
+              className="min-h-[26px] px-2.5 rounded-[4px] font-sans text-[12px] font-semibold border-[1.5px] transition-colors"
               style={on ? { background: "var(--accent)", borderColor: "var(--primary)", color: "var(--primary)" } : { background: "var(--card)", borderColor: "var(--input)", color: "var(--foreground)" }}>
-              {name}
+              {tpl.name}
             </button>
           );
         })}
+        {own.length > 0 && !loading && (
+          <>
+            <label htmlFor={ownId} className="sr-only">Use one of your templates</label>
+            <select id={ownId} value={ownPicked?.key ?? ""}
+              onChange={(e) => { const t = own.find((x) => x.key === e.target.value); if (t) onPick(t); }}
+              className="h-[26px] max-w-[14rem] rounded-[4px] border-[1.5px] border-input bg-card px-1.5 font-sans text-[12px] font-semibold text-foreground">
+              <option value="">Your templates…</option>
+              {own.map((t) => <option key={t.key} value={t.key}>{t.name}</option>)}
+            </select>
+          </>
+        )}
       </div>
+      {notes.length > 0 && (
+        <div id={noteId} className="mb-2 space-y-1">
+          {notes.map((n) => (
+            <p key={n} className="font-sans text-[12px] leading-snug text-amber-950 bg-amber-50 border border-amber-300 rounded-[4px] px-2 py-1">{n}</p>
+          ))}
+        </div>
+      )}
       <textarea ref={boxRef} aria-label={`Reply to ${fullName(lead)}`} value={draft} onChange={(e) => setDraft(e.target.value)} rows={6}
+        aria-describedby={notes.length > 0 ? noteId : undefined}
+        placeholder={loading ? "Checking the date and getting this enquiry's links…" : undefined}
+        aria-busy={loading || undefined}
         className="w-full resize-y rounded-[4px] border-[1.5px] px-3 py-2.5 font-sans text-[13px] leading-relaxed outline-none focus:border-primary"
         style={{ borderColor: "var(--input)", background: "var(--card)", color: "var(--foreground)" }} />
+      {problem && <p role="alert" className="mt-1.5 font-sans text-[12px] font-semibold text-destructive">{problem}</p>}
       <div className="mt-2 flex items-center justify-end gap-2 flex-wrap">
         {/* Answered by phone, text or your own email instead: say so here. */}
         {onMarkedReplied && (
@@ -652,7 +711,7 @@ function QuickReply({ panelRef, boxRef, lead, group, tplName, draft, setDraft, s
         )}
         <button onClick={onCancel} className="h-[30px] px-3 rounded-[4px] font-sans text-[12px] font-semibold text-muted-foreground hover:text-foreground">Cancel</button>
         <button onClick={onOpen} className="h-[30px] px-3 rounded-[4px] font-sans text-[12px] font-semibold border-[1.5px]" style={{ borderColor: "var(--input)", background: "var(--card)", color: "var(--foreground)" }}>Open enquiry</button>
-        <button onClick={onSend} disabled={sending || !draft.trim()}
+        <button onClick={onSend} disabled={sending || loading || !draft.trim()}
           className="inline-flex items-center gap-1.5 h-[30px] px-3 rounded-[4px] font-sans text-[12px] font-bold disabled:opacity-50"
           style={{ background: "var(--primary)", color: "#fff" }}>
           <Send style={{ width: 14, height: 14 }} />{sending ? "Sending…" : "Send"}

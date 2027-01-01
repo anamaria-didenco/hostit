@@ -1,0 +1,180 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { eq } from "drizzle-orm";
+import { fillQuickReply, leftOutText, ownTemplates, quickReplyChoices, unfilledPlaceholder, FIRST_REPLY } from "../client/src/lib/quickReply";
+import { STARTER_TEMPLATES } from "../shared/starterTemplates";
+import { quickReplyDate } from "./quickReply";
+import { appRouter } from "./routers";
+import type { TrpcContext } from "./_core/context";
+import { getDb } from "./db";
+import { bookings, leads, proposals, venueSettings } from "../drizzle/schema";
+
+const starter = (name: string) => STARTER_TEMPLATES.find(t => t.name === name)!;
+const lead = { firstName: "Mia", lastName: "Example", eventDate: "2027-03-13T07:00:00.000Z" };
+const venue = { name: "Harbour Rooms" };
+
+describe("quick reply: filling a template", () => {
+  it("fills a real link when the enquiry has one", () => {
+    const r = fillQuickReply(starter("Proposal follow-up"), lead, venue, { proposalLink: "https://app.example.test/proposal/abc", timeZone: "Pacific/Auckland" });
+    expect(r.body).toContain("https://app.example.test/proposal/abc");
+    expect(r.body).toContain("Here's the link again in case it's handy:");
+    expect(r.leftOut).toEqual([]);
+  });
+
+  it("never sends placeholder text: a missing link leaves its line (and its lead-in) out", () => {
+    const r = fillQuickReply(starter("Proposal follow-up"), lead, venue, { proposalLink: null });
+    expect(r.body).not.toMatch(/\[|\{\{|your proposal link/);
+    expect(r.body).not.toContain("Here's the link again");
+    expect(r.body).toContain("Just checking in to see whether you've had a chance to look over your proposal.");
+    expect(r.body).not.toMatch(/\n{3,}/);
+    expect(r.leftOut).toEqual(["proposal link"]);
+    expect(leftOutText(r.leftOut)).toBe("This enquiry has no proposal link yet, so that line was left out.");
+  });
+
+  it("drops a whole lead-in line that only introduces the missing link", () => {
+    const r = fillQuickReply(starter("Sending your proposal"), lead, venue, {});
+    expect(r.body).not.toContain("Here's your proposal for");
+    expect(r.body).not.toContain("{{");
+    expect(r.body).toContain("It brings together everything");
+  });
+
+  it("leaves out unknown placeholders such as {{alternativeDates}}", () => {
+    const r = fillQuickReply(starter("Sorry, we're booked"), lead, venue, {});
+    expect(r.body).not.toContain("{{");
+    expect(r.body).not.toContain("These dates are free at the moment");
+    expect(r.body).toContain("If your date has any flexibility, we'd love to host you another day.");
+    expect(r.leftOut).toEqual(["alternative dates"]);
+  });
+
+  it("uses friendly fallbacks for a missing name or date and fills the subject", () => {
+    const r = fillQuickReply(FIRST_REPLY, { firstName: "" }, { name: "" }, {});
+    expect(r.body.startsWith("Hi there,")).toBe(true);
+    expect(r.body).toContain("in mind for your date");
+    expect(r.subject).toBe("Your enquiry with the venue");
+  });
+
+  it("fills the venue's own template the same way", () => {
+    const [own] = ownTemplates([{ id: 7, name: "Our hello", subject: "Hello from {{venueName}}", body: "Hi {{firstName}},\nYour portal:\n{{portalLink}}\nSee you soon." }]);
+    expect(own.own).toBe(true);
+    const r = fillQuickReply(own, lead, venue, { portalLink: null });
+    expect(r.body).toBe("Hi Mia,\nSee you soon.");
+    expect(r.subject).toBe("Hello from Harbour Rooms");
+  });
+
+  it("spots text that must not be sent as is", () => {
+    expect(unfilledPlaceholder("Here: [your proposal link]")).toBe("[your proposal link]");
+    expect(unfilledPlaceholder("Hi {{firstName}}")).toBe("{{firstName}}");
+    expect(unfilledPlaceholder("All good [see below]")).toBeNull();
+  });
+});
+
+describe("quick reply: which templates are offered", () => {
+  it("only offers 'date available' once the date check found nothing", () => {
+    expect(quickReplyChoices("reply", "free")[0].name).toBe("First reply: date available");
+    for (const state of ["taken", "unsure", "none"] as const) {
+      const names = quickReplyChoices("reply", state).map(t => t.name);
+      expect(names[0]).toBe("First reply");
+      expect(names).not.toContain("First reply: date available");
+    }
+    expect(quickReplyChoices("reply", "taken").map(t => t.name)).toContain("Sorry, we're booked");
+    expect(FIRST_REPLY.body).not.toMatch(/available/i);
+  });
+
+  it("offers the proposal follow-up only when there is a proposal", () => {
+    expect(quickReplyChoices("followup", "free", { proposalLink: true })[0].name).toBe("Proposal follow-up");
+    expect(quickReplyChoices("followup", "free", { proposalLink: false }).map(t => t.name)).toEqual(["Checking in"]);
+  });
+
+  it("reads the clash check", () => {
+    expect(quickReplyDate(false, [])).toEqual({ state: "none", summary: null });
+    expect(quickReplyDate(true, [])).toEqual({ state: "free", summary: null });
+    expect(quickReplyDate(true, [{ certainty: "possible", summary: "Sat: x." }, { certainty: "clash", summary: "Sat: Bar is booked." }]))
+      .toEqual({ state: "taken", summary: "Sat: Bar is booked." });
+    expect(quickReplyDate(true, [{ certainty: "possible", summary: "Sat: y." }])).toEqual({ state: "unsure", summary: "Sat: y." });
+  });
+});
+
+const HAS_DB = !!process.env.DATABASE_URL;
+const d = HAS_DB ? describe : describe.skip;
+const OWNER = 930000 + Math.floor(Math.random() * 9999);
+
+function ctx(): TrpcContext {
+  return {
+    user: {
+      id: OWNER, openId: `quick-reply-${OWNER}`, email: "owner@example.test", name: "Quick Reply Test",
+      loginMethod: "local", role: "admin", createdAt: new Date(), updatedAt: new Date(), lastSignedIn: new Date(),
+    } as any,
+    isTeamMember: false,
+    req: { protocol: "https", headers: {} } as TrpcContext["req"],
+    res: { clearCookie: () => {} } as TrpcContext["res"],
+  };
+}
+
+d("quick reply context (DB)", () => {
+  const caller = appRouter.createCaller(ctx());
+  async function newLead(over: Partial<typeof leads.$inferInsert> = {}) {
+    const db = (await getDb())!;
+    const [row] = await db.insert(leads).values({
+      ownerId: OWNER, firstName: "Quinn", lastName: "Example", email: "quinn@example.test",
+      eventDate: new Date("2027-05-08T06:00:00Z"), spaceName: "Courtyard", status: "new", source: "manual", ...over,
+    }).returning();
+    return row;
+  }
+
+  beforeAll(async () => {
+    const db = (await getDb())!;
+    await db.insert(venueSettings).values({ id: OWNER as any, ownerId: OWNER, name: "Quick Reply Venue", slug: `quick-reply-${OWNER}` });
+  });
+  afterAll(async () => {
+    const db = (await getDb())!;
+    await db.delete(proposals).where(eq(proposals.ownerId, OWNER));
+    await db.delete(bookings).where(eq(bookings.ownerId, OWNER));
+    await db.delete(leads).where(eq(leads.ownerId, OWNER));
+    await db.delete(venueSettings).where(eq(venueSettings.ownerId, OWNER));
+  });
+
+  it("says a date is free only when nothing is booked or held then", async () => {
+    const l = await newLead();
+    const r = await caller.leads.getQuickReplyContext({ leadId: l.id });
+    expect(r.date.state).toBe("free");
+    expect(r.links.proposalLink).toBeNull();
+  });
+
+  it("says the date is taken when an event already has that space", async () => {
+    const db = (await getDb())!;
+    await db.insert(bookings).values({
+      ownerId: OWNER, firstName: "Booked", lastName: "Already", email: "booked@example.test", eventType: "Wedding", status: "confirmed",
+      eventDate: new Date("2027-06-12T06:00:00Z"), spaceName: "Courtyard",
+    } as any);
+    const l = await newLead({ eventDate: new Date("2027-06-12T02:00:00Z") });
+    const r = await caller.leads.getQuickReplyContext({ leadId: l.id });
+    expect(r.date.state).toBe("taken");
+    expect(r.date.summary).toContain("Booked Already");
+  });
+
+  it("is never taken by the enquiry's own event", async () => {
+    const db = (await getDb())!;
+    const l = await newLead({ eventDate: new Date("2027-07-10T06:00:00Z"), status: "booked" });
+    await db.insert(bookings).values({
+      ownerId: OWNER, leadId: l.id, firstName: "Quinn", lastName: "Example", email: "quinn@example.test", status: "confirmed",
+      eventDate: new Date("2027-07-10T06:00:00Z"), spaceName: "Courtyard",
+    } as any);
+    const r = await caller.leads.getQuickReplyContext({ leadId: l.id });
+    expect(r.date.state).toBe("free");
+  });
+
+  it("has no date to check without one, and fills the proposal link when there is one", async () => {
+    const db = (await getDb())!;
+    const l = await newLead({ eventDate: null });
+    await db.insert(proposals).values({ ownerId: OWNER, leadId: l.id, title: "Proposal", publicToken: `qr-${OWNER}`, status: "sent" } as any);
+    const r = await caller.leads.getQuickReplyContext({ leadId: l.id });
+    expect(r.date).toEqual({ state: "none", summary: null });
+    expect(r.links.proposalLink).toContain(`/proposal/qr-${OWNER}`);
+  });
+
+  it("refuses another venue's enquiry", async () => {
+    const db = (await getDb())!;
+    const [other] = await db.insert(leads).values({ ownerId: OWNER + 1, firstName: "Other", email: "other@example.test", status: "new", source: "manual" }).returning();
+    await expect(caller.leads.getQuickReplyContext({ leadId: other.id })).rejects.toThrow(/not found/i);
+    await db.delete(leads).where(eq(leads.id, other.id));
+  });
+});

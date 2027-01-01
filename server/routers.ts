@@ -1573,6 +1573,14 @@ export const appRouter = router({
         const links = await resolveTemplateLinks(ctx.user.id, lead);
         return { ...links, holdUntil: links.holdUntil ? links.holdUntil.toISOString() : null };
       }),
+    // The enquiry list's quick reply: the links above plus whether the
+    // enquiry's date is free (server/quickReply.ts). "leads.get" keeps staff out.
+    getQuickReplyContext: protectedProcedure
+      .input(z.object({ leadId: z.number() }))
+      .query(async ({ input, ctx }) => {
+        const { getQuickReplyContext } = await import('./quickReply');
+        return getQuickReplyContext(ctx.user.id, input.leadId);
+      }),
     // Past enquiries and bookings from the same client (email or phone).
     getClientHistory: protectedProcedure
       .input(z.object({ leadId: z.number() }))
