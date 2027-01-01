@@ -46,18 +46,26 @@ export type SettingsAddressMemo = { active: boolean; shown: string; asked: strin
 
 /**
  * Add a history entry, or rewrite the current one, when the section showing
- * changes. Only a new section the person chose gets an entry of its own, so
- * Back returns to the one before. Everything else rewrites the entry:
+ * changes. Only a new section (or part) the person chose gets an entry of its
+ * own, so Back returns to the one before. Everything else rewrites the entry:
  * arriving in Settings (the tab change has its entry already), coming back
  * with Back / Forward, and a section swapped for Venue because this login
  * may not open it (it was never a choice, so Back mustn't lead to it again).
+ *
+ * That swap changes the section showing while the one asked for stays put.
+ * After it, the refused section is still what was "asked", so moving between
+ * Venue's Details, Profile and Spaces changes only the part showing: those
+ * are choices, and get their entries as they do for an owner.
  */
 export function settingsHistoryStep(was: SettingsAddressMemo, now: SettingsAddressMemo): "push" | "replace" {
   if (!was.active) return "replace";
   if (was.shown === now.shown) return "replace";
-  if (was.asked === now.asked) return "replace";
+  if (was.asked === now.asked && sectionOf(was.shown) !== sectionOf(now.shown)) return "replace";
   return "push";
 }
+
+/** The section of a settingsPlaceKey ("venue|spaces" → "venue"). */
+const sectionOf = (key: string) => key.split("|")[0];
 
 /**
  * The change to make to the address after a draw (null: none): the new URL,
