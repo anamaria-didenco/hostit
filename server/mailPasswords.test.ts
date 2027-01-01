@@ -15,6 +15,7 @@ import {
 } from "./mailPasswords";
 import { venueInboxConfig } from "./inbox";
 import { buildVenueMailer } from "./paymentsEmail";
+import { seal } from "./nbi/secretBox";
 
 const PLAIN = "abcd efgh ijkl mnop";
 
@@ -48,6 +49,12 @@ describe("mail password sealing", () => {
   it("the browser copy has no passwords, only whether each is saved", () => {
     const row = withoutMailPasswords({ ownerId: 41, name: "V", smtpPass: "x", imapPass: null });
     expect(row).toEqual({ ownerId: 41, name: "V", smtpPasswordSet: true, imapPasswordSet: false });
+  });
+
+  it("a password sealed under a key that has since changed shows as not saved", () => {
+    const other = seal(PLAIN, "mail-password:smtp:owner:41", { jwtSecret: "a-different-secret-for-this-test" });
+    const row = withoutMailPasswords({ ownerId: 41, smtpPass: other, imapPass: sealMailPassword(PLAIN, 41, "imap") });
+    expect(row).toEqual({ ownerId: 41, smtpPasswordSet: false, imapPasswordSet: true });
   });
 
   it("the inbox poller opens a sealed IMAP password", () => {

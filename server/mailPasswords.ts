@@ -57,8 +57,15 @@ export function resealedMailPassword(stored: string | null | undefined, ownerId:
 }
 
 /** The row for the browser: no passwords, only whether each one is saved. */
-export function withoutMailPasswords<T extends { smtpPass?: unknown; imapPass?: unknown }>(row: T):
+export function withoutMailPasswords<T extends { smtpPass?: unknown; imapPass?: unknown; ownerId?: number }>(row: T):
   Omit<T, "smtpPass" | "imapPass"> & { smtpPasswordSet: boolean; imapPasswordSet: boolean } {
   const { smtpPass, imapPass, ...rest } = row;
-  return { ...rest, smtpPasswordSet: !!smtpPass, imapPasswordSet: !!imapPass };
+  // "Saved" only when it can still be used: one sealed under a key that has
+  // since changed shows as not saved, so Settings asks for it again.
+  const usable = (v: unknown, kind: MailPasswordKind) => {
+    if (typeof v !== "string" || !v) return false;
+    if (!isSealedMailPassword(v)) return true;
+    return typeof row.ownerId === "number" && open(v, mailPasswordContext(row.ownerId, kind)).ok;
+  };
+  return { ...rest, smtpPasswordSet: usable(smtpPass, "smtp"), imapPasswordSet: usable(imapPass, "imap") };
 }

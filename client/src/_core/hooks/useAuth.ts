@@ -24,7 +24,7 @@ export function useAuth(options?: UseAuthOptions) {
 
   const logoutMutation = trpc.auth.logout.useMutation({
     onSuccess: () => {
-      utils.auth.me.setData(undefined, { user: null, isTeamMember: false, isStaff: false, isPlatformOwner: false });
+      utils.auth.me.setData(undefined, { user: null, isTeamMember: false, isStaff: false, isPlatformOwner: false, canSeeWaitlist: false });
     },
   });
 
@@ -41,7 +41,7 @@ export function useAuth(options?: UseAuthOptions) {
       }
       throw error;
     } finally {
-      utils.auth.me.setData(undefined, { user: null, isTeamMember: false, isStaff: false, isPlatformOwner: false });
+      utils.auth.me.setData(undefined, { user: null, isTeamMember: false, isStaff: false, isPlatformOwner: false, canSeeWaitlist: false });
       await utils.auth.me.invalidate();
     }
   }, [logoutMutation, utils]);
@@ -52,6 +52,7 @@ export function useAuth(options?: UseAuthOptions) {
     const isTeamMember = data?.isTeamMember ?? false;
     const isStaff = data?.isStaff ?? false;
     const isPlatformOwner = data?.isPlatformOwner ?? false;
+    const canSeeWaitlist = data?.canSeeWaitlist ?? false;
     try {
       localStorage.setItem(
         "manus-runtime-user-info",
@@ -66,6 +67,7 @@ export function useAuth(options?: UseAuthOptions) {
       isTeamMember,
       isStaff,
       isPlatformOwner,
+      canSeeWaitlist,
       loading: meQuery.isLoading || logoutMutation.isPending,
       error: meQuery.error ?? logoutMutation.error ?? null,
       isAuthenticated: Boolean(user),

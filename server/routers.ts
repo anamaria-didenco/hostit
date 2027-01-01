@@ -162,6 +162,8 @@ export const appRouter = router({
       isStaff: opts.ctx.isStaff,
       // Bar Franco's workspace (server/platformOwner.ts): shows its own tools.
       isPlatformOwner: isPlatformOwner(opts.ctx.user),
+      // VenueFlowHQ's waitlist: the platform owner's own login only (as waitlist.list checks).
+      canSeeWaitlist: isPlatformOwner(opts.ctx.user) && !opts.ctx.isTeamMember && !opts.ctx.isStaff && !opts.ctx.loginId,
     })),
     logout: publicProcedure.mutation(({ ctx }) => {
       const cookieOptions = getSessionCookieOptions(ctx.req);

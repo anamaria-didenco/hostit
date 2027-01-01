@@ -82,6 +82,15 @@ describe.skipIf(!HAS_DB)("platform owner only (DB)", () => {
     expect((await appRouter.createCaller(ctxFor(null)).auth.me()).isPlatformOwner).toBe(false);
   });
 
+  it("auth.me shows the Waitlist tab only to the login waitlist.list accepts", async () => {
+    const me = async (who: Who | null, extra: Record<string, unknown> = {}) => (await appRouter.createCaller(ctxFor(who, extra as any)).auth.me()).canSeeWaitlist;
+    expect(await me(platform)).toBe(true);
+    expect(await me(platform, { loginId: 999 })).toBe(false);
+    expect(await me(platform, { isTeamMember: true })).toBe(false);
+    expect(await me(platform, { isStaff: true })).toBe(false);
+    expect(await me(other)).toBe(false);
+  });
+
   it("the waitlist is the platform owner's own login only, not any role 'admin' venue", async () => {
     await expect(appRouter.createCaller(ctxFor(platform)).waitlist.list()).resolves.toBeInstanceOf(Array);
     await expect(appRouter.createCaller(ctxFor(other)).waitlist.list()).rejects.toMatchObject({ code: "FORBIDDEN" });
