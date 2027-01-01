@@ -196,7 +196,8 @@ export default function MenuPackagesEditor({ scrollOnOpen = false }: { scrollOnO
               {errors.name && <p id="mp-name-error" className="font-dm text-xs text-red-700 mt-1">{errors.name}</p>}
               {proposalCount > 0 && (
                 <p id="mp-name-note" className="font-dm text-xs text-ink/70 mt-1">
-                  Already on {proposalCount} {proposalCount === 1 ? "proposal" : "proposals"}. They keep the name and price they were sent with.
+                  Already on {proposalCount} {proposalCount === 1 ? "proposal" : "proposals"}. {proposalCount === 1 ? "It keeps" : "They keep"} the name and price {proposalCount === 1 ? "it was" : "they were"} made with.
+                  Ones you've sent also keep the description and menu your client saw. Drafts show your changes, and so does a proposal once you send it again.
                 </p>
               )}
             </div>

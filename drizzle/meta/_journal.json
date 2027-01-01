@@ -798,6 +798,13 @@
       "when": 1794300000000,
       "tag": "0118_menu_package_editor",
       "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1794400000000,
+      "tag": "0119_proposal_package_menus",
+      "breakpoints": true
     }
   ]
 }

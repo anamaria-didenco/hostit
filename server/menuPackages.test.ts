@@ -163,12 +163,18 @@ describe.skipIf(!HAS_DB)("menu packages (DB)", () => {
     }
   });
 
-  async function proposalWith(lines: Array<{ description: string; qty: number; unitPrice: number; total: number }>, n: number) {
+  async function proposalWith(lines: Array<{ description: string; qty: number; unitPrice: number; total: number }>, n: number, status = "sent") {
     const db = (await getDb())!;
     const [p] = await db.insert(proposals).values({
-      ownerId: OWNER, leadId, title: `Package test ${n}`, status: "sent", lineItems: JSON.stringify(lines), publicToken: `pkg-${OWNER}-${n}`,
+      ownerId: OWNER, leadId, title: `Package test ${n}`, status, lineItems: JSON.stringify(lines), publicToken: `pkg-${OWNER}-${n}`,
     } as any).returning();
     return p;
+  }
+  /** What the client's proposal page shows for these menus. */
+  async function clientMenus(proposalId: number) {
+    const db = (await getDb())!;
+    const [p] = await db.select().from(proposals).where(eq(proposals.id, proposalId));
+    return proposalMenus(OWNER, p.lineItems, p.packageMenus);
   }
 
   it("creates a package with its catalogue items, where the BEO reads them", async () => {
@@ -277,7 +283,7 @@ describe.skipIf(!HAS_DB)("menu packages (DB)", () => {
     expect(JSON.parse(after.lineItems!)).toEqual([{ description: oldLine, qty: 20, unitPrice: 70, total: 1400 }]);
     // The client still sees the menu, under the name it was sent with; with
     // no written menu, the ticked items are the menu.
-    expect(await proposalMenus(OWNER, after.lineItems)).toEqual([
+    expect(await clientMenus(sent.id)).toEqual([
       { line: oldLine, name: "Long lunch", description: "Three courses", menu: "Focaccia" },
     ]);
   });
@@ -303,12 +309,51 @@ describe.skipIf(!HAS_DB)("menu packages (DB)", () => {
     const withArchived = await caller.menu.listPackages({ includeArchived: true });
     expect(withArchived.find(p => p.id === id)).toMatchObject({ isActive: false });
     // and the client still sees what they were sold.
-    const [p] = await db.select().from(proposals).where(eq(proposals.id, sent.id));
-    expect(await proposalMenus(OWNER, p.lineItems)).toEqual([{ line, name: "Canapés", description: "Six pieces", menu: "Arancini\nCrostini" }]);
+    expect(await clientMenus(sent.id)).toEqual([{ line, name: "Canapés", description: "Six pieces", menu: "Arancini\nCrostini" }]);
 
-    // A new package with the same name wins over the deleted one.
+    // A new package with the same name wins over the deleted one on drafts
+    // and new proposals; the one already sent keeps what it went out with.
+    const draft = await proposalWith([{ description: line, qty: 10, unitPrice: 30, total: 300 }], 8, "draft");
     await caller.menu.createPackage({ name: "Canapés", type: "food", description: "Eight pieces", chefNotes: "New list" });
-    expect((await proposalMenus(OWNER, p.lineItems))[0]).toMatchObject({ description: "Eight pieces", menu: "New list" });
+    expect((await clientMenus(draft.id))[0]).toMatchObject({ description: "Eight pieces", menu: "New list" });
+    expect((await clientMenus(sent.id))[0]).toMatchObject({ description: "Six pieces", menu: "Arancini\nCrostini" });
+  });
+
+  it("an accepted proposal keeps the menu the client accepted after the package is edited", async () => {
+    const db = (await getDb())!;
+    const { id } = await caller.menu.createPackage({ name: "Set lunch", type: "food", pricePerHead: 55, description: "Two courses", catalogueItemIds: [focaccia, olives] });
+    const line = packageLineDescription({ type: "food", name: "Set lunch" });
+    const lines = [{ description: line, qty: 12, unitPrice: 55, total: 660 }];
+    const accepted = await proposalWith(lines, 9, "accepted");
+    const viewed = await proposalWith(lines, 10, "viewed");
+    const draft = await proposalWith(lines, 11, "draft");
+    const before = { line, name: "Set lunch", description: "Two courses", menu: "Focaccia\nOlives" };
+    expect(await clientMenus(accepted.id)).toEqual([before]);
+
+    await caller.menu.updatePackage({ id, description: "Three courses", chefNotes: "Focaccia\nPorchetta\nTiramisu", catalogueItemIds: [tiramisu] });
+    // What the client accepted, and what a client is looking at, stays put.
+    expect(await clientMenus(accepted.id)).toEqual([before]);
+    expect(await clientMenus(viewed.id)).toEqual([before]);
+    const after = { line, name: "Set lunch", description: "Three courses", menu: "Focaccia\nPorchetta\nTiramisu" };
+    expect(await clientMenus(draft.id)).toEqual([after]);
+    // The public page reads the saved copy too, and doesn't hand it out raw.
+    const page = await appRouter.createCaller({ ...ctx(OTHER), user: null } as any).proposals.getByToken({ token: accepted.publicToken });
+    expect(page?.menus).toEqual([before]);
+    expect(page?.proposal).not.toHaveProperty("packageMenus");
+    // A second edit doesn't overwrite the first copy.
+    await caller.menu.updatePackage({ id, description: "Four courses" });
+    expect(await clientMenus(accepted.id)).toEqual([before]);
+    const [row] = await db.select().from(proposals).where(eq(proposals.id, accepted.id));
+    expect(row.packageMenus).toEqual([{ line, description: "Two courses", menu: "Focaccia\nOlives" }]);
+
+    // Sending the viewed one again shows the client the package as it is now.
+    await caller.proposals.send({ id: viewed.id });
+    expect(await clientMenus(viewed.id)).toEqual([{ ...after, description: "Four courses" }]);
+    // Deleting it afterwards changes nothing for either.
+    await caller.menu.deletePackage({ id });
+    expect(await clientMenus(accepted.id)).toEqual([before]);
+    expect(await clientMenus(viewed.id)).toEqual([{ ...after, description: "Four courses" }]);
+    await db.delete(proposals).where(inArray(proposals.id, [accepted.id, viewed.id, draft.id]));
   });
 
   it("counts only this venue's proposals that have the package", async () => {

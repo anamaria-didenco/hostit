@@ -1896,10 +1896,11 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         // Also fetch venue settings for branding. Anyone with a proposal token
         // can reach this, so the page gets the public fields only.
         const venue = await getVenueSettings(proposal.ownerId);
-        // Internal notes are staff-only; never hand them to the client.
-        const { internalNotes: _internal, ...publicProposal } = proposal;
+        // Internal notes are staff-only; never hand them to the client. The
+        // saved package menus reach the page as `menus` below.
+        const { internalNotes: _internal, packageMenus: _savedMenus, ...publicProposal } = proposal;
         const { proposalMenus } = await import('./proposalMenus');
-        const menus = await proposalMenus(proposal.ownerId, proposal.lineItems);
+        const menus = await proposalMenus(proposal.ownerId, proposal.lineItems, proposal.packageMenus);
         const { listProposalPhotos } = await import('./proposalPhotos');
         const photos = await listProposalPhotos(proposal.id);
 
@@ -2047,7 +2048,23 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         if (before.expiresAt && new Date(before.expiresAt).getTime() < Date.now()) {
           throw new TRPCError({ code: 'BAD_REQUEST', message: "This proposal's expiry date has passed. Set a new one before sending, or the client won't be able to accept it." });
         }
-        await updateProposal(input.id, ctx.user.id, { status: "sent", sentAt: new Date() });
+        {
+          // Sending (again) shows the client the menu packages as they are
+          // now, so any menus saved from an earlier send are dropped. Under
+          // the package lock, so a package being saved at the same moment
+          // can't put the old copies back.
+          const { getDb } = await import('./db');
+          const { proposals: proposalsTable } = await import('../drizzle/schema');
+          const { eq, and } = await import('drizzle-orm');
+          const { lockPackages } = await import('./menuPackages');
+          const db = await getDb();
+          if (!db) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Database not available' });
+          await db.transaction(async (tx) => {
+            await lockPackages(tx, ctx.user.id);
+            await tx.update(proposalsTable).set({ status: "sent", sentAt: new Date(), packageMenus: null })
+              .where(and(eq(proposalsTable.id, input.id), eq(proposalsTable.ownerId, ctx.user.id)));
+          });
+        }
         const proposal = await getProposalById(input.id, ctx.user.id);
         let emailSent = false;
         let emailedTo: string | null = null;
@@ -3076,10 +3093,13 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         const db = await getDb();
         if (!db) throw new Error('DB not available');
         const { syncPackageItems, lockPackages, assertPackageNameFree } = await import('./menuPackages');
+        const { keepSentProposalMenus } = await import('./proposalMenus');
         const id = await db.transaction(async (tx) => {
           await lockPackages(tx, ctx.user.id);
           // Two live packages with one name would both claim the same proposals.
           await assertPackageNameFree(tx, ctx.user.id, { type: input.type, name: input.name });
+          // A new package can take over a deleted one's name on old proposals.
+          await keepSentProposalMenus(tx, ctx.user.id);
           const [result] = await tx.insert(menuPackages).values({
             ownerId: ctx.user.id,
             name: input.name.trim(),
@@ -3126,12 +3146,15 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         const db = await getDb();
         if (!db) throw new Error('DB not available');
         const { syncPackageItems, lockPackages, assertPackageNameFree } = await import('./menuPackages');
+        const { keepSentProposalMenus } = await import('./proposalMenus');
         await db.transaction(async (tx) => {
           await lockPackages(tx, ctx.user.id);
           const [before] = await tx.select().from(menuPackages)
             .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id), isNull(menuPackages.archivedAt)))
             .for('update').limit(1);
           if (!before) throw new TRPCError({ code: 'NOT_FOUND', message: 'Menu package not found' });
+          // Proposals already sent keep the description and menu they went out with.
+          await keepSentProposalMenus(tx, ctx.user.id);
           const updates: Record<string, unknown> = { updatedAt: new Date() };
           if (input.name !== undefined) updates.name = input.name.trim();
           if (input.description !== undefined) updates.description = input.description.trim() || null;
@@ -3165,10 +3188,19 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         const { eq, and, isNull } = await import('drizzle-orm');
         const db = await getDb();
         if (!db) throw new Error('DB not available');
-        const done = await db.update(menuPackages).set({ archivedAt: new Date(), isActive: false, updatedAt: new Date() })
-          .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id), isNull(menuPackages.archivedAt)))
-          .returning({ id: menuPackages.id });
-        if (done.length === 0) throw new TRPCError({ code: 'NOT_FOUND', message: 'Menu package not found' });
+        const { lockPackages } = await import('./menuPackages');
+        const { keepSentProposalMenus } = await import('./proposalMenus');
+        await db.transaction(async (tx) => {
+          await lockPackages(tx, ctx.user.id);
+          const [pkg] = await tx.select({ id: menuPackages.id }).from(menuPackages)
+            .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id), isNull(menuPackages.archivedAt)))
+            .for('update').limit(1);
+          if (!pkg) throw new TRPCError({ code: 'NOT_FOUND', message: 'Menu package not found' });
+          // A line it shared with another package now means that one instead.
+          await keepSentProposalMenus(tx, ctx.user.id);
+          await tx.update(menuPackages).set({ archivedAt: new Date(), isActive: false, updatedAt: new Date() })
+            .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id)));
+        });
         return { success: true };
       }),
   }),

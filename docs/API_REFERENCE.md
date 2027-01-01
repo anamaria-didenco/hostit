@@ -85,9 +85,9 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 - **list** `?` _(auth)_
 - **get** `query` _(auth)_ — input: `z.object({ id: z.number() })`
 - **byLead** `query` _(auth)_ — input: `z.object({ leadId: z.number() })`
-- **getByToken** `query` _(public)_ — input: `z.object({ token: z.string() })`
+- **getByToken** `query` _(public)_ — input: `z.object({ token: z.string() })`. `menus` is each menu package on it (server/proposalMenus.ts): a proposal that has gone out shows the copy saved in `packageMenus`, a draft shows the package as it is now
 - **create** `mutation` _(auth)_ — input: `z.object({ leadId: z.number(), title: z.string().min(1), introMessage: z.string().optional(), eventDate: z.string().optional(), eventEndDate: z.string().optional(), guestCount: z.number().optional(), spaceName: z.string().optional(), lineItems: z.array(z.object({ description: z.string(), qty: z.number(), unitPrice: z.n`
-- **send** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
+- **send** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`. Clears `packageMenus`, so the client sees the menu packages as they are now
 - **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), title: z.string().optional(), introMessage: z.string().optional(), lineItems: z.array(z.object({ description: z.string(), qty: z.number(), unitPrice: z.number(), total: z.number(), })).optional(), subtotalNzd: z.number().optional(), taxPercent: z.number().optional(), taxNzd: z.number().option`
 - **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **saveDrinks** `mutation` _(auth)_ — input: `z.object({ proposalId: z.number(), barOption: z.enum(["bar_tab", "cash_bar", "bar_tab_then_cash", "unlimited"]), tabAmount: z.number().optional(), selectedDrinks: z.array(z.string()), customDrinks: z.array(z.object({ name: z.string(), description: z.string().optional(), price: z.number().optional(), })), })`
@@ -116,6 +116,8 @@ Menu packages, edited in Settings › Menu & Catalogue. A package's items are `m
 - **createPackage** `mutation` _(auth)_ — input: `z.object({ name, description?, type: z.enum(['food', 'beverages', 'food_and_beverages']), pricePerHead? (dollars, 2dp), customPriceLabel?, chefNotes?, pdfUrl?, pdfName?, isActive?, catalogueItemIds?: number[] })`. Another venue's catalogue item is NOT_FOUND; a name and kind another live package already has is CONFLICT ("You already have a package called …")
 - **updatePackage** `mutation` _(auth)_ — input: `z.object({ id, …the same fields, all optional })`. A new name or kind is remembered in `previousLines`, so proposals sent under the old name still match the package. A change of name or kind to one another live package has is CONFLICT. `catalogueItemIds` replaces the picked items (rows from before the editor stay; an id deleted from the catalogue keeps its copy while it's still sent, and one that no longer exists is skipped)
 - **deletePackage** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`. Sets `archivedAt` and `isActive: false`; the row and its items are kept so proposals and BEOs that have the package still show it
+
+Before createPackage, updatePackage or deletePackage changes anything, every proposal of the venue that has gone out (not a draft) saves what its package lines show now in `proposals.packageMenus` (`keepSentProposalMenus`), so sent and accepted proposals keep the description and menu the client saw.
 
 ## email
 
