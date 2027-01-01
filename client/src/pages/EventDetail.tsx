@@ -27,7 +27,8 @@ import { currency, currencyWhole } from "@/lib/money";
 import NoTotalSet from "@/components/NoTotalSet";
 import { pageTitle } from "@shared/pageTitle";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
-import LeadProposals from "@/components/LeadProposals";
+import LeadProposals, { proposalStatusLabel } from "@/components/LeadProposals";
+import { eventProposal } from "@shared/eventProposal";
 import LinkedTasks from "@/components/LinkedTasks";
 import NbiEventPanel from "@/components/NbiEventPanel";
 import RecordPaymentButton from "@/components/RecordPaymentDialog";
@@ -126,6 +127,13 @@ export default function EventDetail() {
   const { data: eventChecklist } = trpc.checklists.getForBooking.useQuery(
     { bookingId },
     { enabled: !!user?.id && bookingId > 0 }
+  );
+
+  // The enquiry's proposals (the Documents list reads the same query), for the
+  // prep list's Proposal row. Staff logins can't read proposals.
+  const { data: leadProposals } = trpc.proposals.byLead.useQuery(
+    { leadId: booking?.leadId ?? 0 },
+    { enabled: !!user?.id && !isStaff && !!booking?.leadId }
   );
 
   const { data: venueSettings } = trpc.venue.get.useQuery({}, { enabled: !!user?.id });
@@ -271,9 +279,18 @@ export default function EventDetail() {
     updateBooking.mutate(patch);
   };
 
+  // The proposal this event goes by: the one the client accepted online
+  // (booking.proposalId). An event the venue confirmed itself has none, so
+  // it's the enquiry's accepted proposal, else the latest one sent or
+  // opened, else its newest (a draft, say). None at all: start one.
+  const proposalList = leadProposals ?? [];
+  const eventsProposal = booking.proposalId
+    ? proposalList.find(p => p.id === booking.proposalId) ?? null
+    : eventProposal(proposalList) ?? proposalList[0] ?? null;
+  const proposalIdToOpen = booking.proposalId ?? eventsProposal?.id ?? null;
   const openProposal = () => {
-    if (booking.proposalId) {
-      setLocation(`/proposals/new?proposalId=${booking.proposalId}`);
+    if (proposalIdToOpen) {
+      setLocation(`/proposals/new?proposalId=${proposalIdToOpen}`);
     } else if (booking.leadId) {
       setLocation(`/proposals/new?leadId=${booking.leadId}`);
     } else {
@@ -341,8 +358,13 @@ export default function EventDetail() {
   ];
 
   const prep: PrepItem[] = [
-    booking.proposalId
-      ? { key: "proposal", label: "Proposal", note: "On file", state: "done", action: <button type="button" onClick={openProposal} className={BTN_SM}>Open</button> }
+    proposalIdToOpen
+      ? { key: "proposal", label: "Proposal",
+          // Accepted (or linked, if the list hasn't loaded) is done; sent or
+          // opened is waiting on the client.
+          note: eventsProposal ? proposalStatusLabel(eventsProposal.status) : "On file",
+          state: booking.proposalId || eventsProposal?.status === "accepted" ? "done" : "idle",
+          action: <button type="button" onClick={openProposal} className={BTN_SM}>Open</button> }
       : { key: "proposal", label: "Proposal", note: "Not started", state: "idle", action: <button type="button" onClick={openProposal} className={BTN_SM}>Start</button> },
     booking.depositRequired === false
       ? { key: "deposit", label: "Deposit", note: "Not needed", state: "done" }
@@ -602,7 +624,7 @@ export default function EventDetail() {
               <div className="flex flex-col">
                 <button type="button" onClick={openProposal} className={docRow}>
                   <FileText className="w-4 h-4 text-primary flex-shrink-0" aria-hidden />
-                  <span className="flex-1">{booking.proposalId ? 'Open proposal builder' : 'Start proposal'}</span>
+                  <span className="flex-1">{proposalIdToOpen ? 'Open proposal builder' : 'Start proposal'}</span>
                 </button>
                 {booking.leadId && !isStaff && <div className="py-1"><LeadProposals leadId={booking.leadId} compact /></div>}
                 <button type="button" onClick={() => setBeoPreviewOpen(true)}

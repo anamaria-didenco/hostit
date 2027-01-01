@@ -2,7 +2,10 @@
  * Which of an enquiry's proposals an event goes by when the booking isn't
  * linked to one (the venue confirmed it itself): the accepted one, else the
  * latest one sent or opened. Drafts, declined and expired ones don't count.
+ * The BEO's menu packages and the event page's prep list both use it.
  */
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { eventProposal } from "../shared/eventProposal";
 
@@ -40,5 +43,17 @@ describe("eventProposal", () => {
       p(5, "accepted", { respondedAt: "2026-11-03" }),
     ])?.id).toBe(5);
     expect(eventProposal([p(7, "sent"), p(6, "sent")])?.id).toBe(7);
+  });
+});
+
+describe("the event page's prep list", () => {
+  const page = fs.readFileSync(path.resolve(__dirname, "../client/src/pages/EventDetail.tsx"), "utf8");
+  it("shows the enquiry's proposal (Sent, Opened, Accepted) when the event isn't linked to one", () => {
+    expect(page).toContain("trpc.proposals.byLead.useQuery(");
+    expect(page).toContain(": eventProposal(proposalList) ?? proposalList[0] ?? null;");
+    expect(page).toContain("note: eventsProposal ? proposalStatusLabel(eventsProposal.status) : \"On file\",");
+    // Open goes to that proposal, not a new one.
+    expect(page).toContain("const proposalIdToOpen = booking.proposalId ?? eventsProposal?.id ?? null;");
+    expect(page).toContain("setLocation(`/proposals/new?proposalId=${proposalIdToOpen}`);");
   });
 });
