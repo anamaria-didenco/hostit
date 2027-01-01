@@ -19,7 +19,8 @@ import {
   duplicatePackageNameError, lineIsPackage, packageForLine, packageForProposalLine, packageLineDescription, packageLines, packagePins,
   packagesOnLines, previousLinesAfterEdit, savedPackageMenus, togglePackageOnLines,
 } from "../shared/proposalPackages";
-import { menuPackageErrors, packagePriceError } from "../shared/menuPackageForm";
+import { menuPackageErrors, packagePrice, packagePriceError } from "../shared/menuPackageForm";
+import { parsePaymentAmount } from "../shared/paymentForm";
 import { settingsPlace, settingsSearch } from "../client/src/lib/settingsAddress";
 
 describe("package line helpers", () => {
@@ -152,6 +153,22 @@ describe("menu package form checks", () => {
     expect(packagePriceError("-5")).toMatch(/dollars/);
     expect(packagePriceError("abc")).toMatch(/dollars/);
     expect(packagePriceError("1000000")).toMatch(/under/);
+  });
+
+  it("takes a price typed like the payment form's amount: $, commas and spaces are fine", () => {
+    for (const [typed, price] of [["$80", 80], ["1,200", 1200], [" 65.50 ", 65.5], ["$ 1,200.5", 1200.5], [65.5, 65.5]] as const) {
+      expect(packagePriceError(typed), String(typed)).toBeNull();
+      expect(packagePrice(typed), String(typed)).toBe(price);
+      // The same tidy step as the payment form, so the two agree.
+      if (typeof typed === "string") expect(parsePaymentAmount(typed)).toBe(price);
+    }
+    expect(packagePrice("")).toBeNull();
+    expect(packagePrice("  ")).toBeNull();
+    expect(packagePrice(null)).toBeNull();
+    expect(packagePriceError("$")).toBeNull(); // nothing but the sign: no price
+    expect(packagePriceError("$12.345")).toMatch(/dollars/);
+    expect(packagePriceError("80 dollars")).toMatch(/dollars/);
+    expect(packagePriceError("$100,001")).toMatch(/under/);
   });
 });
 
@@ -346,6 +363,22 @@ describe.skipIf(!HAS_DB)("menu packages (DB)", () => {
     const after = await caller.menu.getPackage({ id });
     expect(after.catalogueItemIds).toEqual([]);
     await expect(caller.menu.updatePackage({ id, description: "Passed on trays", catalogueItemIds: after.items.map(i => i.catalogueItemId) })).resolves.toEqual({ success: true });
+  });
+
+  it("saves a price typed with $, commas or spaces, as the form sends it", async () => {
+    const { id } = await caller.menu.createPackage({ name: "Typed price", type: "food", pricePerHead: "$80" });
+    expect((await caller.menu.getPackage({ id })).pricePerHead).toBe("80.00");
+    await caller.menu.updatePackage({ id, pricePerHead: "1,200" });
+    expect((await caller.menu.getPackage({ id })).pricePerHead).toBe("1200.00");
+    await caller.menu.updatePackage({ id, pricePerHead: " 65.50 " });
+    expect((await caller.menu.getPackage({ id })).pricePerHead).toBe("65.50");
+    // Blank clears it, as null does.
+    await caller.menu.updatePackage({ id, pricePerHead: "  " });
+    expect((await caller.menu.getPackage({ id })).pricePerHead).toBeNull();
+    // What the form refuses, the server refuses too.
+    await expect(caller.menu.updatePackage({ id, pricePerHead: "$12.345" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller.menu.createPackage({ name: "Words", type: "food", pricePerHead: "eighty" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await caller.menu.deletePackage({ id });
   });
 
   it("refuses another venue's catalogue item and bad input", async () => {

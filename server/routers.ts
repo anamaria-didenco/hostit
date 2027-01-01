@@ -3069,7 +3069,9 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         name: z.string().trim().min(1).max(255),
         description: z.string().max(2000).optional(),
         type: z.enum(['food', 'beverages', 'food_and_beverages']),
-        pricePerHead: z.number().min(0).max(100000).optional(),
+        // A number, or the price as typed ("$80", "1,200"), tidied and
+        // checked as the Settings form does (shared/menuPackageForm.ts).
+        pricePerHead: z.union([z.number().min(0).max(100000), z.string().max(40)]).optional(),
         customPriceLabel: z.string().max(120).optional(),
         chefNotes: z.string().max(20000).optional(),
         // PDF URL must come from /api/upload-pdf — same shape contract as
@@ -3083,7 +3085,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import('./db');
         const { menuPackages } = await import('../drizzle/schema');
-        const { menuPackageErrors } = await import('@shared/menuPackageForm');
+        const { menuPackageErrors, packagePrice } = await import('@shared/menuPackageForm');
         const errors = menuPackageErrors({ name: input.name, pricePerHead: input.pricePerHead, description: input.description, chefNotes: input.chefNotes });
         if (Object.keys(errors).length) throw new TRPCError({ code: 'BAD_REQUEST', message: Object.values(errors)[0] });
         const db = await getDb();
@@ -3102,7 +3104,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
             name: input.name.trim(),
             description: input.description?.trim() || null,
             type: input.type,
-            pricePerHead: input.pricePerHead != null ? input.pricePerHead.toFixed(2) : null,
+            pricePerHead: packagePrice(input.pricePerHead)?.toFixed(2) ?? null,
             customPriceLabel: input.customPriceLabel ?? null,
             chefNotes: input.chefNotes?.trim() ? input.chefNotes : null,
             pdfUrl: input.pdfUrl ?? null,
@@ -3122,7 +3124,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         name: z.string().trim().min(1).max(255).optional(),
         description: z.string().max(2000).optional(),
         type: z.enum(['food', 'beverages', 'food_and_beverages']).optional(),
-        pricePerHead: z.number().min(0).max(100000).nullable().optional(),
+        pricePerHead: z.union([z.number().min(0).max(100000), z.string().max(40)]).nullable().optional(),
         customPriceLabel: z.string().max(120).nullable().optional(),
         chefNotes: z.string().max(20000).nullable().optional(),
         pdfUrl: z.string().regex(/^\/uploads\/[A-Za-z0-9._-]+\.pdf$/).nullable().optional(),
@@ -3134,7 +3136,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         const { getDb } = await import('./db');
         const { menuPackages } = await import('../drizzle/schema');
         const { eq, and, isNull } = await import('drizzle-orm');
-        const { menuPackageErrors } = await import('@shared/menuPackageForm');
+        const { menuPackageErrors, packagePrice } = await import('@shared/menuPackageForm');
         const { previousLinesAfterEdit, packageLineDescription } = await import('@shared/proposalPackages');
         // Only the fields sent are checked (a name left out keeps the saved one).
         const { name: nameError, ...otherErrors } = menuPackageErrors({ name: input.name, pricePerHead: input.pricePerHead ?? undefined, description: input.description, chefNotes: input.chefNotes });
@@ -3156,7 +3158,8 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           if (input.name !== undefined) updates.name = input.name.trim();
           if (input.description !== undefined) updates.description = input.description.trim() || null;
           if (input.type !== undefined) updates.type = input.type;
-          if (input.pricePerHead !== undefined) updates.pricePerHead = input.pricePerHead !== null ? input.pricePerHead.toFixed(2) : null;
+          // Null or blank clears the price.
+          if (input.pricePerHead !== undefined) updates.pricePerHead = packagePrice(input.pricePerHead)?.toFixed(2) ?? null;
           if (input.customPriceLabel !== undefined) updates.customPriceLabel = input.customPriceLabel;
           if (input.chefNotes !== undefined) updates.chefNotes = input.chefNotes?.trim() ? input.chefNotes : null;
           if (input.pdfUrl !== undefined) updates.pdfUrl = input.pdfUrl;

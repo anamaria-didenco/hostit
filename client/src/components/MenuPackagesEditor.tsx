@@ -14,7 +14,7 @@ import { trpc } from "@/lib/trpc";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { scrollBehavior } from "@/lib/scrollBehavior";
-import { MENU_PACKAGE_KINDS, menuPackageErrors, type MenuPackageKind } from "@shared/menuPackageForm";
+import { MENU_PACKAGE_KINDS, menuPackageErrors, packagePrice, type MenuPackageKind } from "@shared/menuPackageForm";
 import { duplicatePackageNameError } from "@shared/proposalPackages";
 
 type Form = {
@@ -172,7 +172,8 @@ export default function MenuPackagesEditor({ scrollOnOpen = false }: { scrollOnO
     if (found.name) { nameRef.current?.focus(); return; }
     if (found.price) { priceRef.current?.focus(); return; }
     if (Object.keys(found).length) return;
-    const price = form.pricePerHead.trim() ? Number(form.pricePerHead) : null;
+    // "$80", "1,200" and " 65 " are fine, as on the payment form.
+    const price = packagePrice(form.pricePerHead);
     const payload = {
       name: form.name.trim(),
       type: form.type,

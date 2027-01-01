@@ -1,7 +1,11 @@
 /**
  * The menu package form in Settings › Menu & Catalogue, checked the same way
  * in the browser and on the server (menu.createPackage / updatePackage).
+ * The price is tidied the way the payment form tidies an amount ("$80",
+ * "1,200" and " 65.50 " are fine), with the same helper.
  */
+import { tidyPaymentAmount } from "./paymentForm";
+
 export type MenuPackageKind = "food" | "beverages" | "food_and_beverages";
 
 export const MENU_PACKAGE_KINDS: { value: MenuPackageKind; label: string }[] = [
@@ -23,14 +27,24 @@ export function packageNameError(name: string | null | undefined): string | null
   return null;
 }
 
+/** The price as typed, tidied: no "$", commas or spaces. */
+const tidyPrice = (price: string | number | null | undefined) =>
+  typeof price === "number" ? String(price) : tidyPaymentAmount(price);
+
 /** Why a price per person can't be saved, or null. Blank means no price. */
 export function packagePriceError(price: string | number | null | undefined): string | null {
-  const raw = typeof price === "number" ? String(price) : String(price ?? "").trim();
+  const raw = tidyPrice(price);
   if (!raw) return null;
   if (!/^\d+(\.\d{1,2})?$/.test(raw)) return "Enter the price in dollars, like 65 or 65.50.";
   const n = Number(raw);
   if (!Number.isFinite(n) || n > PACKAGE_PRICE_MAX) return `Enter a price under $${PACKAGE_PRICE_MAX.toLocaleString("en-NZ")}.`;
   return null;
+}
+
+/** The price to save: null when blank. Check packagePriceError first. */
+export function packagePrice(price: string | number | null | undefined): number | null {
+  const raw = tidyPrice(price);
+  return raw ? Number(raw) : null;
 }
 
 /** The form's problems by field (name, price, description, menu); empty when it can be saved. */
