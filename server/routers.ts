@@ -8146,7 +8146,12 @@ Return ONLY valid JSON.`;
         if (!db) throw new Error('DB not available');
         const [wc] = await db.select().from(weddingChecklists).where(eq(weddingChecklists.shareToken, input.token)).limit(1);
         if (!wc) throw new TRPCError({ code: 'NOT_FOUND', message: 'Link not found' });
-        await db.update(weddingChecklists).set({ submittedAt: new Date(), updatedAt: new Date() }).where(eq(weddingChecklists.id, wc.id));
+        const submittedAt = new Date();
+        await db.update(weddingChecklists).set({ submittedAt, updatedAt: submittedAt }).where(eq(weddingChecklists.id, wc.id));
+        // Tell the venue, once per day the couple submits (sending it again
+        // after a change the same day doesn't repeat the alert).
+        const { notifyWeddingChecklistSubmitted } = await import('./weddingChecklist');
+        await notifyWeddingChecklistSubmitted(wc, submittedAt);
         return { success: true };
       }),
   }),
