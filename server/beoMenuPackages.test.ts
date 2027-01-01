@@ -15,6 +15,7 @@ import { getDb } from "./db";
 import { beoMenuPackages, packageProposal } from "./beoMenuPackages";
 import { handleBeoPdf } from "./beoPdf";
 import { proposalMenus } from "./proposalMenus";
+import { expireOverdueProposals } from "./proposalExpiry";
 import { respondToProposal } from "./proposalResponses";
 import { bookings, fnbItems, leadActivity, leads, menuCategories, menuCategoryItems, menuItems, menuPackages, proposals, runsheets, venueNotifications } from "../drizzle/schema";
 import { packageLineDescription } from "../shared/proposalPackages";
@@ -34,11 +35,12 @@ function ctx(): TrpcContext {
   } as TrpcContext;
 }
 
-/** The BEO's on-screen HTML for a booking, the same document that prints. */
-async function beoHtml(bookingId: number): Promise<string> {
+/** The BEO's on-screen HTML for a booking, the same document that prints:
+ *  the team's run sheet, or with `copy: "client"` the client's copy. */
+async function beoHtml(bookingId: number, query: Record<string, string> = {}): Promise<string> {
   let body = "";
   let status = 200;
-  const req: any = { params: { bookingId: String(bookingId) }, query: { format: "html" }, user: { id: OWNER } };
+  const req: any = { params: { bookingId: String(bookingId) }, query: { format: "html", ...query }, user: { id: OWNER } };
   const res: any = {
     headersSent: false,
     setHeader() {}, getHeader() { return undefined; },
@@ -323,6 +325,45 @@ describe.skipIf(!HAS_DB)("BEO menu packages (DB)", () => {
     } as any);
     const [p] = await db.select().from(proposals).where(eq(proposals.id, e.proposal.id));
     expect((await packageProposal(db, OWNER, e.booking, p))?.id).toBe(e.proposal.id);
+  });
+
+  it("a venue-confirmed event keeps its package once the proposal's expiry passes", async () => {
+    const db = (await getDb())!;
+    const { id } = await caller.menu.createPackage({ name: "Long lunch", type: "food", pricePerHead: 55, chefNotes: "Gnocchi\nTiramisu" });
+    const lunch = packageLineDescription({ type: "food", name: "Long lunch" });
+    const [ada] = await db.insert(leads).values({
+      ownerId: OWNER, firstName: "Ada", email: `ada-${OWNER}@example.test`, source: "manual", status: "booked",
+      spaceName: "Back Bar", eventDate: new Date("2027-09-10T07:00:00Z"), guestCount: 12,
+    }).returning();
+    // Sent with the builder's usual expiry, 14 days out. The client says yes
+    // by email and the venue confirms the event itself.
+    const expires = new Date(Date.now() + 14 * 86400_000).toISOString().slice(0, 10);
+    const sent = await caller.proposals.create({
+      leadId: ada.id, title: "Ada's lunch", spaceName: "Back Bar", eventDate: "2027-09-10", expiresAt: expires,
+      lineItems: [{ description: lunch, qty: 12, unitPrice: 55, total: 660 }],
+    });
+    await caller.proposals.send({ id: sent.id });
+    const booking = await caller.bookings.ensureForLead({ leadId: ada.id });
+    expect(booking.proposalId ?? null).toBeNull();
+    expect(await beoHtml(booking.id)).toContain("Gnocchi");
+
+    // Weeks later its expiry has passed and the hourly job marks it expired:
+    // nothing the client agreed changed. (Moved into the past rather than
+    // running the job in the future, which would expire other tests' rows.)
+    await db.update(proposals).set({ expiresAt: new Date(Date.now() - 60_000) }).where(eq(proposals.id, sent.id));
+    await expireOverdueProposals();
+    const [after] = await db.select().from(proposals).where(eq(proposals.id, sent.id));
+    expect(after.status).toBe("expired");
+    const [row] = await db.select().from(bookings).where(eq(bookings.id, booking.id));
+    expect((await packageProposal(db, OWNER, row, null))?.id).toBe(sent.id);
+    expect(await beoHtml(booking.id)).toContain("Gnocchi");
+    expect(await beoHtml(booking.id, { copy: "client" })).toContain("Gnocchi");
+
+    // A declined proposal still doesn't count.
+    await db.update(proposals).set({ status: "declined" }).where(eq(proposals.id, sent.id));
+    expect(await packageProposal(db, OWNER, row, null)).toBeNull();
+    expect(await beoHtml(booking.id)).not.toContain("Gnocchi");
+    await caller.menu.deletePackage({ id });
   });
 
   it("accepting saves the menu of a proposal sent before copies were kept", async () => {

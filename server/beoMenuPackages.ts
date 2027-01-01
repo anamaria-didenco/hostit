@@ -13,8 +13,8 @@
  *
  * The event's proposal is the one the booking is linked to (the client
  * accepted it online). An event the venue confirmed itself has no link, so it
- * goes by the enquiry's accepted proposal, else the latest one sent or opened
- * (see shared/eventProposal.ts and packageProposal below).
+ * goes by the enquiry's accepted proposal, else the latest one sent (opened or
+ * expired too: see shared/eventProposal.ts and packageProposal below).
  *
  * Matching the run sheet's dishes by name is kept only for package items
  * typed in before the Settings editor (menu_items with no catalogueItemId)
@@ -50,7 +50,7 @@ type PackageProposal = { id: number; lineItems: string | null; packageMenus: unk
  * The proposal whose package lines say what an event bought: the linked one
  * (`linked`, the booking's proposalId) when there is one; otherwise, for an
  * event the venue confirmed itself, the enquiry's accepted proposal, else the
- * latest one the client was sent. Same venue and enquiry only.
+ * latest one the client was sent, expired or not. Same venue and enquiry only.
  */
 export async function packageProposal(db: Db, ownerId: number, booking: { leadId?: number | null; proposalId?: number | null },
   linked: PackageProposal | null): Promise<PackageProposal | null> {

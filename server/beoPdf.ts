@@ -583,7 +583,8 @@ async function _renderBeo(req: Request, res: Response, mode: "auth" | "token" | 
     // the actual menu, not just the dish list; their PDFs go at the end.
     // A proposal that went out prints what it showed the client then. An
     // event the venue confirmed itself has no linked proposal: its packages
-    // come from the enquiry's accepted (else latest sent) proposal.
+    // come from the enquiry's accepted (else latest sent, expired or not)
+    // proposal.
     let linkedPackages: BeoMenuPackage[] = [];
     try {
       const soldOn = await packageProposal(db, userId, booking, proposal);
