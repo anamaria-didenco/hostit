@@ -109,6 +109,8 @@ import { LANE_INK, LANE_MARK, rowLane } from "@shared/enquiryLane";
 import { statusPalette } from "@shared/statusPalette";
 import { singleKeyShortcutAllowed, readCalendarShortcutsOn, writeCalendarShortcutsOn } from "@/lib/shortcutGuard";
 import { useDashboardHistory } from "@/hooks/useDashboardHistory";
+import { useSettingsAddress } from "@/hooks/useSettingsAddress";
+import { settingsPlace } from "@/lib/settingsAddress";
 import { settingsSectionAllowed } from "@/lib/settingsSections";
 
 // ─── Contact Form Config ─────────────────────────────────────────────────────
@@ -2744,7 +2746,22 @@ export default function Dashboard() {
     openLead: openLeadFromUrlOrFinder,
     openBooking: openBookingFromUrl,
     leadsLoaded: !!allLeads,
-    tabParams: { tab: "enquiries", keys: LIST_PARAM_KEYS },
+    tabParams: [{ tab: "enquiries", keys: LIST_PARAM_KEYS }, { tab: "settings", keys: ["sub", "stab"] }],
+  });
+  // The Settings section is in the address too (?sub=, ?stab=), so Reload,
+  // Back and a copied link come back to it.
+  useSettingsAddress({
+    active: tab === "settings",
+    place: settingsPlace(settingsSubTab, settingsSubTab === "venue" ? venueSettingsSection : settingsSubTab === "menu" ? menuSettingsSection : null),
+    onRestore: (sub, stab) => {
+      const s: SettingsSubTab = isSettingsSubTab(sub) ? sub : "venue";
+      setSettingsSubTab(s);
+      const venuePart = s === "venue" && (["details", "profile", "spaces"] as const).includes(stab as any) ? stab as "details" | "profile" | "spaces" : "details";
+      const menuPart = s === "menu" && (["packages", "catalogue"] as const).includes(stab as any) ? stab as "packages" | "catalogue" : "catalogue";
+      if (s === "venue") setVenueSettingsSection(venuePart);
+      if (s === "menu") setMenuSettingsSection(menuPart);
+      return settingsPlace(s, s === "venue" ? venuePart : s === "menu" ? menuPart : null);
+    },
   });
 
   const parseEnquiryMutation = trpc.leads.parseEnquiryText.useMutation({

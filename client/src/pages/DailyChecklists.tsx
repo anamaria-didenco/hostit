@@ -1122,7 +1122,7 @@ function SettingsPanel({
                 <img src={logo} alt="Logo" className="h-12 w-auto max-w-[140px] object-contain rounded" />
                 <div>
                   <p className="font-dm text-xs text-[#1a1209] font-medium">Logo set</p>
-                  <a href="/dashboard#settings" className="font-dm text-xs text-[#2f5488] hover:underline">Change in Venue Settings →</a>
+                  <a href="/dashboard?tab=settings&sub=brand-pack" className="font-dm text-xs text-[#2f5488] hover:underline">Change it in Settings › Brand Pack →</a>
                 </div>
               </div>
             ) : (
@@ -1130,7 +1130,7 @@ function SettingsPanel({
                 <Image className="w-8 h-8 text-[#c9a84c]/50" />
                 <div>
                   <p className="font-dm text-xs text-[#83745b]">No logo uploaded yet.</p>
-                  <a href="/dashboard#settings" className="font-dm text-xs text-[#2f5488] hover:underline">Upload logo in Venue Settings →</a>
+                  <a href="/dashboard?tab=settings&sub=brand-pack" className="font-dm text-xs text-[#2f5488] hover:underline">Upload it in Settings › Brand Pack →</a>
                 </div>
               </div>
             )}
