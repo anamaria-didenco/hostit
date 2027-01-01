@@ -13,7 +13,7 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "./db";
 import {
   leads, bookings, runsheets, proposals, floorPlans, menuPackages,
-  menuSections, menuCategories, equipment, dailyChecklists,
+  menuCategories, equipment, dailyChecklists,
 } from "../drizzle/schema";
 
 const PARENTS = {
@@ -23,7 +23,6 @@ const PARENTS = {
   proposal: proposals,
   floorPlan: floorPlans,
   menuPackage: menuPackages,
-  menuSection: menuSections,
   menuCategory: menuCategories,
   equipment,
   dailyChecklist: dailyChecklists,
@@ -33,7 +32,7 @@ export type ParentKind = keyof typeof PARENTS;
 
 const LABEL: Record<ParentKind, string> = {
   lead: "Enquiry", booking: "Event", runsheet: "Runsheet", proposal: "Proposal",
-  floorPlan: "Floor plan", menuPackage: "Menu package", menuSection: "Menu section",
+  floorPlan: "Floor plan", menuPackage: "Menu package",
   menuCategory: "Menu category", equipment: "Equipment item", dailyChecklist: "Checklist",
 };
 

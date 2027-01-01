@@ -1607,31 +1607,6 @@ export default function Dashboard() {
 
   // One-tap follow-up: email the enquirer a nudge and push the next follow-up
   // out a week (so the lead leaves the "needs follow-up" list).
-  const sendFollowUp = trpc.leads.sendFollowUp.useMutation({
-    onSuccess: (res: any, vars) => {
-      if (res?.sent) {
-        const next = res.nextFollowUp ? new Date(res.nextFollowUp).toLocaleDateString('en-NZ', { weekday: 'short', day: 'numeric', month: 'short' }) : null;
-        toast.success(`Follow-up sent to ${res.to} and logged on the enquiry.${next ? ` Next follow-up: ${next}.` : ''}`);
-        refetchLeads();
-        utils.dashboard.invalidate();
-        utils.followUps.leadStatus.invalidate();
-        utils.inbox.invalidate();
-        utils.leads.getActivity.invalidate({ leadId: vars.leadId });
-        const patch = (prev: any) => prev && prev.id === vars.leadId
-          ? { ...prev, followUpDate: res.nextFollowUp ?? prev.followUpDate, lastActivityAt: new Date(), ...(res.statusAdvanced ? { status: 'contacted', respondedAt: prev.respondedAt ?? new Date() } : {}) }
-          : prev;
-        setSelectedLead(patch);
-        setSelectedBooking((prev: any) => prev?._isLead ? patch(prev) : prev);
-      } else {
-        toast.error(
-          res?.reason === 'smtp_not_configured' ? 'Set up your email (SMTP) in Settings first, then you can send follow-ups.'
-          : res?.reason === 'no_client_email' ? 'This enquiry has no email address on file.'
-          : 'Could not send the follow-up — please try again.'
-        );
-      }
-    },
-    onError: () => toast.error('Could not send the follow-up — please try again.'),
-  });
 
   // ── In-app new enquiry notifications ──────────────────────────────────────
   const knownMaxLeadId = useRef<number | null>(null);
@@ -1745,14 +1720,6 @@ export default function Dashboard() {
       case 'conversion_rate': return setTab('reports');
     }
   };
-  const { data: selectedLeadActivity } = trpc.leads.getActivity.useQuery(
-    { leadId: selectedLead?.id ?? 0 },
-    { enabled: !!selectedLead?.id }
-  );
-  const { data: selectedLeadRunsheets } = trpc.runsheets.list.useQuery(
-    { leadId: selectedLead?.id ?? 0 },
-    { enabled: !!selectedLead?.id }
-  );
   const drawerLeadId = selectedBooking?._isLead ? selectedBooking.id : null;
   // The enquiry's status as the server has it (the drawer flips its own copy
   // the moment you pick one, before the change has actually gone through).
@@ -3302,19 +3269,6 @@ export default function Dashboard() {
     onSuccess: async (_r, vars) => { await refetchChecklistTemplates(); closeTemplateEdit(vars.id); toast.success("Template saved"); },
     onError: () => toast.error("Couldn't save the template — please try again."),
   });
-
-  // Menu Sections & Sales Categories (for Settings > Menu)
-  const { data: menuSectionsList, refetch: refetchMenuSections } = trpc.menuSections.list.useQuery(undefined, { enabled: !!user?.id && settingsSubTab === 'menu' && menuSettingsSection === 'packages' });
-  const { data: salesCategoriesList, refetch: refetchSalesCategories } = trpc.salesCategories.list.useQuery(undefined, { enabled: !!user?.id && settingsSubTab === 'menu' && menuSettingsSection === 'packages' });
-  const [menuSettingsTab, setMenuSettingsTab] = useState<'sections'|'categories'|'items'>('sections');
-  const [showSectionForm, setShowSectionForm] = useState(false);
-  const [sectionForm, setSectionForm] = useState({ name: '', salesCategory: '', hasSalesTax: true, hasAdminFee: true, hasGratuity: true, applyToMin: true });
-  const [showCategoryForm, setShowCategoryForm] = useState(false);
-  const [categoryForm, setCategoryForm] = useState({ name: '' });
-  const createMenuSection = trpc.menuSections.create.useMutation({ onSuccess: () => { refetchMenuSections(); setShowSectionForm(false); setSectionForm({ name: '', salesCategory: '', hasSalesTax: true, hasAdminFee: true, hasGratuity: true, applyToMin: true }); toast.success('Section added!'); } });
-  const deleteMenuSection = trpc.menuSections.delete.useMutation({ onSuccess: () => { refetchMenuSections(); toast.success('Section deleted'); } });
-  const createSalesCategory = trpc.salesCategories.create.useMutation({ onSuccess: () => { refetchSalesCategories(); setShowCategoryForm(false); setCategoryForm({ name: '' }); toast.success('Category added!'); } });
-  const deleteSalesCategory = trpc.salesCategories.delete.useMutation({ onSuccess: () => { refetchSalesCategories(); toast.success('Category deleted'); } });
 
   // Menu Catalogue state
   const { data: catalogCategories, refetch: refetchCatalogCategories } = trpc.menuCatalog.listCategories.useQuery({ type: 'all' }, { enabled: !!user?.id && settingsSubTab === 'menu' && menuSettingsSection === 'catalogue' });

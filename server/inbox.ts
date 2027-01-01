@@ -9,8 +9,7 @@
  * out-of-office replies and bounces are ignored. Nothing in the mailbox is
  * changed: messages are fetched with BODY.PEEK, so they stay unread.
  *
- * Outbound: the client-email senders (email.send, leads.sendFollowUp,
- * proposals.send) use leadMailHeaders() for a stable Message-ID and a Reply-To
+ * Outbound: the client-email senders (email.send, proposals.send) use leadMailHeaders() for a stable Message-ID and a Reply-To
  * that includes the polled inbox, and recordLeadMessage() to log what was sent.
  */
 import { and, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
