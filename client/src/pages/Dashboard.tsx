@@ -6355,7 +6355,7 @@ export default function Dashboard() {
                       <div>
                         <label htmlFor="vs-postcode" className="font-bebas text-xs tracking-widest text-sage block mb-1">POSTCODE</label>
                         <Input id="vs-postcode" inputMode="numeric" autoComplete="postal-code" value={settingsForm.postcode} onChange={e => setSettingsForm((f: any) => ({ ...f, postcode: e.target.value }))}
-                          placeholder="8011" className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
+                          placeholder="e.g. 1010" className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
                       </div>
                       <div>
                         <label htmlFor="vs-country" className="font-bebas text-xs tracking-widest text-sage block mb-1">COUNTRY</label>
