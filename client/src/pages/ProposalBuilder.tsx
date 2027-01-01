@@ -17,6 +17,7 @@ import { toLocalDateInput } from "@/lib/dateTime";
 import { duplicatePackageLines, isPackageLine, packageLineDescription, packageNameFromLine, withoutDuplicatePackageLines } from "@shared/proposalPackages";
 import { isProposalLocked, proposalMoney } from "@shared/proposalTotals";
 import { percentError } from "@shared/settingsValidation";
+import { GST_PERCENT } from "@shared/gst";
 import { markInvalid } from "@/lib/fieldErrorAria";
 import { ProposalStepper, ProposalSection, PbSectionHead, PbCallout, useActiveStep, type ProposalStep } from "@/components/ProposalBuilderParts";
 
@@ -88,7 +89,7 @@ export default function ProposalBuilder() {
   const [lineItems, setLineItems] = useState<LineItem[]>([
     { description: "Venue Hire", qty: 1, unitPrice: 0, total: 0 },
   ]);
-  const [taxPercent, setTaxPercent] = useState(15);
+  const [taxPercent, setTaxPercent] = useState(GST_PERCENT);
   const [depositPercent, setDepositPercent] = useState(25);
   const [termsAndConditions, setTermsAndConditions] = useState(
     "1. A deposit of the agreed percentage is required to secure the booking.\n2. Cancellations made less than 14 days prior to the event will forfeit the deposit.\n3. Final guest numbers must be confirmed 7 days before the event.\n4. The venue reserves the right to adjust pricing if guest numbers change significantly."
@@ -473,7 +474,7 @@ export default function ProposalBuilder() {
       setTitle(f.title ?? ""); setIntroMessage(f.introMessage ?? ""); setEventDate(f.eventDate ?? "");
       setGuestCount(f.guestCount ?? ""); setSpaceName(f.spaceName ?? "");
       if (Array.isArray(f.lineItems)) setLineItems(f.lineItems);
-      setTaxPercent(Number(f.taxPercent ?? 15)); setDepositPercent(Number(f.depositPercent ?? 25));
+      setTaxPercent(Number(f.taxPercent ?? GST_PERCENT)); setDepositPercent(Number(f.depositPercent ?? 25));
       setTermsAndConditions(f.termsAndConditions ?? ""); setInternalNotes(f.internalNotes ?? ""); setExpiresAt(f.expiresAt ?? ""); setMenuChoice(!!f.menuChoice);
       setMinimumSpend(f.minimumSpend ?? ""); setFoodTotalOverride(f.foodTotalOverride ?? ""); setAutoBarTab(f.autoBarTab ?? true);
       setQuoteNotes(f.quoteNotes ?? ""); if (Array.isArray(f.hireItems)) setHireItems(f.hireItems);

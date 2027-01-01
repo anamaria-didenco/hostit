@@ -1,5 +1,6 @@
 import React, { Fragment, useState, useMemo, useRef, useEffect, useId } from "react";
 import { ymdInTz } from "@shared/automatedTasks";
+import { GST_SETTINGS_NOTE } from "@shared/gst";
 import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
 import InstallAppHint from "@/components/InstallAppHint";
@@ -520,7 +521,6 @@ function SettingsSidebar({ settingsSubTab, setSettingsSubTab, venueName, venueLo
       ...(canManageAccount ? [{ id: "brand-pack", label: "Brand Pack" }] : []),
       { id: "floor-plans", label: "Floor Plans" },
       { id: "menu", label: "Menu & Catalogue" },
-      { id: "taxes", label: "Taxes & Fees" },
     ]},
     { label: "Enquiries & sales", items: [
       { id: "lead-form", label: "Contact Form" },
@@ -818,16 +818,16 @@ export default function Dashboard() {
     window.location.href = "/login";
   };
   type DashTab = "overview"|"enquiries"|"calendar"|"settings"|"tasks"|"reports"|"payments";
-  type SettingsSubTab = "venue"|"brand-pack"|"lead-form"|"integrations"|"menu"|"templates"|"email"|"staff-emails"|"automated-tasks"|"taxes"|"team"|"floor-plans"|"statuses"|"waitlist"|"follow-ups";
+  type SettingsSubTab = "venue"|"brand-pack"|"lead-form"|"integrations"|"menu"|"templates"|"email"|"staff-emails"|"automated-tasks"|"team"|"floor-plans"|"statuses"|"waitlist"|"follow-ups";
   // "expressbook" is left out on purpose: the feature is unfinished, so an
   // old ?tab=expressbook link falls back to the overview.
   // "contacts" and "expressbook" are gone: Contacts was an empty, unlinked
   // list (repeat clients show on their enquiries instead) and Express Book is
   // unfinished. Old links fall back to the overview.
   const DASH_TABS: readonly DashTab[] = ["overview","enquiries","calendar","settings","tasks","reports","payments"];
-  const SETTINGS_SUB_TABS: readonly SettingsSubTab[] = ["venue","brand-pack","lead-form","integrations","menu","templates","email","staff-emails","automated-tasks","taxes","team","floor-plans","statuses","waitlist","follow-ups"];
-  // Any other ?sub= value (old mock-ups such as group-settings or profile)
-  // falls back to Venue.
+  const SETTINGS_SUB_TABS: readonly SettingsSubTab[] = ["venue","brand-pack","lead-form","integrations","menu","templates","email","staff-emails","automated-tasks","team","floor-plans","statuses","waitlist","follow-ups"];
+  // Any other ?sub= value (old mock-ups such as group-settings or profile,
+  // or the old Taxes & Fees page, now a line under Venue) falls back to Venue.
   const isDashTab = (v: string | null): v is DashTab => v !== null && (DASH_TABS as readonly string[]).includes(v);
   // Old links: ?tab=pipeline was the Enquiries board and ?tab=menu was
   // Settings > Menu & Catalogue. Mapped here, in one place.
@@ -1808,11 +1808,11 @@ export default function Dashboard() {
       reports: "Reports",
       payments: "Payments",
     };
-    // Settings has 15 sections under one tab: name the section too, so a
+    // Settings has 14 sections under one tab: name the section too, so a
     // screen-reader user hears which one opened (the h1 changes silently).
     const SETTINGS_TITLES: Partial<Record<SettingsSubTab, string>> = {
       venue: "Venue", "brand-pack": "Brand Pack", "floor-plans": "Floor Plans", menu: "Menu & Catalogue",
-      taxes: "Taxes & Fees", "lead-form": "Contact Form", statuses: "Enquiry Statuses", waitlist: "Waitlist",
+      "lead-form": "Contact Form", statuses: "Enquiry Statuses", waitlist: "Waitlist",
       templates: "Templates", "follow-ups": "Follow-ups", "automated-tasks": "Automated Tasks", email: "Email",
       "staff-emails": "BEO Email Recipients", team: "Team", integrations: "Integrations",
     };
@@ -6322,6 +6322,12 @@ export default function Dashboard() {
                     </div>
                   </div>
 
+                  {/* ── GST (this was the Taxes & Fees page; nothing to set) ── */}
+                  <div className="dante-card p-4 md:p-6">
+                    <h2 className="font-bebas text-xs tracking-widest text-sage mb-2">GST</h2>
+                    <p className="font-dm text-sm text-ink/70">{GST_SETTINGS_NOTE}</p>
+                  </div>
+
                   {/* ── Theme Colour Scheme ── */}
                   <div className="dante-card p-6">
                     <h2 className="font-bebas text-xs tracking-widest text-sage mb-4">COLOUR SCHEME</h2>
@@ -7863,25 +7869,6 @@ export default function Dashboard() {
                   <XeroSettingsCard />
                 </div>
                 </div>
-              )}
-
-              {/* ── TAXES & FEES SUB-TAB ───────────────────────── */}
-              {settingsSubTab === "taxes" && (
-              <div className="max-w-3xl mx-auto">
-              <h1 className="font-cormorant text-3xl font-semibold text-ink mb-6">Taxes & Fees</h1>
-              <div className="dante-card p-5">
-                <p className="font-dm text-sm text-ink/70 mb-4">Proposals, run sheets and Xero invoices use New Zealand GST at 15%. It's set for you and can't be changed here.</p>
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between py-3 border-b border-gold/10">
-                    <div>
-                      <div className="font-cormorant font-semibold text-ink">GST (New Zealand)</div>
-                      <div className="font-dm text-xs text-ink/60">15% applied to all taxable items</div>
-                    </div>
-                    <span className="font-bebas text-sm text-forest bg-forest/10 px-3 py-1">15%</span>
-                  </div>
-                </div>
-              </div>
-              </div>
               )}
 
               {/* ── BEO EMAIL RECIPIENTS SUB-TAB ───────────────────────────── */}
