@@ -4,7 +4,7 @@ import * as XLSX from "xlsx";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import { X, Upload, FileText, AlertCircle, CheckCircle2, ChevronDown } from "lucide-react";
-import { importDateOrder, readImportDate, type ImportDate } from "@shared/importDate";
+import { importDateOrder, readImportDate, wrongWayRound, type ImportDate } from "@shared/importDate";
 import { DEFAULT_VENUE_TZ } from "@shared/eventDate";
 import { importStatusKey, importStatusLabel } from "@shared/importStatus";
 import { DEFAULT_STATUSES, type StatusDef } from "@shared/enquiryStatuses";
@@ -67,7 +67,11 @@ function DateCell({ d }: { d: ImportDate }) {
   if (d.kind === "date") return <>{d.label}</>;
   return (
     <span className="text-amber-900">
-      {d.kind === "ambiguous" ? `"${d.text}" could be ${d.readings[0]} or ${d.readings[1]}: no date` : `Can't read "${d.text}": no date`}
+      {d.kind === "ambiguous"
+        ? `"${d.text}" could be ${d.readings[0]} or ${d.readings[1]}: no date`
+        : d.fileOrder
+          ? `Can't read "${d.text}" (${d.fileOrder === "dmy" ? "month first, unlike the rest of the file" : "day first, unlike the rest of the file"}): no date`
+          : `Can't read "${d.text}": no date`}
     </span>
   );
 }
@@ -200,10 +204,14 @@ export default function CsvImportModal({ onClose, onImported, timeZone, statuses
   // Dates are read as the import will read them (shared/importDate.ts): day
   // first unless the file shows it puts the month first.
   const dateRules = { ...importDateOrder(allLeads.map(l => l.eventDate)), timeZone: timeZone || DEFAULT_VENUE_TZ };
-  const unusableDates = allLeads.filter(l => {
-    const k = readImportDate(l.eventDate, dateRules).kind;
-    return k === "unreadable" || k === "ambiguous";
-  }).length;
+  const readDates = allLeads.map(l => readImportDate(l.eventDate, dateRules));
+  // The few rows written the other way round from the rest of the file (often
+  // typos): listed by name, as they may not be in the first 5 shown.
+  const oddRows = allLeads.flatMap((l, i) => {
+    const d = readDates[i];
+    return d.kind === "unreadable" && d.fileOrder ? [{ name: [l.firstName, l.lastName].filter(Boolean).join(" ") || l.email || "", text: d.text }] : [];
+  });
+  const unusableDates = readDates.filter(d => (d.kind === "unreadable" && !d.fileOrder) || d.kind === "ambiguous").length;
 
   const templateCsv =
     "data:text/csv;charset=utf-8," +
@@ -313,6 +321,22 @@ export default function CsvImportModal({ onClose, onImported, timeZone, statuses
                   </span>
                 </div>
               )}
+              {oddRows.length > 0 && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-sm text-amber-900 flex gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="space-y-1">
+                    <p>
+                      {oddRows.length === 1 ? "1 row writes its date" : `${oddRows.length} rows write their dates`} the other way round from the rest of this file
+                      {" "}({wrongWayRound(dateRules.order).replace(/^it only works/, oddRows.length === 1 ? "it only works" : "they only work")}).
+                      {" "}{oddRows.length === 1 ? "It comes" : "They come"} in with no date and a note quoting what the file had, so check {oddRows.length === 1 ? "it" : "them"}:
+                    </p>
+                    <ul className="list-disc pl-5">
+                      {oddRows.slice(0, 10).map((r, i) => <li key={i}>{r.name}: "{r.text}"</li>)}
+                      {oddRows.length > 10 && <li>…and {oddRows.length - 10} more</li>}
+                    </ul>
+                  </div>
+                </div>
+              )}
               <div className="overflow-x-auto rounded-xl border border-gray-100">
                 <table className="w-full text-xs">
                   <thead className="bg-gray-50 text-gray-500 font-medium">
@@ -332,7 +356,7 @@ export default function CsvImportModal({ onClose, onImported, timeZone, statuses
                         <td className="px-3 py-2 font-medium text-gray-900">{r.firstName} {r.lastName}</td>
                         <td className="px-3 py-2 text-gray-500">{r.email || "—"}</td>
                         <td className="px-3 py-2 text-gray-500">{r.eventType || "—"}</td>
-                        <td className="px-3 py-2 text-gray-500"><DateCell d={readImportDate(r.eventDate, dateRules)} /></td>
+                        <td className="px-3 py-2 text-gray-500"><DateCell d={readDates[i]} /></td>
                         <td className="px-3 py-2 text-gray-500">{r.guestCount ?? "—"}</td>
                         <td className="px-3 py-2 text-gray-500">{r.spaceName || "—"}</td>
                         <td className="px-3 py-2">

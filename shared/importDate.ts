@@ -8,8 +8,9 @@
  *  - 2027-04-03 (and 2027/04/03), with or without a time, and exact moments
  *    from other systems (2027-04-03T05:30:00Z, 2027-04-03 18:30:00+13);
  *  - 3/4/2027, 03-04-27, 3.4.2027: day first, as in New Zealand, unless the
- *    file itself shows it puts the month first (some row reads 12/25/2027 and
- *    none reads 25/12/2027);
+ *    file itself clearly puts the month first (importDateOrder: more than one
+ *    row reads like 12/25/2027, and they clearly outnumber rows like
+ *    25/12/2027);
  *  - 3 April 2027, Sat 3 Apr 2027, April 3, 2027, and Excel's 3-Apr-2027,
  *    03-Apr-27 and 3 Apr 27 (a two-digit year is 20xx, as above);
  *  - Excel's own date numbers (46480), which is how .xlsx date cells arrive.
@@ -17,10 +18,13 @@
  * time zone; without one the date is stored as a date only (midnight UTC,
  * shared/eventDate.ts).
  *
- * Anything else is "unreadable". A date that could be read either way round
- * in a file that uses both orders (3/4/2027 next to 25/12/2027 and 12/25/2027)
- * is "ambiguous". Neither is guessed: the row comes in with no date and a
- * note quoting the text, and never becomes an event.
+ * Anything else is "unreadable". So is a date that only works the other way
+ * round from the rest of the file (4/13/2027 in a file read day first): one
+ * odd row, often a typo, doesn't decide how the whole file reads. A date that
+ * could be read either way round in a file that really uses both orders (as
+ * many rows like 25/12/2027 as like 12/25/2027) is "ambiguous". None is
+ * guessed: the row comes in with no date and a note quoting the text, and
+ * never becomes an event.
  *
  * Shared by the server (server/csvImport.ts) and the import preview
  * (client/src/components/CsvImportModal.tsx), so the preview shows the date
@@ -34,7 +38,11 @@ export type ImportDateRules = { order: DateOrder; mixed: boolean; timeZone: stri
 export type ImportDate =
   | { kind: "none" }
   | { kind: "date"; date: Date; label: string }
-  | { kind: "unreadable"; text: string }
+  /**
+   * `fileOrder` is set when the date only works the other way round from the
+   * file (4/13/2027 in a file read day first): it's the file's order.
+   */
+  | { kind: "unreadable"; text: string; fileOrder?: DateOrder }
   | { kind: "ambiguous"; text: string; readings: [string, string] };
 
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
@@ -120,20 +128,31 @@ function exactMoment(y: number, m: number, d: number, rest: string): Date | null
 const timeOf = (rest: string | undefined): number | null | undefined => (rest === undefined ? undefined : readTime(rest));
 
 /**
- * Which way round the file writes its day/month dates, from every date in it:
- * a first number over 12 means day first, a second one over 12 month first.
- * Nothing either way (or only day-first rows): day first, as in New Zealand.
+ * Which way round the file writes its day/month dates, by weight of evidence.
+ * A first number over 12 (25/12/2027) shows a row puts the day first, a
+ * second one over 12 (12/25/2027) that it puts the month first; 3/4/2027
+ * shows nothing.
+ *  - Day first, as in New Zealand, unless month-first rows clearly win: more
+ *    than one of them, and at least four times as many as day-first rows.
+ *  - The few rows that go against the winner (at most a quarter as many, or
+ *    a single row) are odd ones out, often typos: readImportDate calls just
+ *    those unreadable, and the rest of the file reads as normal.
+ *  - Only when both orders really are common (3 rows each way, say) is the
+ *    file "mixed": then 3/4/2027 could be either day, and is ambiguous.
  */
 export function importDateOrder(texts: readonly (string | null | undefined)[]): { order: DateOrder; mixed: boolean } {
   let dayFirst = 0, monthFirst = 0;
   for (const t of texts) {
     const m = NUMERIC.exec(String(t ?? "").trim());
     if (!m) continue;
-    const a = Number(m[1]), b = Number(m[2]);
-    if (a > 12 && b <= 12) dayFirst++;
-    else if (b > 12 && a <= 12) monthFirst++;
+    const a = Number(m[1]), b = Number(m[2]), y = fullYear(m[3]);
+    if (a > 12 && validDay(y, b, a)) dayFirst++;
+    else if (b > 12 && validDay(y, a, b)) monthFirst++;
   }
-  return { order: monthFirst > 0 && dayFirst === 0 ? "mdy" : "dmy", mixed: monthFirst > 0 && dayFirst > 0 };
+  const clearlyMore = (more: number, fewer: number) => fewer * 4 <= more;
+  if (monthFirst >= 2 && clearlyMore(monthFirst, dayFirst)) return { order: "mdy", mixed: false };
+  if (monthFirst <= 1 || clearlyMore(dayFirst, monthFirst)) return { order: "dmy", mixed: false };
+  return { order: "dmy", mixed: true };
 }
 
 /** Read one imported date by the file's rules (importDateOrder) in the venue's time zone. */
@@ -175,6 +194,12 @@ export function readImportDate(raw: string | number | null | undefined, rules: I
     if (minutes === null) return unreadable;
     let day: number, month: number;
     if (a > 12 && b > 12) return unreadable;
+    // A real date, but only the other way round from the rest of the file:
+    // an odd one out (often a typo), so not guessed.
+    if (!rules.mixed && (rules.order === "dmy" ? b > 12 : a > 12)) {
+      const real = rules.order === "dmy" ? validDay(y, a, b) : validDay(y, b, a);
+      return real ? { kind: "unreadable", text, fileOrder: rules.order } : unreadable;
+    }
     if (a > 12) { day = a; month = b; }
     else if (b > 12) { day = b; month = a; }
     else if (a === b) { day = a; month = a; }
@@ -205,7 +230,15 @@ export function readImportDate(raw: string | number | null | undefined, rules: I
 
 /** What to say on an enquiry whose date couldn't be used (null when it could). */
 export function importDateProblem(d: ImportDate): string | null {
+  if (d.kind === "unreadable" && d.fileOrder) return `the date "${d.text}" couldn't be read (${wrongWayRound(d.fileOrder)})`;
   if (d.kind === "unreadable") return `the date "${d.text}" couldn't be read`;
   if (d.kind === "ambiguous") return `the date "${d.text}" could be ${d.readings[0]} or ${d.readings[1]}`;
   return null;
+}
+
+/** Why a date that only works the other way round from the file wasn't read. */
+export function wrongWayRound(fileOrder: DateOrder): string {
+  return fileOrder === "dmy"
+    ? "it only works with the month first, but this file's dates are read day first"
+    : "it only works with the day first, but this file's dates are read month first";
 }

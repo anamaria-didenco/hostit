@@ -16,9 +16,10 @@
  * is what keeps an imported history quiet.
  *
  * Dates are read by shared/importDate.ts: day first as in New Zealand (unless
- * the file shows it puts the month first), in the venue's time zone. A date
- * that can't be read, or could be read two ways, is never guessed: the row
- * comes in with no date and a note quoting the text.
+ * the file's rows clearly put the month first), in the venue's time zone. A
+ * date that can't be read, only works the other way round from the rest of
+ * the file, or could be read two ways, is never guessed: the row comes in
+ * with no date and a note quoting the text.
  */
 import { parseCustomStatuses } from "@shared/enquiryStatuses";
 import { importDateOrder, importDateProblem, readImportDate, type ImportDateRules } from "@shared/importDate";

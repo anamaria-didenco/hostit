@@ -78,12 +78,28 @@ describe("planImportRow", () => {
 
   it("never makes an event from a date that could be two days", () => {
     // This file writes dates both ways round, so 03/04/2027 could be April or March.
-    const rules = importDateRules([{ eventDate: "25/12/2027" }, { eventDate: "12/26/2027" }, { eventDate: "03/04/2027" }], "Pacific/Auckland");
+    const rules = importDateRules(
+      ["25/12/2027", "26/12/2027", "12/25/2027", "12/26/2027", "03/04/2027"].map(eventDate => ({ eventDate })),
+      "Pacific/Auckland",
+    );
     const p = planImportRow({ status: "booked", spaceName: "Courtyard", eventDate: "03/04/2027" }, SPACES, KEYS, rules);
     expect(p).toMatchObject({ status: "negotiating", makeEvent: false, eventDate: null });
     expect(p.note).toContain(`its date "03/04/2027" could be 3 April 2027 or 4 March 2027.`);
     const plain = planImportRow({ status: "new", eventDate: "03/04/2027" }, SPACES, KEYS, rules);
     expect(plain).toMatchObject({ eventDate: null, note: `The date "03/04/2027" could be 3 April 2027 or 4 March 2027, so it came in with no date.` });
+  });
+
+  it("flags just the odd row out when a few rows go the other way round", () => {
+    // One typo in a day-first file: the Confirmed 3/4/2027 row still books 3 April.
+    const rules = importDateRules(["3/4/2027", "5/6/2027", "4/13/2027"].map(eventDate => ({ eventDate })), "Pacific/Auckland");
+    const april = planImportRow({ status: "booked", spaceName: "Courtyard", eventDate: "3/4/2027" }, SPACES, KEYS, rules);
+    expect(april).toMatchObject({ status: "booked", makeEvent: true, note: null });
+    expect(april.eventDate?.toISOString()).toBe("2027-04-03T00:00:00.000Z");
+    const odd = planImportRow({ status: "booked", spaceName: "Courtyard", eventDate: "4/13/2027" }, SPACES, KEYS, rules);
+    expect(odd).toMatchObject({ status: "negotiating", makeEvent: false, eventDate: null, pauseFollowUps: true });
+    expect(odd.note).toContain(`Imported as Confirmed, but its date "4/13/2027" couldn't be read (it only works with the month first, but this file's dates are read day first). Fix that`);
+    const plain = planImportRow({ status: "new", eventDate: "4/13/2027" }, SPACES, KEYS, rules);
+    expect(plain.note).toBe(`The date "4/13/2027" couldn't be read (it only works with the month first, but this file's dates are read day first), so it came in with no date.`);
   });
 
   it("stops follow-up emails on a row that came in as Negotiating instead of Confirmed", () => {
@@ -194,6 +210,25 @@ d("leads.bulkCreate (DB)", () => {
     const eve = evs.find(e => e.leadId === by("Eve").id)!;
     expect(eve).toMatchObject({ status: "confirmed", spaceName: "Long Room" });
     expect(new Date(eve.eventDate as any).toISOString()).toBe("2027-11-06T00:00:00.000Z");
+  });
+
+  it("reads a day-first file day first even with one odd row, and flags only that row", async () => {
+    const r = await caller.leads.bulkCreate([
+      { firstName: "Kim", email: "kim@example.test", status: "new", eventDate: "25/12/2027" },
+      { firstName: "Lou", email: "lou@example.test", status: "booked", spaceName: "Courtyard", eventDate: "3/4/2027" },
+      { firstName: "Max", email: "max@example.test", status: "new", eventDate: "9/10/2027" },
+      { firstName: "Nia", email: "nia@example.test", status: "new", eventDate: "4/13/2027" },
+    ]);
+    expect(r).toMatchObject({ imported: 4, events: 1, changed: 1, errors: [] });
+    const db = (await getDb())!;
+    const rows = await db.select().from(leads).where(eq(leads.ownerId, OWNER));
+    const by = (n: string) => rows.find(l => l.firstName === n)!;
+    expect(by("Lou")).toMatchObject({ status: "booked" });
+    expect(by("Lou").eventDate?.toISOString()).toBe("2027-04-03T00:00:00.000Z");
+    expect(by("Max").eventDate?.toISOString()).toBe("2027-10-09T00:00:00.000Z");
+    expect(by("Kim").eventDate?.toISOString()).toBe("2027-12-25T00:00:00.000Z");
+    expect(by("Nia")).toMatchObject({ eventDate: null });
+    expect(by("Nia").internalNotes).toContain(`The date "4/13/2027" couldn't be read (it only works with the month first`);
   });
 
   it("sends no automatic follow-up to an imported row whose event date has passed", async () => {
