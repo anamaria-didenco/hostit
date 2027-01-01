@@ -203,7 +203,7 @@ export default function CsvImportModal({ onClose, onImported, timeZone, statuses
   const previewLeads = allLeads.slice(0, IMPORT_PREVIEW_ROWS);
   const totalValid = allLeads.length;
   // Dates are read as the import will read them (shared/importDate.ts): day
-  // first unless the file shows it puts the month first.
+  // first unless the file's rows clearly put the month first.
   const dateRules = { ...importDateOrder(allLeads.map(l => l.eventDate)), timeZone: timeZone || DEFAULT_VENUE_TZ };
   const readDates = allLeads.map(l => readImportDate(l.eventDate, dateRules));
   // The few rows written the other way round from the rest of the file (often
@@ -329,7 +329,7 @@ export default function CsvImportModal({ onClose, onImported, timeZone, statuses
                     <p>
                       {oddRows.length === 1 ? "1 row writes its date" : `${oddRows.length} rows write their dates`} the other way round from the rest of this file
                       {" "}({wrongWayRound(dateRules.order).replace(/^it only works/, oddRows.length === 1 ? "it only works" : "they only work")}).
-                      {" "}{oddRows.length === 1 ? "It comes" : "They come"} in with no date and a note quoting what the file had, so check {oddRows.length === 1 ? "it" : "them"}:
+                      {" "}{oddRows.length === 1 ? "It comes" : "They come"} in with no date and a note quoting what the file had, and no automatic follow-up emails if Contacted, Proposal Sent or Negotiating. Check {oddRows.length === 1 ? "it" : "them"}:
                     </p>
                     <ul className="list-disc pl-5">
                       {oddRows.slice(0, 10).map((r, i) => <li key={i}>{r.name}: "{r.text}"</li>)}
