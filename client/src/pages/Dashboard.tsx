@@ -89,6 +89,7 @@ import { scrollBehavior } from "@/lib/scrollBehavior";
 import { formatEventDate, DEFAULT_VENUE_TZ } from "@shared/eventDate";
 import BeoPreviewOverlay from "@/components/BeoPreviewOverlay";
 import { currency } from "@/lib/money";
+import { invalidateCatalogue } from "@/lib/invalidateCatalogue";
 import LeadProposals from "@/components/LeadProposals";
 import WalkthroughPanel from "@/components/WalkthroughPanel";
 import QuickNote from "@/components/QuickNote";
@@ -3207,7 +3208,7 @@ export default function Dashboard() {
   const { data: catalogCategories, refetch: refetchCatalogCategories } = trpc.menuCatalog.listCategories.useQuery({ type: 'all' }, { enabled: !!user?.id && settingsSubTab === 'menu' && menuSettingsSection === 'catalogue' });
   const [catalogActiveType, setCatalogActiveType] = useState<'food'|'drink'>('food');
   const [catalogActiveCategoryId, setCatalogActiveCategoryId] = useState<number|null>(null);
-  const { data: catalogItems, refetch: refetchCatalogItems } = trpc.menuCatalog.listItems.useQuery(
+  const { data: catalogItems } = trpc.menuCatalog.listItems.useQuery(
     { categoryId: catalogActiveCategoryId ?? undefined },
     { enabled: !!user?.id && settingsSubTab === 'menu' && menuSettingsSection === 'catalogue' && catalogActiveCategoryId !== null }
   );
@@ -3220,7 +3221,7 @@ export default function Dashboard() {
   const [showCatalogCsvImport, setShowCatalogCsvImport] = useState(false);
   const [catalogGuestCount, setCatalogGuestCount] = useState('');
   const duplicateCatalogItem = trpc.menuCatalog.createItem.useMutation({
-    onSuccess: () => { refetchCatalogItems(); toast.success('Item duplicated!'); }
+    onSuccess: () => { invalidateCatalogue(utils); toast.success('Item duplicated!'); }
   });
 
   // Automated task rules
@@ -3241,7 +3242,7 @@ export default function Dashboard() {
     onSuccess: () => { refetchCatalogCategories(); setShowCatalogCategoryForm(false); setCatalogCategoryForm({ name: '', type: 'food', description: '' }); toast.success('Category created!'); }
   });
   const deleteCatalogCategory = trpc.menuCatalog.deleteCategory.useMutation({
-    onSuccess: () => { refetchCatalogCategories(); setCatalogActiveCategoryId(null); toast.success('Category deleted'); }
+    onSuccess: () => { invalidateCatalogue(utils); setCatalogActiveCategoryId(null); toast.success('Category deleted'); }
   });
   // Rename a catalogue category in place (it used to mean delete and add again).
   const [renamingCategory, setRenamingCategory] = useState<{ id: number; name: string } | null>(null);
@@ -3250,21 +3251,21 @@ export default function Dashboard() {
     onError: (e) => toast.error(e.message || "Couldn't rename the category — try again"),
   });
   const createCatalogItem = trpc.menuCatalog.createItem.useMutation({
-    onSuccess: () => { refetchCatalogItems(); utils.quickstart.setupStatus.invalidate(); setShowCatalogItemForm(false); setEditingCatalogItemId(null); setCatalogItemForm({ name: '', description: '', pricingType: 'per_person', price: '', unit: 'person', allergens: '' }); toast.success('Item added!'); }
+    onSuccess: () => { invalidateCatalogue(utils); utils.quickstart.setupStatus.invalidate(); setShowCatalogItemForm(false); setEditingCatalogItemId(null); setCatalogItemForm({ name: '', description: '', pricingType: 'per_person', price: '', unit: 'person', allergens: '' }); toast.success('Item added!'); }
   });
   // On/off the menu without deleting: past events keep showing what was sold.
   const toggleCatalogItemAvailable = trpc.menuCatalog.updateItem.useMutation({
-    onSuccess: () => refetchCatalogItems(),
+    onSuccess: () => invalidateCatalogue(utils),
     onError: () => toast.error("Couldn't update that item"),
   });
   const updateCatalogItem = trpc.menuCatalog.updateItem.useMutation({
-    onSuccess: () => { refetchCatalogItems(); setShowCatalogItemForm(false); setEditingCatalogItemId(null); setCatalogItemForm({ name: '', description: '', pricingType: 'per_person', price: '', unit: 'person', allergens: '' }); toast.success('Item updated!'); }
+    onSuccess: () => { invalidateCatalogue(utils); setShowCatalogItemForm(false); setEditingCatalogItemId(null); setCatalogItemForm({ name: '', description: '', pricingType: 'per_person', price: '', unit: 'person', allergens: '' }); toast.success('Item updated!'); }
   });
   const deleteCatalogItem = trpc.menuCatalog.deleteItem.useMutation({
-    onSuccess: () => { refetchCatalogItems(); toast.success('Item deleted'); }
+    onSuccess: () => { invalidateCatalogue(utils); toast.success('Item deleted'); }
   });
   const bulkCreateCatalogItems = trpc.menuCatalog.bulkCreateItems.useMutation({
-    onSuccess: (data) => { refetchCatalogItems(); utils.quickstart.setupStatus.invalidate(); setShowCatalogCsvImport(false); setCatalogCsvText(''); toast.success(`Imported ${data.count} items!`); }
+    onSuccess: (data) => { invalidateCatalogue(utils); utils.quickstart.setupStatus.invalidate(); setShowCatalogCsvImport(false); setCatalogCsvText(''); toast.success(`Imported ${data.count} items!`); }
   });
   // Bulk select / edit / delete state for the catalogue items list. The set
   // is reset whenever the active category changes so selections never leak
@@ -3277,11 +3278,11 @@ export default function Dashboard() {
     return next;
   });
   const bulkDeleteCatalogItems = trpc.menuCatalog.bulkDeleteItems.useMutation({
-    onSuccess: (d) => { refetchCatalogItems(); setCatalogSelectedIds(new Set()); toast.success(`Deleted ${d.count} item${d.count !== 1 ? 's' : ''}`); },
+    onSuccess: (d) => { invalidateCatalogue(utils); setCatalogSelectedIds(new Set()); toast.success(`Deleted ${d.count} item${d.count !== 1 ? 's' : ''}`); },
     onError: () => toast.error('Bulk delete failed'),
   });
   const bulkUpdateCatalogItems = trpc.menuCatalog.bulkUpdateItems.useMutation({
-    onSuccess: (d) => { refetchCatalogItems(); setCatalogSelectedIds(new Set()); toast.success(`Updated ${d.count} item${d.count !== 1 ? 's' : ''}`); },
+    onSuccess: (d) => { invalidateCatalogue(utils); setCatalogSelectedIds(new Set()); toast.success(`Updated ${d.count} item${d.count !== 1 ? 's' : ''}`); },
     onError: () => toast.error('Bulk update failed'),
   });
 

@@ -181,6 +181,22 @@ describe("Settings › Menu & Catalogue has the package editor", () => {
   });
 });
 
+describe("a catalogue change refreshes the package editor", () => {
+  const dashboard = fs.readFileSync(path.resolve(__dirname, "../client/src/pages/Dashboard.tsx"), "utf8");
+  const helper = fs.readFileSync(path.resolve(__dirname, "../client/src/lib/invalidateCatalogue.ts"), "utf8");
+  it("so a ticked dish deleted a moment ago shows under 'No longer in your catalogue'", () => {
+    // The editor reads the catalogue by kind and the package's ticked items.
+    expect(helper).toContain("utils.menuCatalog.listItems.invalidate();");
+    expect(helper).toContain("utils.menu.getPackage.invalidate();");
+    for (const m of ["createItem", "updateItem", "deleteItem", "bulkCreateItems", "bulkDeleteItems", "bulkUpdateItems", "deleteCategory"]) {
+      const hooks = dashboard.split(`trpc.menuCatalog.${m}.useMutation({`).slice(1);
+      expect(hooks.length, m).toBeGreaterThan(0);
+      for (const h of hooks) expect(h.slice(0, h.indexOf("});")), m).toContain("invalidateCatalogue(utils)");
+    }
+    expect(dashboard).not.toContain("refetchCatalogItems");
+  });
+});
+
 describe("the proposal builder ticks one card per package line", () => {
   const builder = fs.readFileSync(path.resolve(__dirname, "../client/src/pages/ProposalBuilder.tsx"), "utf8");
   it("resolves lines with the shared helper the client's page and BEO use, pinned as sent", () => {
