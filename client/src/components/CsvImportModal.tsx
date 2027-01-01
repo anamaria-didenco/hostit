@@ -8,6 +8,7 @@ import { importDateOrder, readImportDate, wrongWayRound, type ImportDate } from 
 import { DEFAULT_VENUE_TZ } from "@shared/eventDate";
 import { importStatusKey, importStatusLabel } from "@shared/importStatus";
 import { DEFAULT_STATUSES, type StatusDef } from "@shared/enquiryStatuses";
+import { IMPORT_PREVIEW_ROWS, importPreviewCount } from "@/lib/importPreview";
 
 type LeadField = {
   key: string;
@@ -199,7 +200,7 @@ export default function CsvImportModal({ onClose, onImported, timeZone, statuses
   }
 
   const allLeads = buildLeads();
-  const previewLeads = allLeads.slice(0, 5);
+  const previewLeads = allLeads.slice(0, IMPORT_PREVIEW_ROWS);
   const totalValid = allLeads.length;
   // Dates are read as the import will read them (shared/importDate.ts): day
   // first unless the file shows it puts the month first.
@@ -231,7 +232,7 @@ export default function CsvImportModal({ onClose, onImported, timeZone, statuses
             <p className="text-sm text-gray-500 mt-0.5">
               {step === "upload" && "Upload a CSV, XLS or XLSX file"}
               {step === "map" && `${rows.length} rows found — map your columns below`}
-              {step === "preview" && `Preview ${totalValid} valid rows before importing`}
+              {step === "preview" && `Preview ${totalValid} valid ${totalValid === 1 ? "row" : "rows"} before importing`}
               {step === "done" && "Import complete"}
             </p>
           </div>
@@ -303,7 +304,7 @@ export default function CsvImportModal({ onClose, onImported, timeZone, statuses
           {step === "preview" && (
             <div className="space-y-4">
               <div className="bg-blue-50 border border-blue-100 rounded-xl px-4 py-3 text-sm text-blue-800 space-y-1">
-                <p>Showing first 5 of <strong>{totalValid}</strong> rows that will be imported.</p>
+                {(() => { const c = importPreviewCount(totalValid); return <p>{c.lead}{c.count != null && <> <strong>{c.count}</strong> {c.rest}</>}</p>; })()}
                 <p>A row marked Confirmed becomes an event (and blocks its date) when its space is one of your spaces, it has a date and that date is free. Otherwise it comes in as Negotiating, with a note on the enquiry saying what to fix, and no automatic follow-up emails go to that client. A row on hold comes in as Negotiating the same way, with a note to place the hold.</p>
                 <p>{dateRules.order === "mdy"
                   ? "This file puts the month first (like 12/25/2027), so 3/4/2027 is read as 4 March 2027."

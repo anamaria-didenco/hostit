@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { importPreviewCount } from "../client/src/lib/importPreview";
 import { importStatusKey, importStatusLabel } from "@shared/importStatus";
 import { DEFAULT_STATUSES } from "@shared/enquiryStatuses";
 import { planImportRow } from "./csvImport";
@@ -57,5 +58,16 @@ describe("reading the imported status column", () => {
     const plan = planImportRow({ status: importStatusKey("Completed"), eventDate: "3/4/2025" }, [], KEYS);
     expect(plan.status).toBe("negotiating");
     expect(plan.note).toMatch(/^Imported as Finished, but it has no space\./);
+  });
+});
+
+describe("the import preview's row count", () => {
+  const text = (n: number) => { const c = importPreviewCount(n); return c.count == null ? c.lead : `${c.lead} ${c.count} ${c.rest}`; };
+  it("says all N rows for a short file, and the first 5 of N for a longer one", () => {
+    expect(text(4)).toBe("Showing all 4 rows that will be imported.");
+    expect(text(1)).toBe("Showing all 1 row that will be imported.");
+    expect(text(5)).toBe("Showing all 5 rows that will be imported.");
+    expect(text(6)).toBe("Showing the first 5 of 6 rows that will be imported.");
+    expect(text(0)).toBe("No rows can be imported: each row needs a name or an email address.");
   });
 });
