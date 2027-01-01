@@ -71,7 +71,9 @@ export default function MenuPackagesEditor({ scrollOnOpen = false }: { scrollOnO
       description: details.description ?? "",
       chefNotes: details.chefNotes ?? "",
       isActive: details.isActive !== false,
-      catalogueItemIds: details.catalogueItemIds ?? [],
+      // Every ticked item, including any deleted from the catalogue since
+      // (listed under "No longer in your catalogue" so they can be unticked).
+      catalogueItemIds: (details.items ?? []).map(i => i.catalogueItemId),
     });
   }, [editingId, details]);
 
@@ -110,6 +112,15 @@ export default function MenuPackagesEditor({ scrollOnOpen = false }: { scrollOnO
       items: all.filter((i: any) => i.categoryId === c.id && (i.available || form.catalogueItemIds.includes(i.id))),
     })).filter(g => g.items.length > 0);
   }, [categories, foodItems, drinkItems, form.catalogueItemIds]);
+  // Ticked items the catalogue no longer has (deleted after they were
+  // ticked). The package keeps them, as sold, until they're unticked here.
+  const removedItems = useMemo(() => {
+    if (!foodItems || !drinkItems || !categories) return [];
+    const shown = new Set(groups.flatMap(g => g.items.map((i: any) => i.id as number)));
+    const names = new Map((details?.items ?? []).map(i => [i.catalogueItemId, i.name]));
+    const ids = Array.from(new Set([...(details?.items ?? []).filter(i => !i.inCatalogue).map(i => i.catalogueItemId), ...form.catalogueItemIds]));
+    return ids.filter(id => !shown.has(id)).map(id => ({ id, name: names.get(id) ?? "A deleted item" }));
+  }, [groups, details, form.catalogueItemIds, foodItems, drinkItems, categories]);
 
   const toggleItem = (id: number) =>
     setForm(f => ({ ...f, catalogueItemIds: f.catalogueItemIds.includes(id) ? f.catalogueItemIds.filter(x => x !== id) : [...f.catalogueItemIds, id] }));
@@ -201,7 +212,7 @@ export default function MenuPackagesEditor({ scrollOnOpen = false }: { scrollOnO
 
           <fieldset>
             <legend className={LABEL}>WHAT'S IN IT</legend>
-            {groups.length === 0 ? (
+            {groups.length === 0 && removedItems.length === 0 ? (
               <p className="font-dm text-xs text-ink/70">Add dishes and drinks to your catalogue above, then tick the ones in this package.</p>
             ) : (
               <div className="max-h-80 overflow-y-auto border border-gold/20 bg-white p-3 space-y-3">
@@ -218,6 +229,20 @@ export default function MenuPackagesEditor({ scrollOnOpen = false }: { scrollOnO
                     </div>
                   </div>
                 ))}
+                {removedItems.length > 0 && (
+                  <div>
+                    <div className="font-dm text-sm font-semibold text-ink">No longer in your catalogue</div>
+                    <p className="font-dm text-xs text-ink/70 mb-1">Deleted from Menu &amp; Catalogue, but still in this package. Untick to take them out.</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3">
+                      {removedItems.map(it => (
+                        <label key={it.id} className="flex items-center gap-2 min-h-11 cursor-pointer font-dm text-sm text-ink">
+                          <input type="checkbox" className="w-4 h-4 accent-[var(--primary)]" checked={form.catalogueItemIds.includes(it.id)} onChange={() => toggleItem(it.id)} />
+                          <span className="min-w-0">{it.name}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
             <p className="font-dm text-xs text-ink/70 mt-1">{form.catalogueItemIds.length} ticked. Your client sees these on the proposal, and the kitchen sees them on the BEO.</p>

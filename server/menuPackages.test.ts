@@ -155,8 +155,53 @@ describe.skipIf(!HAS_DB)("menu packages (DB)", () => {
     expect(await db.select().from(menuItems).where(eq(menuItems.packageId, id))).toHaveLength(3);
   });
 
+  it("a catalogue item deleted after it was ticked never stops the package saving", async () => {
+    const db = (await getDb())!;
+    const now = Date.now();
+    const [cat] = await db.insert(menuCategories).values({ ownerId: OWNER, name: "Canapés", type: "food", createdAt: now }).returning();
+    const [arancini, crostini] = await db.insert(menuCategoryItems).values([
+      { ownerId: OWNER, categoryId: cat.id, name: "Arancini", createdAt: now },
+      { ownerId: OWNER, categoryId: cat.id, name: "Crostini", createdAt: now },
+    ]).returning();
+    const { id } = await caller.menu.createPackage({ name: "Canapé package", type: "food", pricePerHead: 40, catalogueItemIds: [arancini.id, crostini.id] });
+
+    // The venue deletes Arancini from Menu & Catalogue.
+    await caller.menuCatalog.deleteItem({ id: arancini.id });
+    const got = await caller.menu.getPackage({ id });
+    // Only items still in the catalogue count as picked from it; the deleted
+    // one is listed (with its name) so the editor can show it to untick.
+    expect(got.catalogueItemIds).toEqual([crostini.id]);
+    expect(got.items).toEqual([
+      { catalogueItemId: arancini.id, name: "Arancini", inCatalogue: false },
+      { catalogueItemId: crostini.id, name: "Crostini", inCatalogue: true },
+    ]);
+
+    // Saving with everything the editor loaded works, and keeps the deleted
+    // dish's copy (the client's proposal still lists it) until it's unticked.
+    await caller.menu.updatePackage({ id, name: "Canapé package", type: "food", pricePerHead: 45, catalogueItemIds: got.items.map(i => i.catalogueItemId) });
+    const names = async () => (await db.select().from(menuItems).where(eq(menuItems.packageId, id))).sort((a, b) => a.sortOrder - b.sortOrder).map(i => i.name);
+    expect(await names()).toEqual(["Arancini", "Crostini"]);
+    expect((await caller.menu.getPackage({ id })).pricePerHead).toBe("45.00");
+
+    // Unticking it takes it out; an id that was never in the package and no
+    // longer exists (deleted in another tab) is skipped, not an error.
+    const [gone] = await db.insert(menuCategoryItems).values({ ownerId: OWNER, categoryId: cat.id, name: "Gone soon", createdAt: now }).returning();
+    await caller.menuCatalog.deleteItem({ id: gone.id });
+    await caller.menu.updatePackage({ id, catalogueItemIds: [crostini.id, gone.id] });
+    expect(await names()).toEqual(["Crostini"]);
+    expect((await caller.menu.getPackage({ id })).items).toEqual([{ catalogueItemId: crostini.id, name: "Crostini", inCatalogue: true }]);
+
+    // A whole category deleted: the package still saves.
+    await caller.menuCatalog.deleteCategory({ id: cat.id });
+    const after = await caller.menu.getPackage({ id });
+    expect(after.catalogueItemIds).toEqual([]);
+    await expect(caller.menu.updatePackage({ id, description: "Passed on trays", catalogueItemIds: after.items.map(i => i.catalogueItemId) })).resolves.toEqual({ success: true });
+  });
+
   it("refuses another venue's catalogue item and bad input", async () => {
     await expect(caller.menu.createPackage({ name: "Sneaky", type: "food", catalogueItemIds: [foreign] })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    // Mixed in with this venue's own items, still refused.
+    await expect(caller.menu.createPackage({ name: "Sneaky", type: "food", catalogueItemIds: [olives, foreign] })).rejects.toMatchObject({ code: "NOT_FOUND" });
     const db = (await getDb())!;
     expect(await db.select().from(menuPackages).where(and(eq(menuPackages.ownerId, OWNER), eq(menuPackages.name, "Sneaky")))).toHaveLength(0);
     await expect(caller.menu.createPackage({ name: "Cents", type: "food", pricePerHead: 12.345 })).rejects.toMatchObject({ code: "BAD_REQUEST" });

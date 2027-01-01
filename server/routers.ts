@@ -3039,10 +3039,14 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         const [pkg] = await db.select().from(menuPackages)
           .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id), isNull(menuPackages.archivedAt))).limit(1);
         if (!pkg) throw new TRPCError({ code: 'NOT_FOUND', message: 'Menu package not found' });
-        const { packageCatalogueItemIds, proposalsUsingPackage } = await import('./menuPackages');
+        const { packageItems, proposalsUsingPackage } = await import('./menuPackages');
+        const items = await packageItems(db, ctx.user.id, pkg.id);
         return {
           ...pkg,
-          catalogueItemIds: await packageCatalogueItemIds(db, ctx.user.id, pkg.id),
+          // Still in the catalogue; `items` also lists ones deleted from it
+          // since, so the editor can show them to untick.
+          catalogueItemIds: items.filter(i => i.inCatalogue).map(i => i.catalogueItemId),
+          items,
           proposalCount: await proposalsUsingPackage(db, ctx.user.id, pkg),
         };
       }),
