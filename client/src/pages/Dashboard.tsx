@@ -6920,7 +6920,7 @@ export default function Dashboard() {
                   const missing = [];
                   if (!venueSettings?.smtpHost) missing.push('SMTP Host');
                   if (!venueSettings?.smtpUser) missing.push('Username');
-                  if (!venueSettings?.smtpPass) missing.push('Password');
+                  if (!(venueSettings as any)?.smtpPasswordSet) missing.push('Password');
                   if (!venueSettings?.notificationEmail) missing.push('Notification Email (in Venue tab)');
                   const allGood = missing.length === 0;
                   return (
@@ -6991,9 +6991,18 @@ export default function Dashboard() {
                       className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
                   </div>
                   <div>
-                    <label htmlFor="smtp-pass" className="font-bebas text-xs tracking-widest text-sage block mb-1">PASSWORD (Google App Password — 16 chars)</label>
-                    <Input id="smtp-pass" name="smtpPass" type="password" autoComplete="new-password" defaultValue={venueSettings?.smtpPass ?? ''} placeholder="xxxx xxxx xxxx xxxx"
+                    {/* The saved password never comes to the browser: only whether one is saved.
+                        Left blank, the saved one is kept. */}
+                    <label htmlFor="smtp-pass" className="font-bebas text-xs tracking-widest text-sage block mb-1">
+                      {(venueSettings as any)?.smtpPasswordSet ? 'CHANGE PASSWORD (Google App Password — 16 chars)' : 'PASSWORD (Google App Password — 16 chars)'}
+                    </label>
+                    <Input id="smtp-pass" name="smtpPass" type="password" autoComplete="new-password" defaultValue=""
+                      placeholder={(venueSettings as any)?.smtpPasswordSet ? 'Leave blank to keep the saved one' : 'xxxx xxxx xxxx xxxx'}
+                      aria-describedby={(venueSettings as any)?.smtpPasswordSet ? 'smtp-pass-saved' : undefined}
                       className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
+                    {(venueSettings as any)?.smtpPasswordSet && (
+                      <p id="smtp-pass-saved" className="font-dm text-xs text-green-800 mt-1">Password saved. Type a new one only to change it.</p>
+                    )}
                   </div>
                   <div>
                     <label htmlFor="smtp-from-name" className="font-bebas text-xs tracking-widest text-sage block mb-1">FROM NAME (shown in inbox)</label>

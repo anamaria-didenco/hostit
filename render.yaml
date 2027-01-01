@@ -55,7 +55,7 @@ services:
         sync: false
       - key: AI_INTEGRATIONS_OPENAI_BASE_URL
         sync: false
-      # Optional — encrypts saved integration keys (the NowBookIt API key).
+      # Optional — encrypts saved integration keys (the NowBookIt API key) and mailbox passwords.
       # Base64 of 32 random bytes (openssl rand -base64 32), set once by hand.
       # Never generateValue: a new value would make every saved key unreadable
       # and the owner would have to paste them again. Unset = derived from JWT_SECRET.

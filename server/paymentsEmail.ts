@@ -11,6 +11,7 @@ import nodemailer from "nodemailer";
 import { smtpTls } from "./smtpTls";
 import { publicBaseUrl } from "./publicUrl";
 import { SMTP_TIMEOUTS } from "@shared/emailDelivery";
+import { mailPassword } from "./mailPasswords";
 
 /** The app's public base URL, for building client-facing links. */
 export function appBaseUrl(): string {
@@ -32,12 +33,13 @@ export async function buildVenueMailer(ownerId: number): Promise<
   const db = await getDb();
   if (!db) return null;
   const [vs] = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, ownerId)).limit(1);
-  if (!vs?.smtpHost || !vs?.smtpUser || !vs?.smtpPass) return null;
+  const smtpPass = mailPassword(vs, "smtp");
+  if (!vs?.smtpHost || !vs?.smtpUser || !smtpPass) return null;
   const transporter = nodemailer.createTransport({
     host: vs.smtpHost,
     port: vs.smtpPort ?? 587,
     secure: (vs.smtpSecure ?? 0) === 1 || (vs.smtpPort ?? 587) === 465,
-    auth: { user: vs.smtpUser, pass: vs.smtpPass },
+    auth: { user: vs.smtpUser, pass: smtpPass },
     tls: smtpTls(),
     // Short timeouts: a mail server that doesn't answer fails in seconds
     // (and is retried where the caller retries), instead of minutes.
@@ -47,6 +49,7 @@ export async function buildVenueMailer(ownerId: number): Promise<
   // under a blank display name (inboxes then show the mailbox owner's name).
   const fromName = (vs.smtpFromName?.trim() || vs.name?.trim() || "VenueFlowHQ") as string;
   const fromEmail = (vs.smtpFromEmail?.trim() || vs.smtpUser) as string;
+  // Server only: the row as stored (inboxConnected reads imapPass).
   return { transporter, fromName, fromEmail, venue: vs };
 }
 

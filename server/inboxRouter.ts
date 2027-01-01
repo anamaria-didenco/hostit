@@ -13,6 +13,7 @@ import { leadMessages, venueSettings } from "../drizzle/schema";
 import { inboxConnected, pollInboxForOwner, testInboxConnection, venueInboxConfig } from "./inbox";
 import { guessImapHost } from "./inboxParse";
 import { replyStatusFor } from "./venueReply";
+import { mailPassword, sealMailPassword } from "./mailPasswords";
 
 const hostSchema = z.string().trim().max(255).regex(/^[A-Za-z0-9.-]*$/, "Use a server name like imap.gmail.com");
 const connectionInput = z.object({
@@ -40,10 +41,11 @@ async function db() {
 /** Which password to use: typed > SMTP (when asked and the login matches) > saved (when the account is unchanged). */
 function resolvePassword(input: z.infer<typeof connectionInput>, vs: any): string {
   if (input.pass) return input.pass;
-  if (input.useSmtpPassword && vs?.smtpPass && String(vs.smtpUser ?? "").trim().toLowerCase() === input.user.toLowerCase()) return vs.smtpPass;
+  const smtpPass = mailPassword(vs, "smtp");
+  if (input.useSmtpPassword && smtpPass && String(vs.smtpUser ?? "").trim().toLowerCase() === input.user.toLowerCase()) return smtpPass;
   const sameAccount = String(vs?.imapHost ?? "").toLowerCase() === input.host.toLowerCase()
     && String(vs?.imapUser ?? "").toLowerCase() === input.user.toLowerCase();
-  return sameAccount ? String(vs?.imapPass ?? "") : "";
+  return sameAccount ? mailPassword(vs, "imap") ?? "" : "";
 }
 
 export const inboxRouter = router({
@@ -94,7 +96,8 @@ export const inboxRouter = router({
         imapPort: input.port,
         imapSecure: input.secure ? 1 : 0,
         imapUser: input.user || null,
-        imapPass: pass || null,
+        // Sealed (server/mailPasswords.ts); a plain one saved before is sealed now.
+        imapPass: pass ? sealMailPassword(pass, ctx.user.id, "imap") : null,
         imapFolder: folder,
         ...(accountChanged ? { imapLastUid: null, imapUidValidity: null, imapLastCheckedAt: null, imapLastError: null } : {}),
         updatedAt: new Date(),

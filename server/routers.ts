@@ -28,6 +28,7 @@ import { CHECKLIST_ITEM_MAX_CHARS, EVENT_CHECKLIST_CATEGORIES } from "@shared/ev
 import { publicVenue } from "./publicVenue";
 import { isPlatformOwner, platformOwnerVenue } from "./platformOwner";
 import { ownDailyChecklistIds } from "./ownership";
+import { mailPassword, resealedMailPassword, sealMailPassword } from "./mailPasswords";
 import { isSlugUniqueViolation, normaliseVenueSlug, slugTakenError, slugUsedByAnotherVenue } from "./venueSlug";
 import { enquiryEventInstant, isValidEnquiryDateInput, isWallTime } from "@shared/enquiryWallTime";
 import { ENQUIRY_LIMITS, sameEnquiryName } from "@shared/enquiryRules";
@@ -64,7 +65,7 @@ function withoutOldNbi<T extends object>(row: T): Omit<T, OldNbiField> {
   return out as Omit<T, OldNbiField>;
 }
 import {
-  getVenueSettings, upsertVenueSettings, unusedVenueSlug,
+  getVenueSettings, upsertVenueSettings, unusedVenueSlug, getStoredMailPasswords,
   getEventSpaces, createEventSpace,
   getContacts, getContactById, createContact,
   getDb, getLeads, getLeadById, createLead, completePartialLead, updatePartialLeadContact, touchPartialLead, updateLeadStatus, updateLead, markLeadLost,
@@ -344,6 +345,22 @@ export const appRouter = router({
           if (slug !== current?.slug && await slugUsedByAnotherVenue(slug, ctx.user.id)) throw slugTakenError(slug);
           data.slug = slug;
         }
+        // Mailbox passwords are stored sealed (server/mailPasswords.ts). A
+        // blank field keeps the saved one; one saved as plain text before is
+        // sealed at this save.
+        delete data.smtpPass;
+        if (typeof input.smtpPass === "string" && input.smtpPass.trim() !== "") {
+          data.smtpPass = sealMailPassword(input.smtpPass, ctx.user.id, "smtp");
+        }
+        try {
+          const stored = await getStoredMailPasswords(ctx.user.id);
+          const smtp = data.smtpPass ? null : resealedMailPassword(stored?.smtpPass, ctx.user.id, "smtp");
+          const imap = resealedMailPassword(stored?.imapPass, ctx.user.id, "imap");
+          if (smtp) data.smtpPass = smtp;
+          if (imap) data.imapPass = imap;
+        } catch (err: any) {
+          console.warn(`[venue.update] owner ${ctx.user.id}: saved mail passwords not re-sealed:`, err?.message ?? err);
+        }
         const saved = await upsertVenueSettings(ctx.user.id, data).catch(err => {
           if (isSlugUniqueViolation(err) && typeof data.slug === "string") throw slugTakenError(data.slug);
           throw err;
@@ -357,18 +374,11 @@ export const appRouter = router({
         return saved ? withoutOldNbi(saved) : saved;
       }),
     getOwn: protectedProcedure.query(async ({ ctx }) => {
+      // getVenueSettings never carries the mail or inbox passwords (only
+      // smtpPasswordSet / imapPasswordSet), for the owner or anyone else. The
+      // older Now Book It connection's columns go too (withoutOldNbi).
       const vs = await getVenueSettings(ctx.user.id);
-      // A staff login runs under the owner's id but must never be handed the
-      // mail or inbox passwords. Removed (not nulled) so nothing the staff
-      // screens read changes shape. The older Now Book It connection's
-      // columns go for everyone (withoutOldNbi).
-      if (!vs) return vs;
-      if (ctx.isStaff) {
-        const safe: any = withoutOldNbi(vs);
-        for (const k of ["smtpPass", "imapPass"]) delete safe[k];
-        return safe as Omit<typeof vs, OldNbiField>;
-      }
-      return withoutOldNbi(vs);
+      return vs ? withoutOldNbi(vs) : vs;
     }),
 
     // Mark the one-screen welcome intro as seen for this account, so it only
@@ -408,7 +418,8 @@ export const appRouter = router({
         const db = await getDb();
         if (!db) throw new Error('Database unavailable');
         const [vs] = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, ctx.user.id)).limit(1);
-        if (!vs?.smtpHost || !vs?.smtpUser || !vs?.smtpPass) {
+        const smtpPass = mailPassword(vs, 'smtp');
+        if (!vs?.smtpHost || !vs?.smtpUser || !smtpPass) {
           throw new Error('SMTP not configured. Please fill in Host, Username, and Password first.');
         }
         const nodemailer = await import('nodemailer');
@@ -416,7 +427,7 @@ export const appRouter = router({
         const secure = (vs.smtpSecure ?? 0) === 1 || port === 465;
         const transporter = nodemailer.default.createTransport({
           host: vs.smtpHost, port, secure,
-          auth: { user: vs.smtpUser, pass: vs.smtpPass },
+          auth: { user: vs.smtpUser, pass: smtpPass },
           tls: smtpTls(),
           ...SMTP_TIMEOUTS,
         } as any);
@@ -2281,7 +2292,8 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
                   db.select().from(venueSettings).where(eq(venueSettings.ownerId, ctx.user.id)).limit(1).then(r => r[0]),
                   db.select({ firstName: leads.firstName, lastName: leads.lastName, email: leads.email }).from(leads).where(eq(leads.id, proposal.leadId)).limit(1).then(r => r[0]),
                 ]);
-                const smtpReady = !!(vs?.smtpHost && vs?.smtpUser && vs?.smtpPass);
+                const smtpPass = mailPassword(vs, 'smtp');
+                const smtpReady = !!(vs?.smtpHost && vs?.smtpUser && smtpPass);
                 if (!smtpReady) {
                   emailStatus = 'not_configured';
                 } else if (!lead?.email) {
@@ -2295,7 +2307,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
                     const transporter = nodemailer.default.createTransport({
                       host: vs!.smtpHost!, port: vs!.smtpPort ?? 587,
                       secure: (vs!.smtpSecure ?? 0) === 1 || (vs!.smtpPort ?? 587) === 465,
-                      auth: { user: vs!.smtpUser!, pass: vs!.smtpPass! },
+                      auth: { user: vs!.smtpUser!, pass: smtpPass! },
                       tls: smtpTls(),
                       ...SMTP_TIMEOUTS,
                     });
@@ -3586,7 +3598,8 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
 
         // Fetch SMTP settings for this venue owner
         const [settings] = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, ctx.user.id)).limit(1);
-        if (!settings?.smtpHost || !settings?.smtpUser || !settings?.smtpPass) {
+        const smtpPass = mailPassword(settings, 'smtp');
+        if (!settings?.smtpHost || !settings?.smtpUser || !smtpPass) {
           throw new Error('SMTP not configured. Please add your email settings in Settings → Email.');
         }
 
@@ -3594,7 +3607,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           host: settings.smtpHost,
           port: settings.smtpPort ?? 587,
           secure: (settings.smtpSecure ?? 0) === 1 || (settings.smtpPort ?? 587) === 465,
-          auth: { user: settings.smtpUser, pass: settings.smtpPass },
+          auth: { user: settings.smtpUser, pass: smtpPass },
           tls: smtpTls(),
           ...SMTP_TIMEOUTS,
         });
@@ -4103,7 +4116,8 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         if (!db) throw new Error('DB not available');
 
         const [vs] = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, ctx.user.id)).limit(1);
-        if (!vs?.smtpHost || !vs?.smtpUser || !vs?.smtpPass) throw new Error('SMTP not configured — add email settings in Settings → Email.');
+        const smtpPass = mailPassword(vs, 'smtp');
+        if (!vs?.smtpHost || !vs?.smtpUser || !smtpPass) throw new Error('SMTP not configured — add email settings in Settings → Email.');
 
         // Build week date range (Mon 00:00 → Sun 23:59 in venue timezone)
         const tz = vs.timezone || 'Pacific/Auckland';
@@ -4129,7 +4143,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           const transporter2 = nodemailer.default.createTransport({
             host: vs.smtpHost, port: vs.smtpPort ?? 587,
             secure: (vs.smtpSecure ?? 0) === 1 || (vs.smtpPort ?? 587) === 465,
-            auth: { user: vs.smtpUser, pass: vs.smtpPass },
+            auth: { user: vs.smtpUser, pass: smtpPass },
             tls: smtpTls(),
             ...SMTP_TIMEOUTS,
           } as any);
@@ -4275,7 +4289,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         const transporter = nodemailer.default.createTransport({
           host: vs.smtpHost, port: vs.smtpPort ?? 587,
           secure: (vs.smtpSecure ?? 0) === 1 || (vs.smtpPort ?? 587) === 465,
-          auth: { user: vs.smtpUser, pass: vs.smtpPass },
+          auth: { user: vs.smtpUser, pass: smtpPass },
           tls: smtpTls(),
           ...SMTP_TIMEOUTS,
         } as any);

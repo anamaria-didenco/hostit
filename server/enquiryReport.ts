@@ -22,6 +22,7 @@ import { eq } from "drizzle-orm";
 import { bookedLeadIds, isImportedBooking, isRealEnquiry, leadOutcome } from "../shared/conversion";
 import { publicBaseUrl } from "./publicUrl";
 import { isPlatformOwnerId } from "./platformOwner";
+import { mailPassword } from "./mailPasswords";
 import { leadLink } from "./notify";
 import { leadFollowUpState, leadLastActivityMs } from "../shared/followUp";
 import { awaitingVenue } from "../shared/needsReply";
@@ -229,7 +230,8 @@ export async function sendEnquiryReport(
     const db = await getDb();
     if (!db) return { sent: false, reason: "db_unavailable" };
     const [vs] = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, ownerId)).limit(1);
-    if (!vs?.smtpHost || !vs?.smtpUser || !vs?.smtpPass) {
+    const smtpPass = mailPassword(vs, "smtp");
+    if (!vs?.smtpHost || !vs?.smtpUser || !smtpPass) {
       console.log(`[EnquiryReport:${opts.source}] owner ${ownerId} — SMTP not configured, skip`);
       return { sent: false, reason: "smtp_not_configured" };
     }
@@ -241,7 +243,7 @@ export async function sendEnquiryReport(
     const secure = (vs.smtpSecure ?? 0) === 1 || port === 465;
     const transporter = nodemailer.default.createTransport({
       host: vs.smtpHost, port, secure,
-      auth: { user: vs.smtpUser, pass: vs.smtpPass },
+      auth: { user: vs.smtpUser, pass: smtpPass },
       tls: smtpTls(),
       // A mail server that doesn't answer fails in seconds, not minutes.
       ...SMTP_TIMEOUTS,

@@ -93,7 +93,7 @@ export default function EventNextSteps({ bookingId, leadId, leadStatus, onOpenRu
   const b: any = booking;
   if (["cancelled", "finished"].includes(b.status)) return null;
 
-  const smtpReady = !!((venue as any).smtpHost && (venue as any).smtpUser && (venue as any).smtpPass);
+  const smtpReady = !!((venue as any).smtpHost && (venue as any).smtpUser && (venue as any).smtpPasswordSet);
   const depositDue = b.depositRequired !== false && !b.depositPaid;
   const depositAmount = Number(b.depositNzd ?? 0);
   const noRunsheet = runsheets.length === 0;

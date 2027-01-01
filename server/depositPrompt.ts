@@ -18,6 +18,7 @@ import { smtpTls } from "./smtpTls";
 import { SMTP_TIMEOUTS } from "@shared/emailDelivery";
 import { getDb } from "./db";
 import { isPlatformOwnerId } from "./platformOwner";
+import { mailPassword } from "./mailPasswords";
 import { bookings, venueSettings, leads, contacts } from "../drizzle/schema";
 import { eq, and } from "drizzle-orm";
 
@@ -66,7 +67,8 @@ export async function sendDepositPromptEmail(
     }
 
     const [vs] = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, ownerId)).limit(1);
-    if (!vs?.smtpHost || !vs?.smtpUser || !vs?.smtpPass) {
+    const smtpPass = mailPassword(vs, "smtp");
+    if (!vs?.smtpHost || !vs?.smtpUser || !smtpPass) {
       console.log(`[DepositPrompt:${opts.source}] booking ${bookingId} — SMTP not configured, skip`);
       return { sent: false, reason: "smtp_not_configured" };
     }
@@ -158,7 +160,7 @@ export async function sendDepositPromptEmail(
       host: vs.smtpHost,
       port,
       secure,
-      auth: { user: vs.smtpUser, pass: vs.smtpPass },
+      auth: { user: vs.smtpUser, pass: smtpPass },
       tls: smtpTls(),
       // A mail server that doesn't answer fails in seconds, not minutes.
       ...SMTP_TIMEOUTS,
