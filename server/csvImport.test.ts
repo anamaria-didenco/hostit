@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { eq, inArray } from "drizzle-orm";
-import { planImportRow } from "./csvImport";
+import { FOLLOW_UPS_STOPPED_NOTE, importDateRules, planImportRow } from "./csvImport";
+import { planLeadSteps } from "./followUpSchedule";
+import { readSequenceSettings } from "@shared/followUpSequences";
 import { appRouter } from "./routers";
 import type { TrpcContext } from "./_core/context";
 import { getDb } from "./db";
@@ -28,13 +30,68 @@ describe("planImportRow", () => {
 
   it("never leaves a Confirmed enquiry without an event: it comes in as Negotiating, saying why", () => {
     const noSpace = planImportRow({ status: "booked", eventDate: "2027-09-04" }, SPACES, KEYS);
-    expect(noSpace).toMatchObject({ status: "negotiating", makeEvent: false });
-    expect(noSpace.note).toBe("Imported as Confirmed, but it has no space. Fix that, then mark it Confirmed to create the event.");
+    expect(noSpace).toMatchObject({ status: "negotiating", makeEvent: false, pauseFollowUps: true });
+    expect(noSpace.note).toBe(`Imported as Confirmed, but it has no space. Fix that, then mark it Confirmed to create the event. ${FOLLOW_UPS_STOPPED_NOTE}`);
     const unknown = planImportRow({ status: "booked", spaceName: "Rooftop", eventDate: "2027-09-04" }, SPACES, KEYS);
     expect(unknown.note).toContain(`its space "Rooftop" isn't one of your spaces.`);
-    const noDate = planImportRow({ status: "booked", spaceName: "Courtyard", eventDate: "not a date" }, SPACES, KEYS);
+    const noDate = planImportRow({ status: "booked", spaceName: "Courtyard" }, SPACES, KEYS);
     expect(noDate).toMatchObject({ status: "negotiating", eventDate: null });
     expect(noDate.note).toContain("it has no event date.");
+    const badDate = planImportRow({ status: "booked", spaceName: "Courtyard", eventDate: "not a date" }, SPACES, KEYS);
+    expect(badDate).toMatchObject({ status: "negotiating", eventDate: null, makeEvent: false });
+    expect(badDate.note).toContain(`Imported as Confirmed, but its date "not a date" couldn't be read. Fix that`);
+    const both = planImportRow({ status: "booked", eventDate: "31/02/2027" }, SPACES, KEYS);
+    expect(both.note).toContain(`but it has no space, and its date "31/02/2027" couldn't be read.`);
+  });
+
+  it("reads dates day first, as in New Zealand, so a Confirmed row books the right day", () => {
+    const rules = importDateRules([{ eventDate: "03/04/2027" }, { eventDate: "25/12/2027" }], "Pacific/Auckland");
+    const april = planImportRow({ status: "booked", spaceName: "Courtyard", eventDate: "03/04/2027" }, SPACES, KEYS, rules);
+    expect(april).toMatchObject({ status: "booked", makeEvent: true, note: null });
+    expect(april.eventDate?.toISOString()).toBe("2027-04-03T00:00:00.000Z");
+    const xmas = planImportRow({ status: "new", eventDate: "25/12/2027" }, SPACES, KEYS, rules);
+    expect(xmas.eventDate?.toISOString()).toBe("2027-12-25T00:00:00.000Z");
+    expect(xmas.note).toBeNull();
+    // Without the file's rules (the default): day first too.
+    expect(planImportRow({ status: "new", eventDate: "03/04/2027" }, SPACES, KEYS).eventDate?.toISOString()).toBe("2027-04-03T00:00:00.000Z");
+  });
+
+  it("keeps an unreadable date out and says so, quoting the file", () => {
+    const p = planImportRow({ status: "contacted", eventDate: "25/13/27" }, SPACES, KEYS);
+    expect(p).toMatchObject({ status: "contacted", eventDate: null, pauseFollowUps: false });
+    expect(p.note).toBe(`The date "25/13/27" couldn't be read, so it came in with no date.`);
+  });
+
+  it("never makes an event from a date that could be two days", () => {
+    // This file writes dates both ways round, so 03/04/2027 could be April or March.
+    const rules = importDateRules([{ eventDate: "25/12/2027" }, { eventDate: "12/26/2027" }, { eventDate: "03/04/2027" }], "Pacific/Auckland");
+    const p = planImportRow({ status: "booked", spaceName: "Courtyard", eventDate: "03/04/2027" }, SPACES, KEYS, rules);
+    expect(p).toMatchObject({ status: "negotiating", makeEvent: false, eventDate: null });
+    expect(p.note).toContain(`its date "03/04/2027" could be 3 April 2027 or 4 March 2027.`);
+    const plain = planImportRow({ status: "new", eventDate: "03/04/2027" }, SPACES, KEYS, rules);
+    expect(plain).toMatchObject({ eventDate: null, note: `The date "03/04/2027" could be 3 April 2027 or 4 March 2027, so it came in with no date.` });
+  });
+
+  it("stops follow-up emails on a row that came in as Negotiating instead of Confirmed", () => {
+    const settings = readSequenceSettings({ quiet_lead: { enabled: true, enabledAt: "2026-01-01T00:00:00Z", delay: 14 } });
+    const created = new Date("2027-01-01T00:00:00Z");
+    const later = new Date("2027-01-20T00:00:00Z");
+    const steps = (plan: ReturnType<typeof planImportRow>) => planLeadSteps({
+      id: 1, status: plan.status, email: "past-client@example.test", source: "csv_import", internalNotes: plan.note,
+      createdAt: created, firstResponseAt: null, lastInboundAt: null, lastStaffEmailAt: null, lastActivityAt: null,
+      followUpsPaused: plan.pauseFollowUps,
+    }, [], [], settings, later);
+    const downgraded = planImportRow({ status: "booked", eventDate: "2026-03-01" }, SPACES, KEYS);
+    expect(downgraded).toMatchObject({ status: "negotiating", pauseFollowUps: true });
+    expect(downgraded.note).toContain(FOLLOW_UPS_STOPPED_NOTE);
+    expect(steps(downgraded)).toEqual([]);
+    const held = planImportRow({ status: "tentative" }, SPACES, KEYS);
+    expect(held).toMatchObject({ status: "negotiating", pauseFollowUps: true });
+    expect(steps(held)).toEqual([]);
+    // An ordinary row the file gave as Negotiating keeps its follow-ups.
+    const ordinary = planImportRow({ status: "negotiating" }, SPACES, KEYS);
+    expect(ordinary.pauseFollowUps).toBe(false);
+    expect(steps(ordinary).map(s => s.key)).toEqual(["quiet_lead"]);
   });
 
   it("reads cancelled as Lost, a hold as Negotiating, and an unknown status as New, each with a note", () => {
@@ -85,21 +142,33 @@ d("leads.bulkCreate (DB)", () => {
       { firstName: "Ben", email: "ben@example.test", status: "booked", eventDate: "2027-10-16" },
       { firstName: "Cal", email: "cal@example.test", status: "booked", spaceName: "Courtyard", eventDate: "2027-10-09" },
       { firstName: "Dee", email: "dee@example.test", status: "contacted", spaceName: "Long Room", company: "Dee Ltd" },
+      // New Zealand order: 6 November, not 11 June.
+      { firstName: "Eve", email: "eve@example.test", status: "booked", spaceName: "Long Room", eventDate: "06/11/2027" },
+      { firstName: "Fay", email: "fay@example.test", status: "new", eventDate: "31/11/2027" },
     ]);
-    expect(r).toMatchObject({ imported: 4, events: 1, changed: 2, errors: [] });
+    expect(r).toMatchObject({ imported: 6, events: 2, changed: 3, errors: [] });
 
     const db = (await getDb())!;
     const rows = await db.select().from(leads).where(eq(leads.ownerId, OWNER));
     const by = (n: string) => rows.find(l => l.firstName === n)!;
-    expect(by("Ava")).toMatchObject({ status: "booked", spaceName: "Courtyard", company: null });
-    expect(by("Dee")).toMatchObject({ status: "contacted", spaceName: "Long Room", company: "Dee Ltd" });
-    expect(by("Ben").status).toBe("negotiating");
+    expect(by("Ava")).toMatchObject({ status: "booked", spaceName: "Courtyard", company: null, followUpsPaused: false });
+    expect(by("Dee")).toMatchObject({ status: "contacted", spaceName: "Long Room", company: "Dee Ltd", followUpsPaused: false });
+    // Came in as Negotiating instead of Confirmed: no "still thinking about it?" email.
+    expect(by("Ben")).toMatchObject({ status: "negotiating", followUpsPaused: true });
     expect(by("Ben").internalNotes).toContain("it has no space");
-    expect(by("Cal").status).toBe("negotiating");
+    expect(by("Ben").internalNotes).toContain(FOLLOW_UPS_STOPPED_NOTE);
+    expect(by("Cal")).toMatchObject({ status: "negotiating", followUpsPaused: true });
     expect(by("Cal").internalNotes).toContain("the date is taken");
+    expect(by("Eve").eventDate?.toISOString()).toBe("2027-11-06T00:00:00.000Z");
+    // Used to fail the whole row; now it comes in, with no date and a note.
+    expect(by("Fay")).toMatchObject({ status: "new", eventDate: null, followUpsPaused: false });
+    expect(by("Fay").internalNotes).toBe(`The date "31/11/2027" couldn't be read, so it came in with no date.`);
 
     const evs = await db.select().from(bookings).where(inArray(bookings.leadId, rows.map(l => l.id)));
-    expect(evs).toHaveLength(1);
-    expect(evs[0]).toMatchObject({ leadId: by("Ava").id, status: "confirmed", spaceName: "Courtyard" });
+    expect(evs).toHaveLength(2);
+    expect(evs.find(e => e.leadId === by("Ava").id)).toMatchObject({ status: "confirmed", spaceName: "Courtyard" });
+    const eve = evs.find(e => e.leadId === by("Eve").id)!;
+    expect(eve).toMatchObject({ status: "confirmed", spaceName: "Long Room" });
+    expect(new Date(eve.eventDate as any).toISOString()).toBe("2027-11-06T00:00:00.000Z");
   });
 });

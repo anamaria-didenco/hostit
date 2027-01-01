@@ -11255,6 +11255,7 @@ export default function Dashboard() {
       {/* CSV Import Modal */}
       {showCsvImport && (
         <CsvImportModal
+          timeZone={(venueSettings as any)?.timezone}
           onClose={() => setShowCsvImport(false)}
           onImported={() => { refetchLeads(); utils.bookings.invalidate(); utils.dashboard.invalidate(); utils.leads.invalidate(); }}
         />
