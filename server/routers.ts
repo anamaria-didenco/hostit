@@ -2320,14 +2320,22 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         const existing = await db.select().from(proposalDrinks)
           .where(and(eq(proposalDrinks.proposalId, input.proposalId), eq(proposalDrinks.ownerId, ctx.user.id)))
           .limit(1);
+        // Bar Franco's built-in drinks and Shared Franco dishes are only
+        // offered in its own workspace. Another venue keeps what is already
+        // on the proposal (so it still shows what was sold) but can't add
+        // new ones (shared/builtInMenus.ts).
+        const { allowedBuiltInKeys } = await import('../shared/builtInMenus');
+        const ownMenus = isPlatformOwner(ctx.user);
+        const selectedDrinks = allowedBuiltInKeys(input.selectedDrinks, existing[0]?.selectedDrinks as string[] | null, ownMenus);
+        const selectedSampleItems = allowedBuiltInKeys(input.selectedSampleItems ?? [], existing[0]?.selectedSampleItems as string[] | null, ownMenus);
         if (existing.length > 0) {
           await db.update(proposalDrinks)
             .set({
               barOption: input.barOption,
               tabAmount: input.tabAmount?.toString() as any,
-              selectedDrinks: input.selectedDrinks,
+              selectedDrinks,
               customDrinks: input.customDrinks,
-              selectedSampleItems: input.selectedSampleItems ?? [],
+              selectedSampleItems,
             })
             .where(eq(proposalDrinks.proposalId, input.proposalId));
         } else {
@@ -2336,9 +2344,9 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
             ownerId: ctx.user.id,
             barOption: input.barOption,
             tabAmount: input.tabAmount?.toString() as any,
-            selectedDrinks: input.selectedDrinks,
+            selectedDrinks,
             customDrinks: input.customDrinks,
-            selectedSampleItems: input.selectedSampleItems ?? [],
+            selectedSampleItems,
           });
         }
         return { success: true };

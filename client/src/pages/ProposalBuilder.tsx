@@ -10,7 +10,7 @@ import { useAuth } from "@/_core/hooks/useAuth";
 import { getLoginUrl } from "@/const";
 import { toast } from "sonner";
 import { currency, currencyWhole } from "@/lib/money";
-import { DRINKS_MENU, DRINKS_BY_KEY, drinkPriceLabel } from "@shared/drinksMenu";
+import { DRINKS_MENU, DRINKS_BY_KEY, drinkPriceLabel, selectedDrinkItems } from "@shared/drinksMenu";
 import { SHARED_MENU_SECTIONS, selectedSharedMenuSections } from "@shared/proposalSharedMenu";
 import { catalogueDefaultQty, catalogueLineDescription, cataloguePriceLabel } from "@shared/menuCatalogue";
 import { toLocalDateInput } from "@/lib/dateTime";
@@ -48,7 +48,11 @@ interface LineItem {
 }
 
 export default function ProposalBuilder() {
-  const { user, isAuthenticated, loading, isStaff } = useAuth();
+  const { user, isAuthenticated, loading, isStaff, isPlatformOwner } = useAuth();
+  // Bar Franco's built-in drinks list and Shared Franco dishes are offered
+  // only in its own workspace; other venues pick from their own Menu &
+  // Catalogue (shared/builtInMenus.ts). Ones already on a proposal still show.
+  const offersBuiltInMenus = isPlatformOwner;
   const [, setLocation] = useLocation();
 
   // ?leadId=N starts a new proposal for that enquiry; ?proposalId=N opens an
@@ -181,9 +185,13 @@ export default function ProposalBuilder() {
   const [newCustomDrink, setNewCustomDrink] = useState({ name: "", description: "", price: "" });
   const [selectedSampleItems, setSelectedSampleItems] = useState<string[]>([]);
 
-  // Ticked on the proposal from the previous menu (kept so they can be unticked).
-  const previousSampleSections = selectedSharedMenuSections(selectedSampleItems).filter(sec => sec.retired);
-  const previousDrinks = selectedDrinks.map(k => DRINKS_BY_KEY[k]).filter(d => d?.retired);
+  // Ticked on the proposal from a list that isn't offered (kept so they can
+  // be unticked): Bar Franco's previous menu, or for any other venue, every
+  // built-in drink and Shared Franco dish already on the proposal.
+  const previousSampleSections = selectedSharedMenuSections(selectedSampleItems).filter(sec => sec.retired || !offersBuiltInMenus);
+  const previousDrinks = offersBuiltInMenus
+    ? selectedDrinks.map(k => DRINKS_BY_KEY[k]).filter(d => d?.retired)
+    : selectedDrinkItems(selectedDrinks);
 
   const toggleSampleItem = (key: string) => {
     setSelectedSampleItems(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]);
@@ -1081,9 +1089,9 @@ export default function ProposalBuilder() {
                   )}
                 </div>
 
-                {/* Drinks Menu */}
-                <p className="font-dm text-xs text-muted-foreground">Event menus 2026. Prices exclude GST; wines are per bottle.</p>
-                {DRINKS_MENU.map(cat => (
+                {/* Bar Franco's built-in drinks list (its workspace only) */}
+                {offersBuiltInMenus && <p className="font-dm text-xs text-muted-foreground">Event menus 2026. Prices exclude GST; wines are per bottle.</p>}
+                {offersBuiltInMenus && DRINKS_MENU.map(cat => (
                   <div key={cat.category}>
                     <div className="font-sans font-bold text-sm text-foreground mb-2 border-b-[1.5px] border-border pb-1">{cat.category}</div>
                     <div className="space-y-1.5">
@@ -1115,8 +1123,8 @@ export default function ProposalBuilder() {
 
                 {previousDrinks.length > 0 && (
                   <div className="border border-border p-3">
-                    <div className="font-bebas text-xs tracking-widest text-muted-foreground mb-1">FROM THE PREVIOUS MENU</div>
-                    <p className="font-dm text-xs text-muted-foreground mb-2">Still on this proposal at the old prices. Untick to remove.</p>
+                    <div className="font-bebas text-xs tracking-widest text-muted-foreground mb-1">{offersBuiltInMenus ? "FROM THE PREVIOUS MENU" : "ALREADY ON THIS PROPOSAL"}</div>
+                    <p className="font-dm text-xs text-muted-foreground mb-2">{offersBuiltInMenus ? "Still on this proposal at the old prices. Untick to remove." : "Your client sees these as they were sold. Untick to remove."}</p>
                     {previousDrinks.map(d => (
                       <label key={d!.key} className="flex items-start gap-3 p-2 cursor-pointer">
                         <input type="checkbox" checked onChange={() => toggleDrink(d!.key)} className="mt-0.5 accent-primary" />
@@ -1127,11 +1135,15 @@ export default function ProposalBuilder() {
                   </div>
                 )}
 
-                {/* Sample Shared Menu (Food) */}
+                {/* Shared Franco dishes: Bar Franco's workspace only. Another
+                    venue sees just the ones already on this proposal. */}
+                {(offersBuiltInMenus || previousSampleSections.length > 0) && (
                 <div className="pt-4 mt-2 border-t-2 border-primary/20">
-                  <div className="font-bebas text-sm tracking-widest text-ink mb-1">SHARED FRANCO MENU</div>
-                  <div className="font-dm text-xs text-muted-foreground mb-3">Tick the dishes to show on the proposal. Price it with the Shared Franco or Tutto Franco package above.</div>
-                  {[...SHARED_MENU_SECTIONS, ...previousSampleSections].map(cat => (
+                  <div className="font-bebas text-sm tracking-widest text-ink mb-1">{offersBuiltInMenus ? "SHARED FRANCO MENU" : "SHARED MENU ON THIS PROPOSAL"}</div>
+                  <div className="font-dm text-xs text-muted-foreground mb-3">{offersBuiltInMenus
+                    ? "Tick the dishes to show on the proposal. Price it with the Shared Franco or Tutto Franco package above."
+                    : "Your client sees these dishes as they were sold. Untick to remove."}</div>
+                  {[...(offersBuiltInMenus ? SHARED_MENU_SECTIONS : []), ...previousSampleSections].map(cat => (
                     <div key={cat.category} className="mb-4">
                       <div className="font-sans font-bold text-sm text-foreground mb-2 border-b-[1.5px] border-border pb-1">
                         {cat.category}
@@ -1161,12 +1173,19 @@ export default function ProposalBuilder() {
                     </div>
                   ))}
                 </div>
+                )}
 
                 {/* Live drink catalogue — always reflects current menu */}
+                {groupedDrinkCatalogue.length === 0 && !offersBuiltInMenus && (
+                  <p className="font-dm text-xs text-muted-foreground">
+                    Add your drinks in <Link href="/dashboard?tab=settings&sub=menu" className="underline underline-offset-2 text-primary">Settings › Menu &amp; Catalogue</Link> and
+                    they'll show here to pick. You can also add a drink just for this proposal below.
+                  </p>
+                )}
                 {groupedDrinkCatalogue.length > 0 && (
                   <div className="pt-4 mt-2 border-t-2 border-primary/20">
                     <div className="font-bebas text-sm tracking-widest text-ink mb-1">PICK FROM YOUR DRINK CATALOGUE</div>
-                    <p className="font-dm text-xs text-muted-foreground mb-3">This list updates automatically when you edit drinks in Dashboard → Menu Catalogue.</p>
+                    <p className="font-dm text-xs text-muted-foreground mb-3">This list updates automatically when you edit drinks in Settings › Menu &amp; Catalogue.</p>
                     <div className="space-y-3 max-h-72 overflow-y-auto border border-border p-3 bg-white/40">
                       {groupedDrinkCatalogue.map(g => (
                         <div key={g.category.id}>
