@@ -27,6 +27,7 @@ import { normaliseTaskPriority } from "@shared/taskFields";
 import { CHECKLIST_ITEM_MAX_CHARS, EVENT_CHECKLIST_CATEGORIES } from "@shared/eventChecklistEdit";
 import { publicVenue } from "./publicVenue";
 import { isPlatformOwner, platformOwnerVenue } from "./platformOwner";
+import { ownDailyChecklistIds } from "./ownership";
 import { isSlugUniqueViolation, normaliseVenueSlug, slugTakenError, slugUsedByAnotherVenue } from "./venueSlug";
 import { enquiryEventInstant, isValidEnquiryDateInput, isWallTime } from "@shared/enquiryWallTime";
 import { ENQUIRY_LIMITS, sameEnquiryName } from "@shared/enquiryRules";
@@ -10032,8 +10033,13 @@ Return ONLY valid JSON.`;
         const ids = (sr.linkedChecklistIds as number[] | null) ?? [];
         let checklists: { id: number; name: string; token: string; items: any[] }[] = [];
         if (ids.length > 0) {
-          const cls = await db.select().from(dailyChecklists).where(inArray(dailyChecklists.id, ids));
-          const items = await db.select().from(dailyChecklistItems).where(inArray(dailyChecklistItems.checklistId, ids));
+          // Only this venue's own checklists: each one's token opens it for editing,
+          // and rows saved before links were checked may name another venue's.
+          const cls = await db.select().from(dailyChecklists).where(and(inArray(dailyChecklists.id, ids), eq(dailyChecklists.ownerId, sr.ownerId)));
+          const ownIds = cls.map(c => c.id);
+          const items = ownIds.length > 0
+            ? await db.select().from(dailyChecklistItems).where(and(inArray(dailyChecklistItems.checklistId, ownIds), eq(dailyChecklistItems.ownerId, sr.ownerId)))
+            : [];
           checklists = ids
             .map(id => {
               const cl = cls.find(c => c.id === id);
@@ -10133,6 +10139,7 @@ Return ONLY valid JSON.`;
         if (!db) throw new Error('DB not available');
         const token = cryptoMod.randomBytes(24).toString('hex');
         const now = Date.now();
+        const linkedChecklistIds = input.linkedChecklistIds ? await ownDailyChecklistIds(input.linkedChecklistIds, ctx.user.id) : null;
         const [created] = await db.insert(shiftRunsheets).values({
           ownerId: ctx.user.id,
           date: input.date ?? null,
@@ -10143,7 +10150,7 @@ Return ONLY valid JSON.`;
           specialNotes: input.specialNotes ?? null,
           marketFish: input.marketFish ?? null,
           thingsToPush: input.thingsToPush ?? null,
-          linkedChecklistIds: input.linkedChecklistIds ?? null,
+          linkedChecklistIds,
           token,
           createdAt: now,
           updatedAt: now,
@@ -10171,6 +10178,7 @@ Return ONLY valid JSON.`;
         const db = await getDb();
         if (!db) throw new Error('DB not available');
         const { id, ...fields } = input;
+        if (fields.linkedChecklistIds) fields.linkedChecklistIds = await ownDailyChecklistIds(fields.linkedChecklistIds, ctx.user.id);
         await db.update(shiftRunsheets).set({ ...fields, updatedAt: Date.now() })
           .where(and(eq(shiftRunsheets.id, id), eq(shiftRunsheets.ownerId, ctx.user.id)));
         return { success: true };
