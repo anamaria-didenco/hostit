@@ -11,6 +11,11 @@
  * accepted, whatever has been edited, renamed or added in Settings since. A
  * draft, or a line with no copy yet, prints the package as it is now.
  *
+ * The event's proposal is the one the booking is linked to (the client
+ * accepted it online). An event the venue confirmed itself has no link, so it
+ * goes by the enquiry's accepted proposal, else the latest one sent or opened
+ * (see shared/eventProposal.ts and packageProposal below).
+ *
  * Matching the run sheet's dishes by name is kept only for package items
  * typed in before the Settings editor (menu_items with no catalogueItemId)
  * and only for packages that haven't been deleted: that's how older BEOs
@@ -19,7 +24,8 @@
  * says nothing about whether the package was bought.
  */
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { menuItems, menuPackages, type MenuPackage } from "../drizzle/schema";
+import { menuItems, menuPackages, proposals, type MenuPackage } from "../drizzle/schema";
+import { EVENT_PROPOSAL_STATUSES, eventProposal } from "@shared/eventProposal";
 import { packageNameFromLine, packagesOnLines, packagePins, savedPackageMenus } from "@shared/proposalPackages";
 import { parseLines } from "./menuPackages";
 
@@ -37,6 +43,29 @@ const printed = (p: MenuPackage, menuText: string | null): BeoMenuPackage => ({
   id: p.id, name: p.name, description: p.description, pricePerHead: p.pricePerHead,
   customPriceLabel: p.customPriceLabel, pdfUrl: p.pdfUrl, pdfName: p.pdfName, menuText,
 });
+
+type PackageProposal = { id: number; lineItems: string | null; packageMenus: unknown };
+
+/**
+ * The proposal whose package lines say what an event bought: the linked one
+ * (`linked`, the booking's proposalId) when there is one; otherwise, for an
+ * event the venue confirmed itself, the enquiry's accepted proposal, else the
+ * latest one the client was sent. Same venue and enquiry only.
+ */
+export async function packageProposal(db: Db, ownerId: number, booking: { leadId?: number | null; proposalId?: number | null },
+  linked: PackageProposal | null): Promise<PackageProposal | null> {
+  if (booking.proposalId) return linked;
+  if (!booking.leadId) return null;
+  const rows = await db.select({
+    id: proposals.id, status: proposals.status, sentAt: proposals.sentAt, respondedAt: proposals.respondedAt,
+    createdAt: proposals.createdAt, lineItems: proposals.lineItems, packageMenus: proposals.packageMenus,
+  }).from(proposals).where(and(
+    eq(proposals.ownerId, ownerId), eq(proposals.leadId, booking.leadId),
+    inArray(proposals.status, [...EVENT_PROPOSAL_STATUSES]),
+  ));
+  const pick = eventProposal(rows as Array<PackageProposal & { status: string; sentAt: Date | null; respondedAt: Date | null; createdAt: Date }>);
+  return pick ? { id: pick.id, lineItems: pick.lineItems, packageMenus: pick.packageMenus } : null;
+}
 
 export async function beoMenuPackages(db: Db, ownerId: number, opts: {
   fnbList: Array<{ dishName?: string | null }>;

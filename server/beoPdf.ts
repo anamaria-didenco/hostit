@@ -52,7 +52,7 @@ import { isSharedMenu, SET_MENUS, setMenuCoursesText, setMenuSummary } from "@sh
 import { eventBillingSteps, allQuantitiesOne, dishQuantity } from "@shared/nowNext";
 import { paidTowardBookingBill } from "./eventPayments";
 import { renderRunSheetHtml, type RunSheetData, type RunSheetDish, type RunSheetFloorRow } from "./beoRunSheet";
-import { beoMenuPackages, type BeoMenuPackage } from "./beoMenuPackages";
+import { beoMenuPackages, packageProposal, type BeoMenuPackage } from "./beoMenuPackages";
 
 const VENUE_AREA_LABELS: Record<string, string> = {
   bar: "Bar",
@@ -581,10 +581,13 @@ async function _renderBeo(req: Request, res: Response, mode: "auth" | "token" | 
     // Menu packages sold on the proposal (and older ones matched by a run
     // sheet dish). Their own wording is printed below so the kitchen reads
     // the actual menu, not just the dish list; their PDFs go at the end.
-    // A proposal that went out prints what it showed the client then.
+    // A proposal that went out prints what it showed the client then. An
+    // event the venue confirmed itself has no linked proposal: its packages
+    // come from the enquiry's accepted (else latest sent) proposal.
     let linkedPackages: BeoMenuPackage[] = [];
     try {
-      linkedPackages = await beoMenuPackages(db, userId, { fnbList, proposal });
+      const soldOn = await packageProposal(db, userId, booking, proposal);
+      linkedPackages = await beoMenuPackages(db, userId, { fnbList, proposal: soldOn });
     } catch (err: any) {
       console.warn("[BEO] linked menu lookup failed:", err?.message ?? err);
     }

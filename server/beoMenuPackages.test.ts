@@ -12,7 +12,7 @@ import { eq } from "drizzle-orm";
 import { appRouter } from "./routers";
 import type { TrpcContext } from "./_core/context";
 import { getDb } from "./db";
-import { beoMenuPackages } from "./beoMenuPackages";
+import { beoMenuPackages, packageProposal } from "./beoMenuPackages";
 import { handleBeoPdf } from "./beoPdf";
 import { proposalMenus } from "./proposalMenus";
 import { respondToProposal } from "./proposalResponses";
@@ -248,6 +248,81 @@ describe.skipIf(!HAS_DB)("BEO menu packages (DB)", () => {
     expect(html).toContain("Tuna tartare");
     expect(html).not.toContain("Mushroom tart");
     await caller.menu.deletePackage({ id });
+  });
+
+  it("an event the venue confirmed itself prints the packages on the proposal the client was sent", async () => {
+    const db = (await getDb())!;
+    const { id } = await caller.menu.createPackage({ name: "Lunch", type: "food", pricePerHead: 55, description: "Two courses", chefNotes: "Gnocchi\nTiramisu" });
+    const { id: other } = await caller.menu.createPackage({ name: "Supper", type: "food", pricePerHead: 35, chefNotes: "Pizza" });
+    const lunch = packageLineDescription({ type: "food", name: "Lunch" });
+    const supper = packageLineDescription({ type: "food", name: "Supper" });
+    // The venue marks the enquiry booked itself: nothing was accepted online.
+    const [mia] = await db.insert(leads).values({
+      ownerId: OWNER, firstName: "Mia", email: `mia-${OWNER}@example.test`, source: "manual", status: "booked",
+      spaceName: "Back Bar", eventDate: new Date("2027-08-06T07:00:00Z"), guestCount: 12,
+    }).returning();
+    const sent = await caller.proposals.create({
+      leadId: mia.id, title: "Mia's lunch", spaceName: "Back Bar", eventDate: "2027-08-06",
+      lineItems: [{ description: lunch, qty: 12, unitPrice: 55, total: 660 }],
+    });
+    await caller.proposals.send({ id: sent.id });
+    // A draft made later, and another enquiry's proposal, don't count.
+    await caller.proposals.create({
+      leadId: mia.id, title: "Mia's supper (draft)", spaceName: "Back Bar", eventDate: "2027-08-06",
+      lineItems: [{ description: supper, qty: 12, unitPrice: 35, total: 420 }],
+    });
+    const booking = await caller.bookings.ensureForLead({ leadId: mia.id });
+    expect(booking.proposalId ?? null).toBeNull();
+    // Edited in Settings after it was sent: the kitchen gets what the client was sent.
+    await caller.menu.updatePackage({ id, chefNotes: "Soup" });
+
+    const [row] = await db.select().from(bookings).where(eq(bookings.id, booking.id));
+    const soldOn = await packageProposal(db, OWNER, row, null);
+    expect(soldOn?.id).toBe(sent.id);
+    expect((await beoMenuPackages(db, OWNER, { fnbList: [], proposal: soldOn })).map(p => [p.id, p.name, p.menuText, p.pricePerHead]))
+      .toEqual([[id, "Lunch", "Gnocchi\nTiramisu", "55.00"]]);
+    let html = await beoHtml(booking.id);
+    expect(html).toContain("Gnocchi");
+    expect(html).not.toContain("Soup");
+    expect(html).not.toContain("Pizza");
+
+    // Once the client accepts a proposal, that one wins over a later one sent.
+    const [accepted] = await db.insert(proposals).values({
+      ownerId: OWNER, leadId: mia.id, title: "Mia's supper", status: "accepted", publicToken: `beo-${OWNER}-mia-acc`,
+      sentAt: new Date("2026-12-01T00:00:00Z"), respondedAt: new Date("2026-12-02T00:00:00Z"),
+      lineItems: JSON.stringify([{ description: supper, qty: 12, unitPrice: 35, total: 420 }]),
+    } as any).returning();
+    await caller.proposals.send({ id: (await caller.proposals.create({
+      leadId: mia.id, title: "Mia's lunch again", spaceName: "Back Bar", eventDate: "2027-08-06",
+      lineItems: [{ description: lunch, qty: 12, unitPrice: 55, total: 660 }],
+    })).id });
+    expect((await packageProposal(db, OWNER, row, null))?.id).toBe(accepted.id);
+    html = await beoHtml(booking.id);
+    expect(html).toContain("Pizza");
+    expect(html).not.toContain("Gnocchi");
+
+    // No proposal sent at all: no package, as before.
+    const [solo] = await db.insert(leads).values({
+      ownerId: OWNER, firstName: "Solo", email: `solo-${OWNER}@example.test`, source: "manual", status: "booked",
+      spaceName: "Back Bar", eventDate: new Date("2027-08-07T07:00:00Z"),
+    }).returning();
+    const bare = await caller.bookings.ensureForLead({ leadId: solo.id });
+    expect(await packageProposal(db, OWNER, bare, null)).toBeNull();
+    expect(await beoHtml(bare.id)).not.toContain("Pizza");
+    await caller.menu.deletePackage({ id });
+    await caller.menu.deletePackage({ id: other });
+  });
+
+  it("an event linked to its proposal keeps using that one", async () => {
+    const e = await event(10, [], [line]);
+    const db = (await getDb())!;
+    // Another proposal on the same enquiry, sent later, isn't the event's.
+    await db.insert(proposals).values({
+      ownerId: OWNER, leadId, title: "Later", status: "sent", publicToken: `beo-${OWNER}-later`, sentAt: new Date(),
+      lineItems: JSON.stringify([]),
+    } as any);
+    const [p] = await db.select().from(proposals).where(eq(proposals.id, e.proposal.id));
+    expect((await packageProposal(db, OWNER, e.booking, p))?.id).toBe(e.proposal.id);
   });
 
   it("accepting saves the menu of a proposal sent before copies were kept", async () => {
