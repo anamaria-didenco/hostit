@@ -5,7 +5,7 @@ import {
   readSettingsPlace, settingsAddressUpdate, settingsHistoryStep, settingsPlace, settingsPlaceKey, settingsSearch,
   type SettingsAddressMemo,
 } from "../client/src/lib/settingsAddress";
-import { logoSettingsLink, shownSettingsSection } from "../client/src/lib/settingsSections";
+import { logoSettingsLink, shownSettingsSection, type SettingsWho } from "../client/src/lib/settingsSections";
 
 describe("the Settings section is in the address", () => {
   it("writes ?sub= for the section chosen, keeping the other params", () => {
@@ -72,7 +72,7 @@ function fakeBrowser(start: string) {
 type VenuePart = "details" | "profile" | "spaces";
 const VENUE_PARTS: readonly string[] = ["details", "profile", "spaces"];
 
-function dashboard(start: string, who: { canManageAccount: boolean; role: string | null }) {
+function dashboard(start: string, who: SettingsWho) {
   const h = fakeBrowser(start);
   const isSub = (v: string | null): v is Sub => v !== null && (KNOWN as readonly string[]).includes(v);
   const r0 = readSettingsPlace(h.loc().search);
@@ -113,14 +113,14 @@ function dashboard(start: string, who: { canManageAccount: boolean; role: string
       }
       draw();
     },
-    /** The login's role arrives after the first draw. */
+    /** What the login may open arrives after the first draw. */
     setWho(next: typeof who) { who = next; draw(); },
   };
 }
 
 describe("Back from a Settings section this login can't open", () => {
-  const manager = { canManageAccount: false, role: "user" };
-  const owner = { canManageAccount: true, role: "user" };
+  const manager = { canManageAccount: false, canSeeWaitlist: false };
+  const owner = { canManageAccount: true, canSeeWaitlist: false };
 
   it("a manager sent to Brand Pack sees Venue, and Back leaves Settings", () => {
     const d = dashboard("/dashboard?tab=overview", manager);

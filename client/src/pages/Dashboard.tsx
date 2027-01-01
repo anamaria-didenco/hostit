@@ -937,7 +937,8 @@ export default function Dashboard() {
   // out here rather than by moving the login afterwards, which counted as a
   // new choice and left Back stuck on Settings (lib/settingsSections.ts).
   const [askedSettingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>(_initSubTab);
-  const settingsWho = { canManageAccount, role: user?.role };
+  // canSeeWaitlist comes with the user from auth.me: unknown until it loads.
+  const settingsWho = { canManageAccount, canSeeWaitlist: user ? canSeeWaitlist : undefined };
   const settingsSubTab = shownSettingsSection(askedSettingsSubTab, SETTINGS_SUB_TABS, settingsWho, "venue");
   // Integrations: the "Connect Now Book It" button opens its key set-up form.
   const [newApiConnection, setNewApiConnection] = useState(0);
