@@ -14,6 +14,7 @@ import { invoiceState, STREAM_LABEL } from "@/lib/xeroInvoice";
 import { fmtDate as fmtDateTz } from "@/lib/dateTime";
 import { currencyWhole } from "@/lib/money";
 import { xeroErrorHelp, XERO_SETTINGS_URL } from "@/lib/xeroError";
+import { paymentRowAction } from "@/lib/paymentRowAction";
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem,
   DropdownMenuItem,
@@ -602,14 +603,14 @@ export default function PaymentsBoard({ initialFilter }: { initialFilter?: "depo
       )}
 
       {view === "received" ? (xeroStatus?.connected ? <XeroEventPayments q={q} /> : <PaymentsReceived q={q} />) : view === "deposits" ? (
-        <DepositsSent rows={all} q={q} loading={isLoading}
+        <DepositsSent rows={all} q={q} loading={isLoading} xeroConnected={!!xeroStatus?.connected}
           onOpen={r => navigate(`/event/${r.bookingId}`)} onRecord={r => navigate(recordUrl(r))} />
       ) : view === "invoices" ? (
         // Connected: the event invoices exactly as Xero shows them, live.
         // Not connected: VenueFlow's own record of what it sent.
         xeroStatus?.connected
           ? <XeroEventInvoices q={q} />
-          : <SentInvoices rows={all} q={q} loading={isLoading} onOpen={r => setXeroFor(r)} />
+          : <SentInvoices rows={all} q={q} loading={isLoading} onOpen={r => navigate(`/event/${r.bookingId}`)} />
       ) : (<>
 
       {/* Past events still owing — the default Upcoming view would otherwise hide them. */}
@@ -701,6 +702,7 @@ export default function PaymentsBoard({ initialFilter }: { initialFilter?: "depo
                       onOpen={() => navigate(`/event/${r.bookingId}`)}
                       onRecord={() => navigate(recordUrl(r))}
                       onXero={() => setXeroFor(r)}
+                      canInvoice={!!xeroStatus?.connected}
                       onMarkAllPaid={() => markAllPaid(r)}
                       busy={update.isPending || !!settling}
                       past={!isFuture(r)}
@@ -800,8 +802,8 @@ function depositEntries(rows: Row[]): DepositEntry[] {
   return out;
 }
 
-function DepositsSent({ rows, q, loading, onOpen, onRecord }: {
-  rows: Row[]; q: string; loading: boolean; onOpen: (r: Row) => void; onRecord: (r: Row) => void;
+function DepositsSent({ rows, q, loading, onOpen, onRecord, xeroConnected }: {
+  rows: Row[]; q: string; loading: boolean; onOpen: (r: Row) => void; onRecord: (r: Row) => void; xeroConnected: boolean;
 }) {
   const [only, setOnly] = useState<"waiting" | "paid" | "all">("waiting");
   const entries = useMemo(() => depositEntries(rows), [rows]);
@@ -844,7 +846,7 @@ function DepositsSent({ rows, q, loading, onOpen, onRecord }: {
       <div className="text-center py-16">
         <FileText className="w-8 h-8 text-muted-foreground mx-auto mb-2" aria-hidden="true" />
         <p className="text-foreground text-sm">No deposits sent yet.</p>
-        <p className="text-muted-foreground text-xs mt-1">Request one from a booking's payment page, or send a deposit invoice with the Xero button — it will show up here.</p>
+        <p className="text-muted-foreground text-xs mt-1">Request one from a booking's payment page{xeroConnected ? ", or send a deposit invoice with Send invoice" : ""} — it will show up here.</p>
       </div>
     );
   }
@@ -956,7 +958,7 @@ function SentInvoices({ rows, q, loading, onOpen }: { rows: Row[]; q: string; lo
       <div className="text-center py-16">
         <FileText className="w-8 h-8 text-muted-foreground mx-auto mb-2" aria-hidden="true" />
         <p className="text-foreground text-sm">No invoices sent to Xero yet.</p>
-        <p className="text-muted-foreground text-xs mt-1">Use the Xero button on a booking to send a food, drinks or deposit invoice — it will appear here.</p>
+        <p className="text-muted-foreground text-xs mt-1">Once Xero is connected, invoices you send from a booking appear here.</p>
       </div>
     );
   }
@@ -1100,8 +1102,10 @@ function StatusChip<V extends string>({ label, state, value, options, onChange, 
   );
 }
 
-function EventRow({ row, group, onFood, onDrinks, onDeposit, onOpen, onRecord, onXero, onMarkAllPaid, busy, past, depositDue, selectable, gutter, selected, onSelect }: {
-  row: Row; group: Group; onFood: (v: FoodStatus) => void; onDrinks: (v: DrinksStatus) => void; onDeposit: (next: "due" | "paid" | "not_taken") => void;
+function EventRow({ row, group, onFood, onDrinks, onDeposit, onOpen, onRecord, onXero, onMarkAllPaid, busy, past, depositDue, selectable, gutter, selected, onSelect, canInvoice }: {
+  row: Row; group: Group;
+  /** Xero is connected: Send invoice and Xero invoices are offered. */
+  canInvoice: boolean; onFood: (v: FoodStatus) => void; onDrinks: (v: DrinksStatus) => void; onDeposit: (next: "due" | "paid" | "not_taken") => void;
   onOpen: () => void; onRecord: () => void; onXero: () => void; onMarkAllPaid: () => void; busy: boolean;
   /** The event has happened. */
   past?: boolean;
@@ -1195,10 +1199,12 @@ function EventRow({ row, group, onFood, onDrinks, onDeposit, onOpen, onRecord, o
     : { tone: "muted", text: "Nothing due yet" };
 
   // One action per row — the next thing to do. The rest sit under "More".
+  // Send invoice only once Xero is connected (paymentRowAction).
+  const next = paymentRowAction({ overdue: isOverdue, depositDue: !!depositDue, toInvoice, invoiced, owed, canInvoice });
   const action: { label: string; aria: string; icon: React.ReactNode; onClick: () => void } =
-    isOverdue ? { label: "Record payment", aria: `Record payment for ${row.name}`, icon: <DollarSign className="w-3.5 h-3.5" aria-hidden="true" />, onClick: onRecord }
-    : (depositDue || toInvoice) ? { label: "Send invoice", aria: `Send invoice for ${row.name} (Xero draft${sentCount > 0 ? `, ${sentCount} sent` : ""})`, icon: <FileText className="w-3.5 h-3.5" aria-hidden="true" />, onClick: onXero }
-    : (invoiced || owed > 0) ? { label: "Record", aria: `Record a payment for ${row.name}`, icon: <DollarSign className="w-3.5 h-3.5" aria-hidden="true" />, onClick: onRecord }
+    next === "record_overdue" ? { label: "Record payment", aria: `Record payment for ${row.name}`, icon: <DollarSign className="w-3.5 h-3.5" aria-hidden="true" />, onClick: onRecord }
+    : next === "send_invoice" ? { label: "Send invoice", aria: `Send invoice for ${row.name} (Xero draft${sentCount > 0 ? `, ${sentCount} sent` : ""})`, icon: <FileText className="w-3.5 h-3.5" aria-hidden="true" />, onClick: onXero }
+    : next === "record" ? { label: "Record", aria: `Record a payment for ${row.name}`, icon: <DollarSign className="w-3.5 h-3.5" aria-hidden="true" />, onClick: onRecord }
     : { label: "Open", aria: `Open ${row.name}`, icon: <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />, onClick: onOpen };
   const actionPrimary = group === "overdue";
 
@@ -1250,15 +1256,27 @@ function EventRow({ row, group, onFood, onDrinks, onDeposit, onOpen, onRecord, o
             <div className="flex items-center gap-x-3 gap-y-0.5 flex-wrap" aria-label="Invoices sent to Xero">
               {row.invoices.map(inv => {
                 const st = invoiceState(inv.status);
-                return (
-                  <button key={inv.id} onClick={onXero} title={`${st.hint}${inv.sentBy ? ` · sent by ${inv.sentBy}` : ""} — click to manage`}
-                    className="inline-flex items-center gap-1 text-[12px] text-muted-foreground hover:text-foreground hover:underline underline-offset-2"
-                    style={{ textDecoration: st.strike ? "line-through" : undefined }}>
+                const words = (
+                  <>
                     <FileText className="w-3 h-3 flex-shrink-0" aria-hidden />
                     <span className="font-semibold">{STREAM_LABEL[inv.stream] ?? inv.stream} {inv.invoiceNumber ?? ""}</span>
                     <span>· {st.label}</span>
                     <span className="tabular-nums">· {fmtNZD(inv.total)}</span>
+                  </>
+                );
+                // Managed in Xero: only a link while Xero is connected.
+                return canInvoice ? (
+                  <button key={inv.id} onClick={onXero} title={`${st.hint}${inv.sentBy ? ` · sent by ${inv.sentBy}` : ""} — click to manage`}
+                    className="inline-flex items-center gap-1 text-[12px] text-muted-foreground hover:text-foreground hover:underline underline-offset-2"
+                    style={{ textDecoration: st.strike ? "line-through" : undefined }}>
+                    {words}
                   </button>
+                ) : (
+                  <span key={inv.id} title={`${st.hint}${inv.sentBy ? ` · sent by ${inv.sentBy}` : ""}`}
+                    className="inline-flex items-center gap-1 text-[12px] text-muted-foreground"
+                    style={{ textDecoration: st.strike ? "line-through" : undefined }}>
+                    {words}
+                  </span>
                 );
               })}
             </div>
@@ -1313,9 +1331,11 @@ function EventRow({ row, group, onFood, onDrinks, onDeposit, onOpen, onRecord, o
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-[12rem]">
-              <DropdownMenuItem onSelect={onXero} aria-label={xeroAria} title="Send a deposit, food or drinks invoice to Xero as a draft">
-                <FileText className="w-3.5 h-3.5" aria-hidden="true" /> Xero invoices{row.invoices.length > 0 ? ` · ${sentCount}` : ""}
-              </DropdownMenuItem>
+              {canInvoice && (
+                <DropdownMenuItem onSelect={onXero} aria-label={xeroAria} title="Send a deposit, food or drinks invoice to Xero as a draft">
+                  <FileText className="w-3.5 h-3.5" aria-hidden="true" /> Xero invoices{row.invoices.length > 0 ? ` · ${sentCount}` : ""}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onSelect={onRecord} aria-label={`Record a payment for ${row.name}`}>
                 <DollarSign className="w-3.5 h-3.5" aria-hidden="true" /> Record a payment
               </DropdownMenuItem>
