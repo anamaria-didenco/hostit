@@ -757,86 +757,6 @@ function SectionOrPlain({ asSection, heading, ...rest }: Omit<React.ComponentPro
   );
 }
 
-function PostEventSpendPrompt() {
-  const utils = trpc.useUtils();
-  const { data: pending } = trpc.bookings.pendingSpend.useQuery();
-  const recordSpend = trpc.bookings.recordActualSpend.useMutation({
-    onSuccess: () => { utils.bookings.pendingSpend.invalidate(); toast.success('Actual spend recorded'); },
-    onError: (e) => toast.error(e.message ?? 'Failed to save'),
-  });
-  const dismiss = trpc.bookings.dismissSpendPrompt.useMutation({
-    onSuccess: () => utils.bookings.pendingSpend.invalidate(),
-  });
-  const [drafts, setDrafts] = useState<Record<number, { spend: string; notes: string }>>({});
-  if (!pending || pending.length === 0) return null;
-  return (
-    <div className="dante-card p-5 border-l-4 border-l-amber-500 bg-amber-50/40">
-      <div className="flex items-start gap-3 mb-3">
-        <DollarSign className="w-5 h-5 text-amber-700 flex-shrink-0 mt-0.5" />
-        <div className="flex-1">
-          <div className="font-cormorant text-lg font-semibold text-ink">Record actual spend</div>
-          <div className="font-dm text-xs text-ink/60">
-            {pending.length} {pending.length === 1 ? 'event' : 'events'} finished 2+ days ago without a final spend recorded — track what was actually paid for accurate reporting.
-          </div>
-        </div>
-      </div>
-      <div className="space-y-2">
-        {pending.map((b: any) => {
-          const draft = drafts[b.id] ?? { spend: '', notes: '' };
-          const dateStr = b.eventDate ? new Date(b.eventDate).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
-          const quoted = b.totalNzd ? Number(b.totalNzd) : null;
-          return (
-            <div key={b.id} className="flex flex-wrap items-center gap-2 p-3 bg-white border border-amber-200/60">
-              <div className="flex-1 min-w-[180px]">
-                <div className="font-dm text-sm font-medium text-ink">{b.firstName} {b.lastName ?? ''}</div>
-                <div className="font-dm text-xs text-ink/70">{dateStr}{quoted ? ` · Quoted $${quoted.toLocaleString()}` : ''}</div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="font-dm text-sm text-ink/60">$</span>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  placeholder="0.00"
-                  aria-label={`Final spend for ${b.firstName} ${b.lastName ?? ''}`.trim()}
-                  value={draft.spend}
-                  onChange={e => setDrafts(d => ({ ...d, [b.id]: { ...draft, spend: e.target.value } }))}
-                  className="w-28 border border-gold/30 px-2 py-1 text-sm font-dm rounded-none focus:outline-none focus:border-forest"
-                />
-                <input
-                  type="text"
-                  placeholder="Notes (optional)"
-                  aria-label={`Notes for ${b.firstName} ${b.lastName ?? ''}`.trim()}
-                  value={draft.notes}
-                  onChange={e => setDrafts(d => ({ ...d, [b.id]: { ...draft, notes: e.target.value } }))}
-                  className="w-40 border border-gold/30 px-2 py-1 text-sm font-dm rounded-none focus:outline-none focus:border-forest"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const num = parseFloat(draft.spend);
-                    if (!isFinite(num) || num < 0) { toast.error('Enter a valid amount'); return; }
-                    recordSpend.mutate({ id: b.id, actualSpend: num, actualSpendNotes: draft.notes || undefined });
-                  }}
-                  disabled={recordSpend.isPending}
-                  className="font-bebas tracking-widest text-[11px] px-3 py-1.5 bg-forest text-cream hover:bg-forest-dark transition-colors disabled:opacity-50">
-                  SAVE
-                </button>
-                <button
-                  type="button"
-                  onClick={() => dismiss.mutate({ id: b.id })}
-                  title="Dismiss"
-                  className="text-ink/65 hover:text-ink transition-colors p-1">
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
 /**
  * Space picker that supports selecting MULTIPLE spaces (e.g. Bar + Restaurant
  * for a full-venue event). The value is stored as a comma-joined string in the
@@ -1562,7 +1482,6 @@ export default function Dashboard() {
   }, [tab]);
   const [collapsedInboxSections, setCollapsedInboxSections] = useState<Set<string>>(new Set());
   const [showAddLead, setShowAddLead] = useState(false);
-  const [spendSectionOpen, setSpendSectionOpen] = useState(false);
   const [showCsvImport, setShowCsvImport] = useState(false);
   const [enquiryPasteText, setEnquiryPasteText] = useState('');
   const [enquiryParsing, setEnquiryParsing] = useState(false);
@@ -4336,27 +4255,6 @@ export default function Dashboard() {
                   {/* What changed since this user last loaded the dashboard (non-staff). */}
                   {!isStaff && <SinceLastVisit />}
                 </aside>
-              </div>
-
-              {/* ── Record Actual Spend — collapsible, bottom of overview ─────── */}
-              <div className="rounded-[8px] border-[1.5px] border-border bg-card overflow-hidden">
-                <button
-                  onClick={() => setSpendSectionOpen(v => !v)}
-                  aria-expanded={spendSectionOpen}
-                  aria-controls="record-actual-spend-content"
-                  className="w-full flex items-center justify-between gap-3 px-4 md:px-[18px] min-h-[48px] text-left hover:bg-accent/40 transition-colors"
-                >
-                  <span className="flex items-center gap-2">
-                    <DollarSign className="w-4 h-4 text-primary" aria-hidden />
-                    <span className="font-sans text-[12px] font-extrabold uppercase tracking-[0.2em] text-primary">Record actual spend</span>
-                  </span>
-                  <ChevronDown className={`w-4 h-4 text-muted-foreground transition-transform duration-200 ${spendSectionOpen ? 'rotate-180' : ''}`} aria-hidden />
-                </button>
-                {spendSectionOpen && (
-                  <div id="record-actual-spend-content" className="border-t-[1.5px] border-border">
-                    <PostEventSpendPrompt />
-                  </div>
-                )}
               </div>
             </div>
             );
@@ -10502,7 +10400,7 @@ export default function Dashboard() {
 
                       {/* Money */}
                       <div className={`col-span-2 font-bebas text-[11px] tracking-widest text-ink/70 mt-1 ${isStaff ? "hidden" : ""}`}>MONEY</div>
-                      <button onClick={() => { setSelectedBooking(null); setLocation(`/event/${selectedBooking.id}?tab=budget`); }}
+                      <button onClick={() => { setSelectedBooking(null); setLocation(`/event/${selectedBooking.id}?tab=spend`); }}
                         className={`flex items-center gap-2 px-3 py-2 rounded-sm border border-forest/30 text-forest hover:bg-forest/10 transition-colors font-bebas tracking-widest text-xs ${isStaff ? "hidden" : ""}`}>
                         <TrendingUp className="w-3 h-3" /> SPEND
                       </button>

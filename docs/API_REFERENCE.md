@@ -99,9 +99,6 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 
 - **list** `?` _(auth)_
 - **ensureForLead** `mutation` _(auth)_ — input: `z.object({ leadId: z.number() })`
-- **pendingSpend** `?` _(auth)_
-- **recordActualSpend** `mutation` _(auth)_ — input: `z.object({ id: z.number(), actualSpend: z.number().nullable(), actualSpendNotes: z.string().optional(), })`
-- **dismissSpendPrompt** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **getOrCreateBeoToken** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **revokeBeoToken** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **getById** `query` _(auth)_ — input: `z.object({ id: z.number() })`
@@ -243,23 +240,7 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 - **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), name: z.string().optional(), category: z.string().optional(), type: z.enum(['income','expense']).optional(), estimatedAmount: z.number().optional(), actualAmount: z.number().optional(), notes: z.string().optional(), isPaid: z.boolean().optional(), })`
 - **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 
-## equipment
-
-- **listEvent** `query` _(auth)_ — input: `z.object({ bookingId: z.number().optional(), leadId: z.number().optional() })`
-- **addToEvent** `mutation` _(auth)_ — input: `z.object({ name: z.string(), category: z.string().default('other'), quantity: z.number().default(1), notes: z.string().optional(), providedBy: z.enum(['venue','client']).default('venue'), bookingId: z.number().optional(), leadId: z.number().optional(), equipmentId: z.number().optional() })`
-- **updateEvent** `mutation` _(auth)_ — input: `z.object({ id: z.number(), name: z.string().optional(), quantity: z.number().optional(), notes: z.string().optional(), providedBy: z.enum(['venue','client']).optional(), status: z.enum(['needed','confirmed','delivered','returned']).optional() })`
-- **deleteEvent** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-
-## comms
-
-- **list** `query` _(auth)_ — input: `z.object({ bookingId: z.number().optional(), leadId: z.number().optional() })`
-- **create** `mutation` _(auth)_ — input: `z.object({ type: z.enum(['note','email','call','sms','meeting']).default('note'), subject: z.string().optional(), body: z.string(), direction: z.enum(['inbound','outbound','internal']).default('internal'), contactName: z.string().optional(), contactEmail: z.string().optional(), bookingId: z.number().optional(), leadId:`
-- **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-
-## seating
-
-- **get** `query` _(auth)_ — input: `z.object({ bookingId: z.number().optional(), leadId: z.number().optional() })`
-- **save** `mutation` _(auth)_ — input: `z.object({ bookingId: z.number().optional(), leadId: z.number().optional(), canvasData: z.string(), guestCount: z.number().default(0), name: z.string().default('Seating Chart'), })`
+The event page's Equipment, Comms log and Seating tabs are removed, and so are the `equipment`, `comms` and `seating` routers and `bookings.pendingSpend` / `recordActualSpend` / `dismissSpendPrompt` (the Overview's "Record actual spend" prompt). Their saved rows stay in the database (`event_equipment`, `communications`, `seating_charts`, `bookings.actual_spend*`); MCP `list_bookings` / `get_booking` still return a booking's `actualSpend` fields.
 
 ## portal
 
