@@ -312,8 +312,13 @@ d("two-step sign-in (HTTP + DB)", () => {
     await signIn(jar, "owner");
     const form = await fetch(`${base}/api/auth/two-step/verify`, { method: "POST", headers: { cookie: cookieHeader(jar), "content-type": "application/x-www-form-urlencoded" }, body: "code=123456" });
     expect(form.status).toBe(415);
-    // A pending cookie made with another secret is ignored.
-    const forged: Jar = new Map([[PENDING_COOKIE, jar.get(PENDING_COOKIE)!.replace(/.$/, c => (c === "A" ? "B" : "A"))]]);
+    // A pending cookie made with another secret is ignored. This changes the
+    // signature's first character: the low bits of its last one are padding,
+    // so changing A to B there could leave the signature as it was (the test
+    // then failed about one run in 16).
+    const real = jar.get(PENDING_COOKIE)!;
+    const sigAt = real.lastIndexOf(".") + 1;
+    const forged: Jar = new Map([[PENDING_COOKIE, real.slice(0, sigAt) + (real[sigAt] === "A" ? "B" : "A") + real.slice(sigAt + 1)]]);
     expect((await call(forged, "GET", "/api/auth/two-step")).status).toBe(401);
   });
 
