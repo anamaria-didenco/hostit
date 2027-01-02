@@ -3985,8 +3985,15 @@ export default function Dashboard() {
             </button>
           )}
           {!isStaff && !isDesktop && <NotificationBell variant="light" onOpenLink={openAlertLink} side="bottom" align="end" />}
-          {/* Hidden only on the very narrowest phones, where it would push Sign out off-screen. */}
-          <div className="hidden min-[340px]:block"><ThemeSwitcher /></div>
+          {/* Hidden on the narrowest phones, where it would push Sign out
+              off-screen: below 340px, or below 380px when the Invoice button
+              is here too (two-step sign-in keeps its place instead). */}
+          <div className={canInvoice ? "hidden min-[380px]:block" : "hidden min-[340px]:block"}><ThemeSwitcher /></div>
+          {/* Your own two-step sign-in: a new phone, new backup codes, sign out
+              everywhere (the desktop sidebar has the same button). Only under
+              340px with the Invoice button as well is there no room for it. */}
+          <TwoStepButton iconClassName="text-gray-500"
+            className={`${canInvoice ? "hidden min-[340px]:flex" : "flex"} w-8 h-8 items-center justify-center rounded-full hover:bg-gray-100 transition-colors`} />
           <button onClick={() => { if (Date.now() - drawerClosedAt.current > 800) void handleSignOut(); }} aria-label="Sign out" title="Sign out"
             className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 transition-colors">
             <LogOut className="w-4 h-4 text-gray-500" aria-hidden="true" />
