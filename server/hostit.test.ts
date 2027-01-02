@@ -175,19 +175,9 @@ describe("dashboard.stats", () => {
     const { ctx } = createAuthContext();
     const caller = appRouter.createCaller(ctx);
     const result = await caller.dashboard.stats();
-    expect(result).toHaveProperty("newLeads");
-    expect(result).toHaveProperty("totalLeads");
     expect(result).toHaveProperty("proposalsSent");
-    expect(result).toHaveProperty("bookingsThisMonth");
     expect(result).toHaveProperty("revenueThisMonth");
-  });
-});
-
-describe("contacts.list", () => {
-  it("requires authentication", async () => {
-    const { ctx } = createPublicContext();
-    const caller = appRouter.createCaller(ctx);
-    await expect(caller.contacts.list()).rejects.toThrow();
+    expect(result).toHaveProperty("overdueTasks");
   });
 });
 
@@ -321,77 +311,6 @@ describe("follow-up dates", () => {
     expect(fetched?.followUpDate).toBeNull();
     await caller.leads.delete({ id: lead.id });
   });
-
-  it("leads.overdue > returns only leads with past followUpDate and active status", async () => {
-    const { ctx } = createAuthContext();
-    const caller = appRouter.createCaller(ctx);
-    const overdueLead = await caller.leads.submit({
-      ownerId: ctx.user!.id,
-      firstName: "Overdue",
-      lastName: "Lead",
-      email: "overdue@test.com",
-      eventType: "Wedding",
-    });
-    const pastDate = new Date();
-    pastDate.setDate(pastDate.getDate() - 2);
-    await caller.leads.setFollowUpDate({ id: overdueLead.id, followUpDate: pastDate.toISOString().split("T")[0] });
-    const upcomingLead = await caller.leads.submit({
-      ownerId: ctx.user!.id,
-      firstName: "Upcoming",
-      lastName: "Lead",
-      email: "upcoming@test.com",
-    });
-    const futureDate = new Date();
-    futureDate.setDate(futureDate.getDate() + 5);
-    await caller.leads.setFollowUpDate({ id: upcomingLead.id, followUpDate: futureDate.toISOString().split("T")[0] });
-    const overdue = await caller.leads.overdue();
-    const overdueIds = overdue.map((l: any) => l.id);
-    expect(overdueIds).toContain(overdueLead.id);
-    expect(overdueIds).not.toContain(upcomingLead.id);
-    await caller.leads.delete({ id: overdueLead.id });
-    await caller.leads.delete({ id: upcomingLead.id });
-  });
-
-  it("leads.overdue > excludes booked/lost/cancelled leads even if past followUpDate", async () => {
-    const { ctx } = createAuthContext();
-    const caller = appRouter.createCaller(ctx);
-    const lead = await caller.leads.submit({
-      ownerId: ctx.user!.id,
-      firstName: "Booked",
-      lastName: "Lead",
-      email: "booked@test.com",
-    });
-    const pastDate = new Date();
-    pastDate.setDate(pastDate.getDate() - 1);
-    await caller.leads.setFollowUpDate({ id: lead.id, followUpDate: pastDate.toISOString().split("T")[0] });
-    // Every event must have a space before it can be booked (see leads.updateStatus
-    // validation), and a date (F-20). Set them before moving status to booked.
-    await caller.leads.update({ id: lead.id, spaceName: "Main Hall", eventDate: "2027-01-15" });
-    await caller.leads.updateStatus({ id: lead.id, status: "booked" });
-    const overdue = await caller.leads.overdue();
-    const overdueIds = overdue.map((l: any) => l.id);
-    expect(overdueIds).not.toContain(lead.id);
-    await caller.leads.delete({ id: lead.id });
-  });
-
-  it("dashboard.stats > overdueFollowUps count increments when overdue lead added", async () => {
-    const { ctx } = createAuthContext();
-    const caller = appRouter.createCaller(ctx);
-    const statsBefore = await caller.dashboard.stats();
-    const beforeCount = statsBefore.overdueFollowUps ?? 0;
-    const lead = await caller.leads.submit({
-      ownerId: ctx.user!.id,
-      firstName: "StatOverdue",
-      lastName: "Lead",
-      email: "statoverdue@test.com",
-    });
-    const pastDate = new Date();
-    pastDate.setDate(pastDate.getDate() - 1);
-    await caller.leads.setFollowUpDate({ id: lead.id, followUpDate: pastDate.toISOString().split("T")[0] });
-    const statsAfter = await caller.dashboard.stats();
-    expect(statsAfter.overdueFollowUps).toBe(beforeCount + 1);
-    await caller.leads.delete({ id: lead.id });
-  });
 });
 
 // ─── Bulk Status Update Tests ─────────────────────────────────────────────────
@@ -430,19 +349,6 @@ describe("bulk status update", () => {
     await expect(caller.leads.bulkUpdateStatus({ ids: [1], status: "contacted" })).rejects.toThrow();
   });
 
-  it("leads.followUpsByMonth > returns leads with followUpDate in the given month", async () => {
-    const { ctx } = createAuthContext();
-    const caller = appRouter.createCaller(ctx);
-    const now = new Date();
-    const lead = await caller.leads.submit({ ownerId: ctx.user!.id, firstName: "CalLead", email: "callead@test.com" });
-    const thisMonthDate = new Date(now.getFullYear(), now.getMonth(), 15);
-    await caller.leads.setFollowUpDate({ id: lead.id, followUpDate: thisMonthDate.toISOString().split("T")[0] });
-    const results = await caller.leads.followUpsByMonth({ year: now.getFullYear(), month: now.getMonth() + 1 });
-    const ids = results.map((l: any) => l.id);
-    expect(ids).toContain(lead.id);
-    // Cleanup
-    await caller.leads.delete({ id: lead.id });
-  });
 });
 
 // ─── Drinks Selection Tests ───────────────────────────────────────────────────

@@ -4,12 +4,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Pencil, ChevronLeft, Plus, Trash2, Send, FileText, Copy, CheckCircle, UtensilsCrossed, Wine, ChefHat, ChevronDown, ChevronUp, Download, Palette, Image, Eye, EyeOff, ArrowLeft, ArrowRight, Camera } from "lucide-react";
+import { Pencil, ChevronLeft, Plus, Trash2, Send, FileText, Copy, CheckCircle, UtensilsCrossed, Wine, ChefHat, ChevronDown, ChevronUp, Download, Eye, EyeOff, ArrowLeft, ArrowRight, Camera } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { getLoginUrl } from "@/const";
 import { toast } from "sonner";
-import { COLOUR_THEMES } from "@/contexts/ThemeContext";
 import { currency, currencyWhole } from "@/lib/money";
 import { DRINKS_MENU, DRINKS_BY_KEY, drinkPriceLabel } from "@shared/drinksMenu";
 import { SHARED_MENU_SECTIONS, selectedSharedMenuSections } from "@shared/proposalSharedMenu";
@@ -106,25 +105,6 @@ export default function ProposalBuilder() {
   // when SMTP is set up, so the UI must say which happened.
   const [sendResult, setSendResult] = useState<{ emailSent: boolean; emailedTo: string | null; emailStatus?: 'emailed' | 'not_configured' | 'no_client_email' | 'failed'; emailError?: string | null } | null>(null);
   const [pdfLoading, setPdfLoading] = useState(false);
-
-  // ── Appearance state ────────────────────────────────────────────────────────
-  const [appearanceSectionOpen, setAppearanceSectionOpen] = useState(false);
-  const [appearanceLogoUrl, setAppearanceLogoUrl] = useState("");
-  const [appearanceVenuePhotoUrl, setAppearanceVenuePhotoUrl] = useState("");
-  const [appearanceThemeKey, setAppearanceThemeKey] = useState("sage");
-
-  const updateVenue = trpc.venue.update.useMutation({
-    onSuccess: () => toast.success("Appearance settings saved!"),
-    onError: () => toast.error("Failed to save appearance settings"),
-  });
-
-  const handleSaveAppearance = () => {
-    updateVenue.mutate({
-      themeKey: appearanceThemeKey,
-      logoUrl: appearanceLogoUrl || undefined,
-      coverImageUrl: appearanceVenuePhotoUrl || undefined,
-    });
-  };
 
   const handleDownloadPdf = async () => {
     if (!savedProposal?.publicToken) return toast.error("Save the proposal first, then download the PDF.");
@@ -375,9 +355,6 @@ export default function ProposalBuilder() {
 
   useEffect(() => {
     if (venueSettings?.depositPercent && !editId) { setDepositPercent(Number(venueSettings.depositPercent)); markSynced(); }
-    if (venueSettings?.themeKey) setAppearanceThemeKey(venueSettings.themeKey);
-    if (venueSettings?.logoUrl) setAppearanceLogoUrl(venueSettings.logoUrl);
-    if (venueSettings?.coverImageUrl) setAppearanceVenuePhotoUrl(venueSettings.coverImageUrl);
   }, [venueSettings]);
 
   // Default the space to the one on the enquiry (or the venue's only space) —
@@ -1611,101 +1588,6 @@ export default function ProposalBuilder() {
 
         {/* Right: Summary & Actions */}
         <div className={`space-y-4 lg:sticky lg:top-24 lg:self-start ${previewOpen ? "lg:hidden" : ""}`}>
-
-          {/* Appearance — hidden; managed via Venue Settings */}
-          {false && <div className="bg-card border-[1.5px] border-border rounded-lg">
-            <button
-              type="button"
-              className="w-full flex items-center justify-between p-4 text-left hover:bg-muted transition-colors"
-              onClick={() => setAppearanceSectionOpen(o => !o)}
-            >
-              <div className="flex items-center gap-2">
-                <Palette className="w-4 h-4 text-sage-green" />
-                <span className="font-bebas text-xs tracking-widest text-muted-foreground">PROPOSAL APPEARANCE</span>
-              </div>
-              {appearanceSectionOpen ? <ChevronUp className="w-4 h-4 text-muted-foreground" /> : <ChevronDown className="w-4 h-4 text-muted-foreground" />}
-            </button>
-            {appearanceSectionOpen && (
-              <div className="px-4 pb-4 space-y-4 border-t border-border">
-                <p className="font-dm text-xs text-muted-foreground pt-3 m-0">The header colour, fonts and logo on the client's page and PDF come from your Brand Pack (Settings → Brand Pack).</p>
-                {/* Theme Selector */}
-                <div className="pt-1">
-                  <div className="font-bebas text-xs tracking-widest text-muted-foreground mb-2">COLOUR THEME</div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {COLOUR_THEMES.map(theme => (
-                      <button
-                        key={theme.id}
-                        type="button"
-                        onClick={() => setAppearanceThemeKey(theme.id)}
-                        className={`p-2 border-2 text-left transition-all rounded-sm ${
-                          appearanceThemeKey === theme.id ? 'border-primary' : 'border-border hover:border-primary/40'
-                        }`}
-                      >
-                        <div className="flex gap-0.5 mb-1">
-                          {theme.swatches.slice(0, 3).map((s, i) => (
-                            <div key={i} className="w-3 h-3 rounded-full" style={{ backgroundColor: s }} />
-                          ))}
-                        </div>
-                        <div className="font-bebas text-xs tracking-wide text-ink leading-tight">{theme.label}</div>
-                        {appearanceThemeKey === theme.id && (
-                          <div className="font-bebas text-xs text-primary tracking-widest">✓</div>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Logo URL */}
-                <div>
-                  <div className="flex items-center gap-2 mb-1">
-                    <Image className="w-3.5 h-3.5 text-muted-foreground" />
-                    <label htmlFor="pb-logo-url" className="font-bebas text-xs tracking-widest text-muted-foreground">VENUE LOGO URL</label>
-                  </div>
-                  <Input
-                    id="pb-logo-url"
-                    value={appearanceLogoUrl}
-                    onChange={e => setAppearanceLogoUrl(e.target.value)}
-                    placeholder="https://example.com/logo.png"
-                    className="rounded-md border-[1.5px] focus-visible:ring-0 focus-visible:border-primary text-xs h-8"
-                  />
-                  {appearanceLogoUrl && (
-                    <div className="mt-1.5 p-2 bg-ink rounded-sm flex items-center justify-center h-12">
-                      <img src={appearanceLogoUrl} alt="Logo preview" className="max-h-8 w-auto object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
-                    </div>
-                  )}
-                </div>
-
-                {/* Venue Photo URL */}
-                <div>
-                  <div className="flex items-center gap-2 mb-1">
-                    <Image className="w-3.5 h-3.5 text-muted-foreground" />
-                    <label htmlFor="pb-venue-photo-url" className="font-bebas text-xs tracking-widest text-muted-foreground">VENUE PHOTO URL</label>
-                  </div>
-                  <Input
-                    id="pb-venue-photo-url"
-                    value={appearanceVenuePhotoUrl}
-                    onChange={e => setAppearanceVenuePhotoUrl(e.target.value)}
-                    placeholder="https://example.com/venue.jpg"
-                    className="rounded-md border-[1.5px] focus-visible:ring-0 focus-visible:border-primary text-xs h-8"
-                  />
-                  {appearanceVenuePhotoUrl && (
-                    <div className="mt-1.5 h-16 bg-cover bg-center rounded-sm border border-border" style={{ backgroundImage: `url(${appearanceVenuePhotoUrl})` }} />
-                  )}
-                  <p className="font-dm text-xs text-muted-foreground mt-1">This photo appears as a banner at the top of the proposal</p>
-                </div>
-
-                <Button
-                  type="button"
-                  onClick={handleSaveAppearance}
-                  disabled={updateVenue.isPending}
-                  className="w-full bg-sage-green hover:bg-sage-green/90 text-white font-bebas tracking-widest rounded-md h-9 text-xs gap-1"
-                >
-                  <Palette className="w-3.5 h-3.5" />
-                  {updateVenue.isPending ? "SAVING..." : "SAVE APPEARANCE"}
-                </Button>
-              </div>
-            )}
-          </div>}
 
           {/* Summary */}
           <div className="bg-card border-[1.5px] border-border rounded-lg px-5 py-[18px] space-y-2.5">

@@ -24,9 +24,20 @@ runs DB migrations automatically on boot. **Push to `main` → Render auto-deplo
     `410 Gone` and imports nothing. If it is still set in NowBookIt
     (Integrations → Bookings tab → Bookings Webhook Url), remove it there.
 - **Login** is self-contained password auth (no Replit needed): set `ADMIN_PASSWORD`.
-- **Only the AI "paste-to-parse" + maps helpers** used Replit's built-in proxy
+- **Only the AI "paste-to-parse" helpers** used Replit's built-in proxy
   (`BUILT_IN_FORGE_*`). Core app works without them; to keep the AI helpers,
   set a real OpenAI key (`AI_INTEGRATIONS_OPENAI_API_KEY` + `_BASE_URL`).
+
+## Database changes (migrations)
+- Each change is a hand-written SQL file in `drizzle/` (named with the next
+  free number) plus a matching entry in `drizzle/meta/_journal.json`, and the
+  same change in `drizzle/schema.ts`. Make it safe to run on live data (guard
+  anything that could fail on existing rows).
+- The server applies new migrations on boot; CI builds its test database with
+  `pnpm exec drizzle-kit migrate`.
+- Don't run `drizzle-kit generate` or `drizzle-kit push`: the snapshots in
+  `drizzle/meta` stop at 0031, so generate would write one huge migration
+  re-creating everything since then.
 
 ## Environment variables
 | Variable | Required? | Value |

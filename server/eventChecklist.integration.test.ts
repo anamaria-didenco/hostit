@@ -72,6 +72,13 @@ describe.skipIf(!HAS_DB)("one checklist per event (DB)", () => {
     await db.delete(leads).where(inArray(leads.ownerId, owners));
   });
 
+  // Puts items on a run sheet's checklist directly (test set-up only).
+  async function setItems(runsheetId: number, items: Array<Record<string, unknown>>) {
+    const db = (await getDb())!;
+    await db.update(checklistInstances).set({ items: items as any, updatedAt: new Date() })
+      .where(eq(checklistInstances.runsheetId, runsheetId));
+  }
+
   async function newBooking(leadId?: number) {
     const db = (await getDb())!;
     const [bk] = await db.insert(bookings).values({
@@ -128,7 +135,7 @@ describe.skipIf(!HAS_DB)("one checklist per event (DB)", () => {
     const bk = await newBooking();
     const rs = await a.runsheets.create({ title: "Birthday", bookingId: bk.id } as any);
     const inst = await a.checklists.getOrCreateForRunsheet({ runsheetId: rs.id });
-    await a.checklists.saveItemsForRunsheet({ runsheetId: rs.id, items: [{ id: "c-1", text: "Ice in wells", checked: true }] });
+    await setItems(rs.id, [{ id: "c-1", text: "Ice in wells", checked: true }]);
 
     const tpl = await newTemplate([{ id: "1", text: "Ice in wells" }, { id: "2", text: "Candles out" }]);
     const res = await a.checklists.assignToBooking({ templateId: tpl.id, bookingId: bk.id });
@@ -164,7 +171,7 @@ describe.skipIf(!HAS_DB)("one checklist per event (DB)", () => {
     const inst = await a.checklists.getOrCreateForRunsheet({ runsheetId: rs.id, name: PLACEHOLDER_CHECKLIST_NAME });
     expect(inst.name).toBe("Ivy Example — Engagement — Staff Checklist");
     await db.update(checklistInstances).set({ name: PLACEHOLDER_CHECKLIST_NAME }).where(eq(checklistInstances.id, inst.id));
-    await a.checklists.saveItemsForRunsheet({ runsheetId: rs.id, items: [{ id: "c-1", text: "Ice in wells", checked: false }] });
+    await setItems(rs.id, [{ id: "c-1", text: "Ice in wells", checked: false }]);
     await pub.checklists.toggleItemByToken({ token: inst.shareToken!, itemId: "c-1", checked: true });
     // …is renamed when the sheet next opens, and the staff tick stays.
     const again = await a.checklists.getOrCreateForRunsheet({ runsheetId: rs.id, name: "Ivy Example — Engagement — Staff Checklist" });
@@ -177,11 +184,11 @@ describe.skipIf(!HAS_DB)("one checklist per event (DB)", () => {
     const bk = await newBooking();
     const rs = await a.runsheets.create({ title: "Noah Example — Dinner", bookingId: bk.id } as any);
     const inst = await a.checklists.getOrCreateForRunsheet({ runsheetId: rs.id, name: "Noah Example — Dinner — Staff Checklist" });
-    await a.checklists.saveItemsForRunsheet({ runsheetId: rs.id, items: [
+    await setItems(rs.id, [
       { id: "c-1", text: "Set tables", category: "other", checked: false },
       { id: "c-2", text: "Ice in wells", category: "bar", checked: false },
       { id: "c-3", text: "Light candles", category: "other", checked: false },
-    ] });
+    ]);
     // The run sheet has that copy open; a staff member ticks "Ice" from the link.
     await pub.checklists.toggleItemByToken({ token: inst.shareToken!, itemId: "c-2", checked: true });
 

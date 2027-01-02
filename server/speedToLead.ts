@@ -3,9 +3,8 @@
  * reply. The reply itself is recorded by server/venueReply.ts.
  *
  * "Responded" means a person did something the client can see or that moves
- * the enquiry on: an email sent from the app (email.send, leads.sendFollowUp,
- * proposals.send) or a manual status change away from "new". Automatic emails
- * never count.
+ * the enquiry on: an email sent from the app (email.send, proposals.send) or
+ * a manual status change away from "new". Automatic emails never count.
  */
 import { and, eq, gte, inArray, isNull, notInArray, or, ne } from "drizzle-orm";
 import { getDb } from "./db";

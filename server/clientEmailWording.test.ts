@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { escapeHtml } from "./sanitizeHtml";
 import {
   buildEnquiryAutoReplyEmail, buildProposalSentEmail, buildDepositRequestEmail,
-  buildPaymentReceiptEmail, buildOneTapFollowUpEmail, type AutoReplyInput,
+  buildPaymentReceiptEmail, type AutoReplyInput,
 } from "./clientEmails";
 import { buildWalkthroughEmail, walkthroughIcsDescription } from "./enquiryForm";
 import { buildHoldEmail, holdUntilFromYmd } from "./holds";
@@ -415,37 +415,6 @@ describe("portal and contract emails", () => {
     expect(buildPortalLinkEmail({ ...base, clientName: null }).text).toMatch(/^Hi there,/);
     const m = buildPortalLinkEmail({ ...base, clientName: HOSTILE, contractTitle: HOSTILE, fromName: "<b>V</b>" });
     expectNoInjectedMarkup(m);
-  });
-});
-
-describe("one-tap follow-up", () => {
-  const base = { firstName: "Ava", venueName: "The Larder Room", accent: "#6b2d2a", status: "contacted" };
-
-  it("enquiry: one voice, no event type (it's free text), HTML and text the same", () => {
-    const m = buildOneTapFollowUpEmail(base);
-    expect(m.subject).toBe("Following up on your enquiry — The Larder Room");
-    expect(m.text).toBe("Hi Ava,\n\nWe wanted to see how your plans are coming along. If there's anything we can help with, or anything you'd like to talk through, just reply to this email.\n\nSpeak soon,\nThe Larder Room");
-    expect(m.html).toContain("Here when you");
-    expect(m.text).not.toMatch(/\bI\b|\bI'm\b/);
-    expectHouseStyle(m);
-    expectTextMatchesHtml(m);
-  });
-
-  it("proposal sent: checks in on the proposal without pushing", () => {
-    const m = buildOneTapFollowUpEmail({ ...base, status: "proposal_sent" });
-    expect(m.subject).toBe("Following up on your proposal — The Larder Room");
-    expect(m.text).toBe("Hi Ava,\n\nWe wanted to check in on the proposal we sent. If you'd like to change anything or have a question, just reply to this email and we'll talk it through.\n\nSpeak soon,\nThe Larder Room");
-    expect(m.text).not.toMatch(/had a chance/);
-    expectHouseStyle(m);
-    expectTextMatchesHtml(m);
-  });
-
-  it("a custom message replaces the wording, escaped, line breaks kept", () => {
-    const m = buildOneTapFollowUpEmail({ ...base, firstName: null, message: ` Line one\n${HOSTILE} ` });
-    expect(m.text).toBe(`Hi there,\n\nLine one\n${HOSTILE}\n\nSpeak soon,\nThe Larder Room`);
-    expect(m.html).toContain("Line one<br>&lt;img");
-    expectNoInjectedMarkup(m);
-    expectNoInjectedMarkup(buildOneTapFollowUpEmail({ ...base, firstName: HOSTILE, venueName: "<b>V</b>" }));
   });
 });
 

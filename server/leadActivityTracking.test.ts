@@ -129,27 +129,6 @@ describe.skipIf(!hasDb)("enquiry reply & chase logging", () => {
     expect(ymdInTz(neg[0].dueDate!)).toBe(ymdInTz(Date.now() + 2 * 86_400_000));
   });
 
-  it("one-tap follow-up is BCC'd to the venue and logged on the timeline", async () => {
-    sent.length = 0;
-    const res: any = await caller().leads.sendFollowUp({ leadId: manualId });
-    expect(res.sent).toBe(true);
-    expect(sent).toHaveLength(1);
-    expect(sent[0].bcc).toEqual(["owner@venue.test", "manager@venue.test"]);
-    expect(sent[0].from).toBe('"Activity Test Venue" <events@venue.test>'); // blank From name → venue name
-    const acts = await activity(manualId);
-    expect(acts.some(a => a.type === "email" && a.content?.startsWith("Follow-up email sent to pat@client.test"))).toBe(true);
-    const row = await leadRow(manualId);
-    expect(row.followUpDate!.getTime()).toBeGreaterThan(Date.now() + 6 * 86_400_000);
-  });
-
-  it("follow-up reports honestly when email isn't set up", async () => {
-    const db = (await getDb())!;
-    await db.update(venueSettings).set({ smtpHost: null }).where(eq(venueSettings.ownerId, OWNER));
-    const res: any = await caller().leads.sendFollowUp({ leadId: manualId });
-    expect(res).toEqual({ sent: false, reason: "smtp_not_configured" });
-    await db.update(venueSettings).set({ smtpHost: "smtp.test" }).where(eq(venueSettings.ownerId, OWNER));
-  });
-
   it("public form: auto-reply is reported, logged, and still leaves the lead needing a reply", async () => {
     sent.length = 0;
     const lead: any = await caller(false).leads.submit({ ownerId: OWNER, firstName: "Web", lastName: "Form", email: "web@client.test", eventType: "Birthday" });
