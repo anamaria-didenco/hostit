@@ -4126,7 +4126,7 @@ export default function Dashboard() {
               <div className="text-[13px] font-semibold text-white truncate">{user?.name ?? "User"}</div>
               <div className="text-[12px] truncate text-sidebar-muted">{venueSettings?.name ?? "Your Venue"}</div>
             </div>
-            <TwoStepButton iconColor="#d6deea"
+            <TwoStepButton iconClassName="text-sidebar-muted"
               className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors flex-shrink-0" />
             <button onClick={handleSignOut} aria-label="Sign out" title="Sign out"
               className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors flex-shrink-0">

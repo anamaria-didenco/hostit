@@ -10,7 +10,7 @@ import { Copy, Download } from "lucide-react";
 
 export const TWO_STEP_APPS = "Google Authenticator, Microsoft Authenticator or 1Password";
 
-const INPUT = "w-full px-3 py-2.5 min-h-[44px] rounded-[4px] border-[1.5px] border-[#e6dccb] text-base tracking-[0.2em] text-[#211d18] placeholder-[#7e7466] placeholder:tracking-normal focus:outline-none focus:ring-[3px] focus:ring-[#2f5488]/20 focus:border-[#2f5488] bg-white";
+const INPUT = "w-full px-3 py-2.5 min-h-[44px] rounded-[4px] border-[1.5px] border-[#e6dccb] text-base tracking-[0.2em] text-[#211d18] placeholder-[#7e7466] placeholder:tracking-normal focus:outline-none focus:ring-[3px] focus:ring-primary/20 focus:border-primary bg-white";
 const LABEL = "block font-sans text-[12px] font-bold text-[#4a443b] mb-1.5";
 
 /** "JBSW Y3DP EHPK 3PXP …": easier to type from the screen. */
@@ -32,7 +32,7 @@ export function QrSetup({ qrSvg, secret, account }: { qrSvg: string; secret: str
       </p>
       <div className="text-center">
         <button type="button" onClick={() => setShowKey(v => !v)} aria-expanded={showKey}
-          className="text-[13px] font-semibold text-[#2f5488] underline underline-offset-2 min-h-[44px] px-2">
+          className="text-[13px] font-semibold text-primary underline underline-offset-2 min-h-[44px] px-2">
           {showKey ? "Hide the key" : "Can't scan it? Type a key instead"}
         </button>
       </div>
@@ -41,7 +41,7 @@ export function QrSetup({ qrSvg, secret, account }: { qrSvg: string; secret: str
           <p className="text-[13px] text-[#4a443b]">In the app, choose to enter a key. Account: <b>VenueFlow</b>. Key (time-based):</p>
           <p className="font-mono text-[15px] text-[#211d18] break-all select-all" aria-label="Key">{groupKey(secret)}</p>
           <button type="button" onClick={() => { void navigator.clipboard?.writeText(secret).then(() => toast.success("Key copied.")).catch(() => toast.error("Couldn't copy. Select the key and copy it.")); }}
-            className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#2f5488] min-h-[44px]">
+            className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-primary min-h-[44px]">
             <Copy className="w-4 h-4" aria-hidden="true" /> Copy the key
           </button>
         </div>
@@ -102,7 +102,7 @@ export function BackupCodes({ codes, continueLabel, onContinue }: { codes: strin
       </ol>
       <div className="flex flex-wrap gap-2">
         <button type="button" onClick={() => { void navigator.clipboard?.writeText(text).then(() => toast.success("Backup codes copied.")).catch(() => toast.error("Couldn't copy. Download them instead.")); }}
-          className="inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-[6px] border-[1.5px] border-[#e6dccb] text-sm font-semibold text-[#2f5488] hover:bg-[#faf6ee]">
+          className="inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-[6px] border-[1.5px] border-[#e6dccb] text-sm font-semibold text-primary hover:bg-[#faf6ee]">
           <Copy className="w-4 h-4" aria-hidden="true" /> Copy
         </button>
         <button type="button" onClick={() => {
@@ -112,17 +112,17 @@ export function BackupCodes({ codes, continueLabel, onContinue }: { codes: strin
           document.body.appendChild(a); a.click(); a.remove();
           setTimeout(() => URL.revokeObjectURL(url), 1000);
         }}
-          className="inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-[6px] border-[1.5px] border-[#e6dccb] text-sm font-semibold text-[#2f5488] hover:bg-[#faf6ee]">
+          className="inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-[6px] border-[1.5px] border-[#e6dccb] text-sm font-semibold text-primary hover:bg-[#faf6ee]">
           <Download className="w-4 h-4" aria-hidden="true" /> Download
         </button>
       </div>
       <label className="flex items-start gap-3 min-h-[44px] py-1 cursor-pointer text-sm text-[#211d18]">
-        <input type="checkbox" checked={saved} onChange={e => setSaved(e.target.checked)} className="w-5 h-5 mt-0.5 accent-[#2f5488] flex-shrink-0" />
+        <input type="checkbox" checked={saved} onChange={e => setSaved(e.target.checked)} className="w-5 h-5 mt-0.5 accent-primary flex-shrink-0" />
         I've saved these codes somewhere safe
       </label>
       <button type="button" onClick={() => { if (saved) onContinue(); else toast.error("Tick the box once you've saved the codes."); }}
         aria-disabled={!saved || undefined}
-        className={`w-full bg-[#2f5488] text-white font-sans font-bold py-2.5 min-h-[44px] rounded-[6px] text-sm transition ${saved ? "hover:bg-[#25426c]" : "opacity-50 cursor-not-allowed"}`}>
+        className={`w-full bg-primary text-white font-sans font-bold py-2.5 min-h-[44px] rounded-[6px] text-sm transition ${saved ? "hover:bg-primary-dark" : "opacity-50 cursor-not-allowed"}`}>
         {continueLabel}
       </button>
     </div>

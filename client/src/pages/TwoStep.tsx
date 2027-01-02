@@ -116,7 +116,7 @@ export default function TwoStep() {
           <div className="flex items-center justify-center mb-4">
             <img src="/logo-icon.png" alt="VenueFlow" className="h-12 w-auto" />
           </div>
-          <div className="font-sans text-[10px] font-extrabold uppercase tracking-[0.32em] text-[#2f5488] mb-2">Two-step sign-in</div>
+          <div className="font-sans text-[10px] font-extrabold uppercase tracking-[0.32em] text-primary mb-2">Two-step sign-in</div>
           <h1 ref={headingRef} tabIndex={-1} className="font-serif text-3xl font-semibold tracking-[-0.01em] text-[#211d18] focus:outline-none">{title}</h1>
           {sub && <p className="text-[#6a6256] text-sm mt-2">{sub}</p>}
         </div>
@@ -125,7 +125,7 @@ export default function TwoStep() {
     </div>
   );
 
-  const primary = "w-full bg-[#2f5488] text-white font-sans font-bold py-2.5 min-h-[44px] rounded-[6px] text-sm hover:bg-[#25426c] transition disabled:opacity-50 disabled:cursor-not-allowed";
+  const primary = "w-full bg-primary text-white font-sans font-bold py-2.5 min-h-[44px] rounded-[6px] text-sm hover:bg-primary-dark transition disabled:opacity-50 disabled:cursor-not-allowed";
   const cancelLink = (
     <button type="button" onClick={cancel} className="w-full text-center text-sm text-[#6a6256] underline underline-offset-2 min-h-[44px]">
       Cancel and go back to sign in
@@ -185,7 +185,7 @@ export default function TwoStep() {
         onChange={v => { setCode(v); setError(null); }} error={error} />
       <button type="submit" disabled={busy} className={primary}>{busy ? "Checking…" : "Sign in"}</button>
       <button type="button" onClick={() => { setUseBackup(b => !b); setCode(""); setError(null); requestAnimationFrame(() => codeRef.current?.focus()); }}
-        className="w-full text-center text-sm font-semibold text-[#2f5488] underline underline-offset-2 min-h-[44px]">
+        className="w-full text-center text-sm font-semibold text-primary underline underline-offset-2 min-h-[44px]">
         {useBackup ? "Use the code from my app instead" : "Lost your phone? Use a backup code"}
       </button>
       {useBackup && state.backupCodesLeft === 0 && (

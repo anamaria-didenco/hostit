@@ -20,15 +20,15 @@ type View =
   | { kind: "saved"; codes: string[] };
 
 const BTN = "inline-flex items-center justify-center min-h-[44px] px-4 rounded-[6px] text-sm font-semibold transition disabled:opacity-50";
-const PRIMARY = `${BTN} bg-[#2f5488] text-white hover:bg-[#25426c]`;
-const SECONDARY = `${BTN} border-[1.5px] border-[#e6dccb] text-[#2f5488] hover:bg-[#faf6ee]`;
+const PRIMARY = `${BTN} bg-primary text-white hover:bg-primary-dark`;
+const SECONDARY = `${BTN} border-[1.5px] border-[#e6dccb] text-primary hover:bg-[#faf6ee]`;
 
-export function TwoStepButton({ className, iconColor }: { className?: string; iconColor?: string }) {
+export function TwoStepButton({ className, iconClassName }: { className?: string; iconClassName?: string }) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <button type="button" onClick={() => setOpen(true)} aria-label="Two-step sign-in" title="Two-step sign-in" className={className}>
-        <ShieldCheck className="w-4 h-4" aria-hidden="true" style={iconColor ? { color: iconColor } : undefined} />
+        <ShieldCheck className={`w-4 h-4 ${iconClassName ?? ""}`} aria-hidden="true" />
       </button>
       <TwoStepDialog open={open} onOpenChange={setOpen} />
     </>
