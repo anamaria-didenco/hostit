@@ -25,6 +25,10 @@ import { venueUpdateErrors } from "@shared/settingsValidation";
 import { normaliseTaskPriority } from "@shared/taskFields";
 import { CHECKLIST_ITEM_MAX_CHARS, EVENT_CHECKLIST_CATEGORIES } from "@shared/eventChecklistEdit";
 import { publicVenue } from "./publicVenue";
+import { isPlatformOwner, platformOwnerVenue } from "./platformOwner";
+import { ownDailyChecklistIds } from "./ownership";
+import { mailPassword, resealedMailPassword, sealMailPassword } from "./mailPasswords";
+import { isSlugUniqueViolation, normaliseVenueSlug, slugTakenError, slugUsedByAnotherVenue } from "./venueSlug";
 import { enquiryEventInstant, isValidEnquiryDateInput, isWallTime } from "@shared/enquiryWallTime";
 import { ENQUIRY_LIMITS, sameEnquiryName } from "@shared/enquiryRules";
 import { IDEMPOTENT_SUBMIT_MS } from "@shared/enquiryTiming";
@@ -60,7 +64,7 @@ function withoutOldNbi<T extends object>(row: T): Omit<T, OldNbiField> {
   return out as Omit<T, OldNbiField>;
 }
 import {
-  getVenueSettings, upsertVenueSettings,
+  getVenueSettings, upsertVenueSettings, unusedVenueSlug, getStoredMailPasswords,
   getEventSpaces, createEventSpace,
   getDb, getLeads, getLeadById, createLead, completePartialLead, updatePartialLeadContact, touchPartialLead, updateLeadStatus, updateLead, markLeadLost,
   getLeadActivity, addLeadActivity,
@@ -154,6 +158,10 @@ export const appRouter = router({
       user: opts.ctx.user ? { ...opts.ctx.user, passwordHash: undefined } : opts.ctx.user,
       isTeamMember: opts.ctx.isTeamMember,
       isStaff: opts.ctx.isStaff,
+      // Bar Franco's workspace (server/platformOwner.ts): shows its own tools.
+      isPlatformOwner: isPlatformOwner(opts.ctx.user),
+      // VenueFlowHQ's waitlist: the platform owner's own login only (as waitlist.list checks).
+      canSeeWaitlist: isPlatformOwner(opts.ctx.user) && !opts.ctx.isTeamMember && !opts.ctx.isStaff && !opts.ctx.loginId,
     })),
     logout: publicProcedure.mutation(({ ctx }) => {
       const cookieOptions = getSessionCookieOptions(ctx.req);
@@ -327,33 +335,36 @@ export const appRouter = router({
       .mutation(async ({ input, ctx }) => {
         const data: Record<string, any> = { ...input };
         if (input.depositPercent !== undefined) data.depositPercent = input.depositPercent.toString();
-        // Normalise the embed slug to a URL-safe form and keep it unique across
-        // venues, so every venue owns a stable /enquire/<slug> URL that names it.
+        // Normalise the embed slug to a URL-safe form. A slug another venue
+        // already has is refused (its /enquire/<slug> link is theirs). An
+        // unchanged slug is never re-checked, so an old duplicate can't block
+        // the venue's other saves.
         if (typeof input.slug === "string") {
-          const base = input.slug
-            .toLowerCase().trim()
-            .replace(/[^a-z0-9]+/g, "-")
-            .replace(/^-+|-+$/g, "")
-            .slice(0, 60) || "venue";
-          let unique = base;
-          const { getDb } = await import("./db");
-          const { venueSettings } = await import("../drizzle/schema");
-          const { eq } = await import("drizzle-orm");
-          const db = await getDb();
-          if (db) {
-            for (let n = 2; n < 1000; n++) {
-              const clash = await db
-                .select({ ownerId: venueSettings.ownerId })
-                .from(venueSettings)
-                .where(eq(venueSettings.slug, unique))
-                .limit(1);
-              if (!clash[0] || clash[0].ownerId === ctx.user.id) break;
-              unique = `${base}-${n}`;
-            }
-          }
-          data.slug = unique;
+          const slug = normaliseVenueSlug(input.slug);
+          const current = await getVenueSettings(ctx.user.id);
+          if (slug !== current?.slug && await slugUsedByAnotherVenue(slug, ctx.user.id)) throw slugTakenError(slug);
+          data.slug = slug;
         }
-        const saved = await upsertVenueSettings(ctx.user.id, data);
+        // Mailbox passwords are stored sealed (server/mailPasswords.ts). A
+        // blank field keeps the saved one; one saved as plain text before is
+        // sealed at this save.
+        delete data.smtpPass;
+        if (typeof input.smtpPass === "string" && input.smtpPass.trim() !== "") {
+          data.smtpPass = sealMailPassword(input.smtpPass, ctx.user.id, "smtp");
+        }
+        try {
+          const stored = await getStoredMailPasswords(ctx.user.id);
+          const smtp = data.smtpPass ? null : resealedMailPassword(stored?.smtpPass, ctx.user.id, "smtp");
+          const imap = resealedMailPassword(stored?.imapPass, ctx.user.id, "imap");
+          if (smtp) data.smtpPass = smtp;
+          if (imap) data.imapPass = imap;
+        } catch (err: any) {
+          console.warn(`[venue.update] owner ${ctx.user.id}: saved mail passwords not re-sealed:`, err?.message ?? err);
+        }
+        const saved = await upsertVenueSettings(ctx.user.id, data).catch(err => {
+          if (isSlugUniqueViolation(err) && typeof data.slug === "string") throw slugTakenError(data.slug);
+          throw err;
+        });
         // A new "before the event" rule should cover events already booked
         // now, not at the next hourly sweep.
         if (input.automatedTaskRules !== undefined) {
@@ -363,18 +374,11 @@ export const appRouter = router({
         return saved ? withoutOldNbi(saved) : saved;
       }),
     getOwn: protectedProcedure.query(async ({ ctx }) => {
+      // getVenueSettings never carries the mail or inbox passwords (only
+      // smtpPasswordSet / imapPasswordSet), for the owner or anyone else. The
+      // older Now Book It connection's columns go too (withoutOldNbi).
       const vs = await getVenueSettings(ctx.user.id);
-      // A staff login runs under the owner's id but must never be handed the
-      // mail or inbox passwords. Removed (not nulled) so nothing the staff
-      // screens read changes shape. The older Now Book It connection's
-      // columns go for everyone (withoutOldNbi).
-      if (!vs) return vs;
-      if (ctx.isStaff) {
-        const safe: any = withoutOldNbi(vs);
-        for (const k of ["smtpPass", "imapPass"]) delete safe[k];
-        return safe as Omit<typeof vs, OldNbiField>;
-      }
-      return withoutOldNbi(vs);
+      return vs ? withoutOldNbi(vs) : vs;
     }),
 
     // Mark the one-screen welcome intro as seen for this account, so it only
@@ -383,35 +387,6 @@ export const appRouter = router({
       await upsertVenueSettings(ctx.user.id, { welcomeSeenAt: new Date() } as any);
       return { success: true };
     }),
-
-    upsert: protectedProcedure
-      .input(z.object({
-        name: z.string().optional(),
-        slug: z.string().optional(),
-        tagline: z.string().optional(),
-        description: z.string().optional(),
-        address: z.string().optional(),
-        city: z.string().optional(),
-        phone: z.string().optional(),
-        email: z.string().optional(),
-        website: z.string().optional(),
-        leadFormTitle: z.string().optional(),
-        leadFormSubtitle: z.string().optional(),
-        depositPercent: z.coerce.number().optional(),
-        smtpHost: z.string().optional(),
-        smtpPort: z.number().optional(),
-        smtpUser: z.string().optional(),
-        smtpPass: z.string().optional(),
-        smtpFromName: z.string().optional(),
-        smtpFromEmail: z.string().optional(),
-        smtpSecure: z.number().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const data: Record<string, any> = { ...input };
-        if (input.depositPercent !== undefined) data.depositPercent = input.depositPercent.toString();
-        const saved = await upsertVenueSettings(ctx.user.id, data);
-        return saved ? withoutOldNbi(saved) : saved;
-      }),
 
     getBySlug: publicProcedure
       .input(z.object({ slug: z.string() }))
@@ -427,14 +402,11 @@ export const appRouter = router({
         const result = await db.select().from(venueSettings).where(eq(venueSettings.slug, input.slug)).limit(1);
         return result[0] ? publicVenue(result[0]) : null;
       }),
+    // The venue for /enquire and /book with no slug: the platform owner's
+    // (Bar Franco), never "whichever row comes first". Null when there is none.
     getDefault: publicProcedure.query(async () => {
-      // Returns the first venue (single-venue system) for use on /enquire without a slug
-      const { getDb } = await import("./db");
-      const { venueSettings } = await import("../drizzle/schema");
-      const db = await getDb();
-      if (!db) return null;
-      const result = await db.select().from(venueSettings).limit(1);
-      return result[0] ? publicVenue(result[0]) : null;
+      const vs = await platformOwnerVenue();
+      return vs ? publicVenue(vs) : null;
     }),
 
     testEmail: protectedProcedure
@@ -446,7 +418,8 @@ export const appRouter = router({
         const db = await getDb();
         if (!db) throw new Error('Database unavailable');
         const [vs] = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, ctx.user.id)).limit(1);
-        if (!vs?.smtpHost || !vs?.smtpUser || !vs?.smtpPass) {
+        const smtpPass = mailPassword(vs, 'smtp');
+        if (!vs?.smtpHost || !vs?.smtpUser || !smtpPass) {
           throw new Error('SMTP not configured. Please fill in Host, Username, and Password first.');
         }
         const nodemailer = await import('nodemailer');
@@ -454,7 +427,7 @@ export const appRouter = router({
         const secure = (vs.smtpSecure ?? 0) === 1 || port === 465;
         const transporter = nodemailer.default.createTransport({
           host: vs.smtpHost, port, secure,
-          auth: { user: vs.smtpUser, pass: vs.smtpPass },
+          auth: { user: vs.smtpUser, pass: smtpPass },
           tls: smtpTls(),
           ...SMTP_TIMEOUTS,
         } as any);
@@ -1074,28 +1047,6 @@ export const appRouter = router({
         if (!isValidLeadAccessToken(input.ownerId, input.leadId, input.leadToken)) throw new Error("Enquiry not found.");
         const { requestWalkthrough } = await import('./enquiryForm');
         return requestWalkthrough(input.ownerId, input.leadId, input);
-      }),
-
-    // Legacy endpoints for enquiry-form pages loaded before walkthroughs
-    // became requests: no slots are offered any more, and a "booking" from
-    // an old page is recorded as a request for that time.
-    walkthroughSlots: publicProcedure
-      .input(z.object({ ownerId: z.number().int().positive() }))
-      .query(() => ({ enabled: false, slotMinutes: 30, days: [] as Array<{ key: string; label: string; slots: Array<{ start: string; label: string; timeLabel: string }> }> })),
-    bookWalkthrough: publicProcedure
-      .input(z.object({
-        ownerId: z.number(),
-        leadId: z.number(),
-        slotStart: z.string().max(40).optional(),
-        slotLabel: z.string().min(1).max(60).optional(),
-        leadToken: z.string().max(64),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        await enforceLeadRateLimit(ctx, input.ownerId);
-        if (!isValidLeadAccessToken(input.ownerId, input.leadId, input.leadToken)) throw new Error("Enquiry not found.");
-        const { requestWalkthrough } = await import('./enquiryForm');
-        const r = await requestWalkthrough(input.ownerId, input.leadId, { dates: [], timeOfDay: 'any', note: input.slotLabel ? `Picked ${input.slotLabel}` : null });
-        return { ok: true as const, label: r.summary, walkthroughAt: null, ics: null, emailed: r.emailed, emailNote: r.emailNote };
       }),
 
     // Staff confirm (or move) a walkthrough time for an enquiry, optionally
@@ -2157,7 +2108,8 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
                   db.select().from(venueSettings).where(eq(venueSettings.ownerId, ctx.user.id)).limit(1).then(r => r[0]),
                   db.select({ firstName: leads.firstName, lastName: leads.lastName, email: leads.email }).from(leads).where(eq(leads.id, proposal.leadId)).limit(1).then(r => r[0]),
                 ]);
-                const smtpReady = !!(vs?.smtpHost && vs?.smtpUser && vs?.smtpPass);
+                const smtpPass = mailPassword(vs, 'smtp');
+                const smtpReady = !!(vs?.smtpHost && vs?.smtpUser && smtpPass);
                 if (!smtpReady) {
                   emailStatus = 'not_configured';
                 } else if (!lead?.email) {
@@ -2171,7 +2123,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
                     const transporter = nodemailer.default.createTransport({
                       host: vs!.smtpHost!, port: vs!.smtpPort ?? 587,
                       secure: (vs!.smtpSecure ?? 0) === 1 || (vs!.smtpPort ?? 587) === 465,
-                      auth: { user: vs!.smtpUser!, pass: vs!.smtpPass! },
+                      auth: { user: vs!.smtpUser!, pass: smtpPass! },
                       tls: smtpTls(),
                       ...SMTP_TIMEOUTS,
                     });
@@ -3260,7 +3212,8 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
 
         // Fetch SMTP settings for this venue owner
         const [settings] = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, ctx.user.id)).limit(1);
-        if (!settings?.smtpHost || !settings?.smtpUser || !settings?.smtpPass) {
+        const smtpPass = mailPassword(settings, 'smtp');
+        if (!settings?.smtpHost || !settings?.smtpUser || !smtpPass) {
           throw new Error('SMTP not configured. Please add your email settings in Settings → Email.');
         }
 
@@ -3268,7 +3221,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           host: settings.smtpHost,
           port: settings.smtpPort ?? 587,
           secure: (settings.smtpSecure ?? 0) === 1 || (settings.smtpPort ?? 587) === 465,
-          auth: { user: settings.smtpUser, pass: settings.smtpPass },
+          auth: { user: settings.smtpUser, pass: smtpPass },
           tls: smtpTls(),
           ...SMTP_TIMEOUTS,
         });
@@ -3766,21 +3719,6 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           .orderBy(asc(quoteItems.sortOrder));
         return { settings: settings ?? null, items };
       }),
-    getByToken: publicProcedure
-      .input(z.object({ token: z.string(), proposalId: z.number() }))
-      .query(async ({ input, ctx }) => {
-        enforceRateLimit('quote:getByToken', getRequestIp(ctx.req), 120, 60_000);
-        const { getDb } = await import('./db');
-        const { quoteSettings, quoteItems, proposals } = await import('../drizzle/schema');
-        const { eq, asc } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) return null;
-        const [proposal] = await db.select().from(proposals).where(eq(proposals.publicToken, input.token)).limit(1);
-        if (!proposal || proposal.id !== input.proposalId) return null;
-        const [settings] = await db.select().from(quoteSettings).where(eq(quoteSettings.proposalId, input.proposalId)).limit(1);
-        const items = await db.select().from(quoteItems).where(eq(quoteItems.proposalId, input.proposalId)).orderBy(asc(quoteItems.sortOrder));
-        return { settings: settings ?? null, items };
-      }),
   }),
 
   // ─── Floor Plans ────────────────────────────────────────────────────────────
@@ -3901,11 +3839,10 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         return { success: true };
       }),
 
-    // VenueFlowHQ's own marketing waitlist — the platform admin's, never a
-    // venue's. Without the role check every venue account could read every
-    // signup's name and email.
+    // VenueFlowHQ's own marketing waitlist: the platform owner's own login
+    // only. Every self-serve venue is role 'admin' too, so the role is no guard.
     list: protectedProcedure.query(async ({ ctx }) => {
-      if (ctx.user.role !== 'admin' || ctx.isTeamMember || ctx.isStaff || ctx.loginId) throw new TRPCError({ code: 'FORBIDDEN', message: 'Not available for this account' });
+      if (!isPlatformOwner(ctx.user) || ctx.isTeamMember || ctx.isStaff || ctx.loginId) throw new TRPCError({ code: 'FORBIDDEN', message: 'Not available for this account' });
       const { getDb } = await import('./db');
       const { waitlist } = await import('../drizzle/schema');
       const db = await getDb();
@@ -6157,91 +6094,6 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
     }),
   }),
 
-  // ─── Express Book (public enquiry form with availability) ─────────────────
-  expressBook: router({
-    checkAvailability: publicProcedure
-      .input(z.object({ date: z.string(), ownerId: z.number() }))
-      .query(async ({ input }) => {
-        // Same rules as every other clash check (server/availability.ts): the
-        // NZ calendar day — not the UTC one — and live date holds count too.
-        // Public, so only space names go back, never who booked them.
-        const { findClashes, dayBoundsFromYmd, zonedYmd } = await import('./availability');
-        const parsed = new Date(input.date);
-        const ymd = /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : isNaN(parsed.getTime()) ? null : zonedYmd(parsed);
-        if (!ymd) return { available: true, bookedSpaces: [] as string[] };
-        const midday = new Date(dayBoundsFromYmd(ymd).start.getTime() + 12 * 3600_000);
-        const sameDay = await findClashes(input.ownerId, { start: midday });
-        const bookedSpaces = Array.from(new Set(sameDay.map(c => c.spaceName).filter((s): s is string => !!s)));
-        return { available: sameDay.length === 0, bookedSpaces };
-      }),
-    submit: publicProcedure
-      .input(z.object({
-        ownerId: z.number(),
-        firstName: z.string().min(1),
-        lastName: z.string().optional(),
-        email: z.string().email(),
-        phone: z.string().optional(),
-        eventType: z.string().min(1),
-        eventDate: validDateString.refine((v) => v !== "", { message: "Please enter your event date" }),
-        guestCount: z.number().int().positive(),
-        spaceName: z.string().optional(),
-        selectedPackageIds: z.array(z.number()).optional(),
-        dietaryNotes: z.string().optional(),
-        budget: z.string().optional(),
-        notes: z.string().optional(),
-        origin: z.string().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        // Anti-spam: 5 submissions / 10 min per (IP, ownerId), mirroring
-        // leads.submit. This public mutation creates a lead AND emails the
-        // owner, so it needs the same flood protection.
-        {
-          const { getRequestIp } = await import('./_core/rateLimit');
-          const ip = getRequestIp((ctx as any)?.req);
-          const key = `${ip}::${input.ownerId}`;
-          const now = Date.now();
-          const WINDOW_MS = 10 * 60 * 1000, MAX = 5;
-          const g: any = globalThis as any;
-          if (!g.__expressBookRate) g.__expressBookRate = new Map<string, { count: number; resetAt: number }>();
-          const bucket: Map<string, { count: number; resetAt: number }> = g.__expressBookRate;
-          if (bucket.size > 5000) { for (const [k, v] of bucket) if (v.resetAt < now) bucket.delete(k); }
-          if (process.env.NODE_ENV !== 'test') {
-            const entry = bucket.get(key);
-            if (!entry || entry.resetAt < now) bucket.set(key, { count: 1, resetAt: now + WINDOW_MS });
-            else { entry.count += 1; if (entry.count > MAX) throw new Error("Too many submissions from your connection just now — please try again in a few minutes, or email the venue directly and we'll pick it up from there."); }
-          }
-        }
-        const { getDb } = await import('./db');
-        const { leads } = await import('../drizzle/schema');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const [result] = await db.insert(leads).values({
-          ownerId: input.ownerId,
-          firstName: input.firstName,
-          lastName: input.lastName,
-          email: input.email,
-          phone: input.phone,
-          eventType: input.eventType,
-          eventDate: input.eventDate ? new Date(input.eventDate) : undefined,
-          guestCount: input.guestCount,
-          budget: input.budget,
-          message: (input.dietaryNotes ? `Dietary: ${input.dietaryNotes}\n` : '') + (input.notes ?? ''),
-          internalNotes: input.spaceName ? `Space preference: ${input.spaceName}` : undefined,
-          status: 'new',
-          source: 'express_book',
-        }).returning({ id: leads.id });
-        // Notify owner
-        try {
-          const { notifyOwner } = await import('./_core/notification');
-          await notifyOwner({
-            title: `New Express Book Request — ${input.firstName} ${input.lastName ?? ''}`,
-            content: `${input.eventType} on ${input.eventDate} for ${input.guestCount} guests. Email: ${input.email}`,
-          });
-        } catch {}
-        return { success: true, leadId: result.id };
-      }),
-  }),
-
   // ─── Date holds & clash checks (server/holds.ts, server/availability.ts) ───
   holds: router({
     // Everything that clashes with this lead's date + space (definite clashes
@@ -7051,19 +6903,6 @@ Return ONLY valid JSON.`;
         if (!rows[0]) throw new TRPCError({ code: 'NOT_FOUND', message: 'Not found' });
         return rows[0];
       }),
-    getByToken: publicProcedure
-      .input(z.object({ token: z.string() }))
-      .query(async ({ input, ctx }) => {
-        enforceRateLimit('contract:getByToken', getRequestIp(ctx.req), 120, 60_000);
-        const { getDb } = await import('./db');
-        const { contracts } = await import('../drizzle/schema');
-        const { eq } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const rows = await db.select().from(contracts).where(eq(contracts.token, input.token)).limit(1);
-        if (!rows[0]) throw new TRPCError({ code: 'NOT_FOUND', message: 'Not found' });
-        return rows[0];
-      }),
     create: protectedProcedure
       .input(z.object({
         title: z.string(),
@@ -7128,22 +6967,6 @@ Return ONLY valid JSON.`;
         }
         const outcome = await emailPortalLink(ctx.user.id, { to, clientName: contract.clientName, token, contractTitle: contract.title });
         return { success: true, link: portalUrl(token), ...outcome };
-      }),
-    sign: publicProcedure
-      .input(z.object({ token: z.string(), signerName: z.string(), signatureData: z.string(), signerIp: z.string().optional() }))
-      .mutation(async ({ input, ctx }) => {
-        enforceRateLimit('contract:sign', getRequestIp(ctx.req), 20, 5 * 60_000);
-        const { getDb } = await import('./db');
-        const { contracts } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const [contract] = await db.select().from(contracts).where(eq(contracts.token, input.token)).limit(1);
-        if (!contract) throw new TRPCError({ code: 'NOT_FOUND', message: 'Contract not found' });
-        // Fails loudly when nothing was signed (it used to report success
-        // after updating zero rows). The IP is the SERVER-observed one.
-        const { signContract } = await import('./clientPortal');
-        return signContract({ contract, signerName: input.signerName, signerIp: getRequestIp(ctx.req) });
       }),
     delete: protectedProcedure
       .input(z.object({ id: z.number() }))
@@ -8830,8 +8653,13 @@ Return ONLY valid JSON.`;
         const ids = (sr.linkedChecklistIds as number[] | null) ?? [];
         let checklists: { id: number; name: string; token: string; items: any[] }[] = [];
         if (ids.length > 0) {
-          const cls = await db.select().from(dailyChecklists).where(inArray(dailyChecklists.id, ids));
-          const items = await db.select().from(dailyChecklistItems).where(inArray(dailyChecklistItems.checklistId, ids));
+          // Only this venue's own checklists: each one's token opens it for editing,
+          // and rows saved before links were checked may name another venue's.
+          const cls = await db.select().from(dailyChecklists).where(and(inArray(dailyChecklists.id, ids), eq(dailyChecklists.ownerId, sr.ownerId)));
+          const ownIds = cls.map(c => c.id);
+          const items = ownIds.length > 0
+            ? await db.select().from(dailyChecklistItems).where(and(inArray(dailyChecklistItems.checklistId, ownIds), eq(dailyChecklistItems.ownerId, sr.ownerId)))
+            : [];
           checklists = ids
             .map(id => {
               const cl = cls.find(c => c.id === id);
@@ -8931,6 +8759,7 @@ Return ONLY valid JSON.`;
         if (!db) throw new Error('DB not available');
         const token = cryptoMod.randomBytes(24).toString('hex');
         const now = Date.now();
+        const linkedChecklistIds = input.linkedChecklistIds ? await ownDailyChecklistIds(input.linkedChecklistIds, ctx.user.id) : null;
         const [created] = await db.insert(shiftRunsheets).values({
           ownerId: ctx.user.id,
           date: input.date ?? null,
@@ -8941,7 +8770,7 @@ Return ONLY valid JSON.`;
           specialNotes: input.specialNotes ?? null,
           marketFish: input.marketFish ?? null,
           thingsToPush: input.thingsToPush ?? null,
-          linkedChecklistIds: input.linkedChecklistIds ?? null,
+          linkedChecklistIds,
           token,
           createdAt: now,
           updatedAt: now,
@@ -8969,6 +8798,7 @@ Return ONLY valid JSON.`;
         const db = await getDb();
         if (!db) throw new Error('DB not available');
         const { id, ...fields } = input;
+        if (fields.linkedChecklistIds) fields.linkedChecklistIds = await ownDailyChecklistIds(fields.linkedChecklistIds, ctx.user.id);
         await db.update(shiftRunsheets).set({ ...fields, updatedAt: Date.now() })
           .where(and(eq(shiftRunsheets.id, id), eq(shiftRunsheets.ownerId, ctx.user.id)));
         return { success: true };
@@ -9039,24 +8869,6 @@ Return ONLY valid JSON.`;
         const { leads } = await import('../drizzle/schema');
         await db.update(leads).set({ assignedTo: null }).where(and(eq(leads.assignedTo, input.id), eq(leads.ownerId, ctx.user.id)));
         return { success: true };
-      }),
-
-    getByToken: publicProcedure
-      .input(z.object({ token: z.string() }))
-      .query(async ({ input, ctx }) => {
-        enforceRateLimit('teamMember:getByToken', getRequestIp(ctx.req), 120, 60_000);
-        const { getDb } = await import('./db');
-        const { teamMembers, users } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) return null;
-        const [member] = await db.select().from(teamMembers)
-          .where(and(eq(teamMembers.accessToken, input.token), eq(teamMembers.isActive, true)))
-          .limit(1);
-        if (!member) return null;
-        const [owner] = await db.select().from(users).where(eq(users.id, member.ownerId)).limit(1);
-        if (!owner) return null;
-        return { member, ownerOpenId: owner.openId, ownerName: owner.name };
       }),
   }),
   apiTokens: router({
@@ -9173,7 +8985,7 @@ Return ONLY valid JSON.`;
           await db.update(venueSettings).set({ staffEmails: next, updatedAt: new Date() })
             .where(eq(venueSettings.ownerId, ctx.user.id));
         } else {
-          await db.insert(venueSettings).values({ ownerId: ctx.user.id, staffEmails: next });
+          await db.insert(venueSettings).values({ ownerId: ctx.user.id, slug: await unusedVenueSlug(`venue-${ctx.user.id}`, ctx.user.id), staffEmails: next });
         }
         return next;
       }),
@@ -9236,7 +9048,7 @@ Return ONLY valid JSON.`;
           await db.update(venueSettings).set({ staffEmails: next, updatedAt: new Date() })
             .where(eq(venueSettings.ownerId, ctx.user.id));
         } else {
-          await db.insert(venueSettings).values({ ownerId: ctx.user.id, staffEmails: next });
+          await db.insert(venueSettings).values({ ownerId: ctx.user.id, slug: await unusedVenueSlug(`venue-${ctx.user.id}`, ctx.user.id), staffEmails: next });
         }
         return { added, total: next.length, skippedDuplicates, skippedInvalid };
       }),

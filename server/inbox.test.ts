@@ -16,6 +16,7 @@ import {
   type CreateInboxClient,
 } from "./inbox";
 import { FIXTURES } from "./__fixtures__/inboxEmails";
+import { isSealedMailPassword, openMailPassword } from "./mailPasswords";
 
 const OWNER = 990_517;
 const hasDb = !!process.env.DATABASE_URL;
@@ -220,14 +221,17 @@ describe.skipIf(!hasDb)("inbox poll with a fake IMAP server", () => {
     const caller = appRouter.createCaller(ctxFor());
     await caller.inbox.saveSettings({ enabled: true, host: "imap.test", port: 993, secure: true, user: "events@barfranco.nz", pass: "", folder: "INBOX" });
     let vs = await venueRow();
-    expect(vs.imapPass).toBe("app-password-secret");
+    // Kept, and now stored sealed (it was saved as plain text before).
+    expect(isSealedMailPassword(vs.imapPass)).toBe(true);
+    expect(openMailPassword(vs.imapPass, OWNER, "imap")).toBe("app-password-secret");
     expect(vs.imapLastUid).toBe(20);
     // A different mailbox can't silently reuse the old password.
     await expect(caller.inbox.saveSettings({ enabled: true, host: "imap.other", port: 993, secure: true, user: "events@barfranco.nz", folder: "INBOX" }))
       .rejects.toThrow(/password/);
     await caller.inbox.saveSettings({ enabled: true, host: "imap.other", port: 993, secure: true, user: "events@barfranco.nz", pass: "new-pass", folder: "INBOX" });
     vs = await venueRow();
-    expect(vs.imapPass).toBe("new-pass");
+    expect(vs.imapPass).not.toContain("new-pass");
+    expect(openMailPassword(vs.imapPass, OWNER, "imap")).toBe("new-pass");
     expect(vs.imapLastUid).toBeNull();
     expect(vs.imapUidValidity).toBeNull();
   });

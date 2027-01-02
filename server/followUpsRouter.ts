@@ -40,7 +40,7 @@ export const followUpsRouter = router({
       replyOverdueEnabled: s.replyOverdueEnabled,
       replyOverdueHours: s.replyOverdueHours,
       sequences: s.sequences,
-      smtpConfigured: !!(s.vs?.smtpHost && s.vs?.smtpUser && s.vs?.smtpPass),
+      smtpConfigured: !!(s.vs?.smtpHost && s.vs?.smtpUser && s.vs?.smtpPasswordSet),
       hasNotificationEmail: !!s.vs?.notificationEmail?.trim(),
     };
   }),

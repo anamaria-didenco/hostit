@@ -6945,7 +6945,8 @@ export default function RunsheetBuilder() {
             {/* ── PROFITABILITY (merged) — your costs vs what the client pays ──
                 Revenue = priced food + cost lines + bar tab (what prints on the
                 BEO). Enter your expenses here to see profit, all in one place. */}
-            {effectiveBookingId && (() => {
+            {effectiveBookingId && !isStaff && (() => {
+              // Not for staff logins (costs and profit; budgets.* is blocked for them).
               // Use the deduped F&B mirror (not raw fnbItems) so a dish priced
               // on BOTH the F&B sheet and as a manual cost line isn't counted
               // twice — keeps REVENUE consistent with the Costs-tab total.

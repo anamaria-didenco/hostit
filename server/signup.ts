@@ -4,7 +4,7 @@
 //
 // Never logs the email or password: callers log SignupError.code at most.
 
-import { getDb } from "./db";
+import { getDb, unusedVenueSlug } from "./db";
 import { users as usersTable, venueSettings } from "../drizzle/schema";
 import { eq } from "drizzle-orm";
 
@@ -74,7 +74,7 @@ export async function createVenueOwner(input: SignupInput): Promise<SignupResult
   await db.insert(venueSettings).values({
     ownerId: created.id,
     name: `${name}'s Venue`,
-    slug: `${slugBase}-${created.id}`,
+    slug: await unusedVenueSlug(`${slugBase}-${created.id}`, created.id),
   });
 
   return { id: created.id, openId: created.openId, email: created.email!, name: created.name ?? name };

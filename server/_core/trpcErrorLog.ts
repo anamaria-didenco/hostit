@@ -11,7 +11,7 @@ const EXPECTED_CODES = ["BAD_REQUEST", "NOT_FOUND", "UNAUTHORIZED", "FORBIDDEN",
 const ENQUIRY_PATHS = new Set(["leads.startCapture", "leads.submit", "leads.touchPartial"]);
 // Calls the enquiry rate limit can refuse (a shared connection in enquiry
 // season, say): each refusal gets a line too.
-const RATE_LIMITED_PATHS = new Set([...ENQUIRY_PATHS, "leads.requestWalkthrough", "leads.bookWalkthrough"]);
+const RATE_LIMITED_PATHS = new Set([...ENQUIRY_PATHS, "leads.requestWalkthrough"]);
 
 // One HTTP request can carry a whole batch of calls (hundreds fit in one
 // URL), each refused on its own: only the first few get a line.

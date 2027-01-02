@@ -9,7 +9,7 @@
  * links. A missing or foreign parent reads as NOT_FOUND so ids can't be probed.
  */
 import { TRPCError } from "@trpc/server";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "./db";
 import {
   leads, bookings, runsheets, proposals, floorPlans, menuPackages,
@@ -53,4 +53,18 @@ export async function assertAllOwned(ids: Partial<Record<ParentKind, number | nu
   for (const [kind, id] of Object.entries(ids) as [ParentKind, number | null | undefined][]) {
     await assertOwned(kind, id, ownerId);
   }
+}
+
+/** The ids in `ids` that are daily checklists owned by `ownerId`, in the order
+ *  given, without repeats. Another venue's (or a deleted) checklist is left
+ *  out, so a shift run sheet can only link the venue's own lists. */
+export async function ownDailyChecklistIds(ids: number[], ownerId: number): Promise<number[]> {
+  const unique = Array.from(new Set(ids.filter(id => Number.isInteger(id))));
+  if (unique.length === 0) return [];
+  const db = await getDb();
+  if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not available" });
+  const rows = await db.select({ id: dailyChecklists.id }).from(dailyChecklists)
+    .where(and(inArray(dailyChecklists.id, unique), eq(dailyChecklists.ownerId, ownerId)));
+  const own = new Set(rows.map(r => r.id));
+  return unique.filter(id => own.has(id));
 }

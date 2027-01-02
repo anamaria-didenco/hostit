@@ -784,6 +784,13 @@
       "when": 1794000000000,
       "tag": "0115_nbi_drop_pos_connections",
       "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1794200000000,
+      "tag": "0117_venue_slug_unique",
+      "breakpoints": true
     }
   ]
 }

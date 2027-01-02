@@ -23,8 +23,8 @@ vi.mock("./paymentsEmail", async (orig) => {
 });
 
 import { getDb, createLead, getLeadById, getLeadActivity, addLeadActivity, markLeadLost } from "./db";
-import { sendWinBack, mergeLeads, findContactIdFor, clientFlagsForOwner } from "./leadRetention";
-import { leads, leadActivity, contacts } from "../drizzle/schema";
+import { sendWinBack, mergeLeads, findContactIdFor, clientFlagsForOwner, resolveTemplateLinks } from "./leadRetention";
+import { leads, leadActivity, contacts, venueSettings } from "../drizzle/schema";
 import { eq } from "drizzle-orm";
 
 const OWNER = 990_075;
@@ -36,11 +36,21 @@ async function cleanup() {
   await db.delete(leadActivity).where(eq(leadActivity.ownerId, OWNER));
   await db.delete(leads).where(eq(leads.ownerId, OWNER));
   await db.delete(contacts).where(eq(contacts.ownerId, OWNER));
+  await db.delete(venueSettings).where(eq(venueSettings.ownerId, OWNER));
 }
 
 describe.skipIf(!hasDb)("win-back sending", () => {
-  beforeAll(cleanup);
+  beforeAll(async () => {
+    await cleanup();
+    await (await getDb())!.insert(venueSettings).values({ ownerId: OWNER, name: "Win-back Test Venue", slug: `winback-${OWNER}` });
+  });
   afterAll(cleanup);
+
+  it("never links bare /enquire (the platform owner's form) for a venue with no settings row", async () => {
+    const links = await resolveTemplateLinks(OWNER + 1, { id: 1 });
+    expect(links.enquiryFormLink).toBeNull();
+    expect((await resolveTemplateLinks(OWNER, { id: 1 })).enquiryFormLink).toMatch(new RegExp(`/enquire/winback-${OWNER}$`));
+  });
 
   it("sends a personalised email, logs it, and never repeats within 90 days", async () => {
     mail.on = true; mail.sent = [];

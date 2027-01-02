@@ -1694,6 +1694,15 @@ export default function LeadForm() {
   );
   // A wrong or retired link used to show a normal-looking form that only
   // failed at submit, with a passing "Venue not found" toast.
+  // Plain /enquire (no venue in the link) with no default venue set up.
+  if (venue === null && !slug) return (
+    <main className={isEmbed ? "py-12 px-4 text-center" : "min-h-screen flex items-center justify-center bg-[#f8f5f0] px-4 text-center"}>
+      <div className="max-w-md">
+        <h1 className="text-2xl font-semibold text-gray-800 mb-2">Which venue?</h1>
+        <p className="text-sm text-gray-600">This link doesn&rsquo;t name a venue. Please use the venue&rsquo;s own enquiry link, from their website or their email.</p>
+      </div>
+    </main>
+  );
   if (venue === null) return (
     <main className={isEmbed ? "py-12 px-4 text-center" : "min-h-screen flex items-center justify-center bg-[#f8f5f0] px-4 text-center"}>
       <div className="max-w-md">

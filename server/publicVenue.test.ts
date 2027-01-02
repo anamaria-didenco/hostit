@@ -132,16 +132,18 @@ d("public venue settings (DB)", () => {
     expect(v.staffBriefingBody).toBe(PRIVATE.staffBriefingBody);
   });
 
-  it("venue.get for the owner: the full row, less the removed Now Book It connection's columns", async () => {
+  it("venue.get for the owner: the full row, less the removed Now Book It connection's columns and the mail passwords", async () => {
     const v: any = await appRouter.createCaller(ctxFor({ id: OWNER })).venue.get({ ownerId: OWNER });
     expect(v.staffEmails).toEqual(PRIVATE.staffEmails);
-    expect(v.smtpPass).toBe(PRIVATE.smtpPass);
+    expect("smtpPass" in v).toBe(false);
+    expect(v.smtpPasswordSet).toBe(true);
+    expect(JSON.stringify(v)).not.toContain(PRIVATE.smtpPass);
     expect("nbiApiKey" in v || "nbiWebhookSecret" in v).toBe(false);
   });
 
-  it("the unused public expressBook.getVenueInfo (any venue's private prices and kitchen notes) is gone", () => {
+  it("the unused public Express Book endpoints are gone", () => {
     const procedures = (appRouter as any)._def.procedures;
-    expect(procedures["expressBook.submit"]).toBeDefined(); // the lookup itself works
-    expect(procedures["expressBook.getVenueInfo"]).toBeUndefined();
+    expect(procedures["venue.getBySlug"]).toBeDefined(); // the lookup itself works
+    for (const p of ["expressBook.getVenueInfo", "expressBook.checkAvailability", "expressBook.submit"]) expect(procedures[p], p).toBeUndefined();
   });
 });
