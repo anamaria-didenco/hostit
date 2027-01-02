@@ -31,32 +31,6 @@ export function holdState(lead: { status?: string | null; holdUntil?: Date | str
   return new Date(lead.holdUntil).getTime() > Date.now() ? "held" : "lapsed";
 }
 
-/** Small "HOLD" tag for list rows and calendar chips. */
-export function HoldTag({ until, className = "" }: { until?: Date | string | null; className?: string }) {
-  return (
-    <span
-      title={until ? `Date held until ${fmtHoldDay(until)}` : "Date on hold"}
-      className={`vf-hold-chip font-bebas text-[11px] tracking-widest px-1.5 py-0.5 rounded-sm whitespace-nowrap flex-shrink-0 ${className}`}>
-      HOLD{until ? ` · ${fmtHoldDay(until).toUpperCase()}` : ""}
-    </span>
-  );
-}
-
-/** Red "Date clash" chip; hover lists what's in the way. */
-export function DateClashChip({ clashes, className = "" }: { clashes: ClientClash[] | null | undefined; className?: string }) {
-  const real = (clashes ?? []).filter(c => c.certainty === "clash");
-  if (real.length === 0) return null;
-  const text = real.map(c => c.summary).join("\n");
-  return (
-    <span
-      title={text}
-      aria-label={`Date clash. ${text}`}
-      className={`inline-flex items-center gap-1 font-bebas text-[11px] tracking-widest px-1.5 py-0.5 rounded-sm bg-red-50 text-red-800 border border-red-200 whitespace-nowrap flex-shrink-0 ${className}`}>
-      <AlertCircle className="w-3 h-3" aria-hidden="true" /> DATE CLASH
-    </span>
-  );
-}
-
 /**
  * "Double-booked" — an event saved over a clash warning (or accepted onto a
  * taken date) that nobody has resolved yet. Pass the booking's clashFlaggedAt.
@@ -350,7 +324,7 @@ function HoldDialog({ mode, lead, defaultHoldDays, clashes, onClose, onDone }: {
               <label htmlFor={`${ids}-until`} className="font-bebas text-xs tracking-widest text-stone-600 block mb-1">HOLD UNTIL</label>
               <input ref={firstRef} id={`${ids}-until`} type="date" required min={today} value={until}
                 onChange={e => setUntil(e.target.value)}
-                className="w-full border border-stone-300 bg-white px-3 py-2 font-dm text-sm text-ink rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2f5488]" />
+                className="w-full border border-stone-300 bg-white px-3 py-2 font-dm text-sm text-ink rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-primary" />
               <p className="font-dm text-xs text-stone-600 mt-1">
                 {untilLabel ? `Held until the end of ${untilLabel}.` : ""} You'll get a reminder the day before.
               </p>
@@ -361,11 +335,11 @@ function HoldDialog({ mode, lead, defaultHoldDays, clashes, onClose, onDone }: {
                   <label htmlFor={`${ids}-note`} className="font-bebas text-xs tracking-widest text-stone-600 block mb-1">NOTE FOR YOUR TEAM (OPTIONAL)</label>
                   <textarea id={`${ids}-note`} rows={2} maxLength={500} value={note} onChange={e => setNote(e.target.value)}
                     placeholder="e.g. Waiting on their numbers"
-                    className="w-full border border-stone-300 bg-white px-3 py-2 font-dm text-sm text-ink rounded-sm resize-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2f5488]" />
+                    className="w-full border border-stone-300 bg-white px-3 py-2 font-dm text-sm text-ink rounded-sm resize-none focus:outline-none focus-visible:ring-2 focus-visible:ring-primary" />
                 </div>
                 <label className={`flex items-start gap-2.5 ${hasEmail ? "cursor-pointer" : "opacity-60"}`}>
                   <input type="checkbox" checked={tellClient} disabled={!hasEmail} onChange={e => setTellClient(e.target.checked)}
-                    className="w-4 h-4 mt-0.5 accent-[#2f5488] flex-shrink-0" />
+                    className="w-4 h-4 mt-0.5 accent-primary flex-shrink-0" />
                   <span className="font-dm text-sm text-ink leading-snug">
                     Email {lead.firstName || "the client"} to say the date is held{untilLabel ? ` until ${untilLabel}` : ""}
                     {!hasEmail && <span className="block text-xs text-stone-600">No email address on this enquiry.</span>}

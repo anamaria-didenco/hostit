@@ -46,6 +46,13 @@
      navy headers compile. Without it those classes produced no CSS and the
      subtitles and close icons fell back to dark ink on navy (about 2:1). */
   --color-cream: #fffdf9;
+  /* The scheme's primary taken 22% toward black (as .bg-forest-dark), for
+     hover on primary buttons and for primary-coloured text on a tint, where
+     plain primary only reaches 4.2:1 in Seafoam. */
+  --color-primary-dark: color-mix(in oklab, var(--primary) 78%, black);
+  /* The desktop sidebar's quieter text (idle nav items, the venue name): its
+     foreground a little toward its background, ~#d6deea in the default. */
+  --color-sidebar-muted: color-mix(in oklab, var(--sidebar-foreground) 88%, var(--sidebar));
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────
@@ -264,17 +271,26 @@
   .eyebrow        { font-family: var(--font-body); font-weight: 800; text-transform: uppercase; letter-spacing: 0.22em; font-size: 0.625rem; }
 
   /* ── Editorial palette (text) ──
-     Brand roles: blue = primary, ink = text, amber = figures/dietary, red = alerts. */
-  .text-sage-green  { color: #2f5488; }   /* primary blue */
-  .text-sage-dark   { color: #1f3a63; }   /* deep blue */
-  .text-sage-light  { color: #6b98e7; }   /* light blue */
+     Brand roles: primary = the colour scheme's main colour, ink = text,
+     amber = figures/dietary, red = alerts.
+     The primary family follows the venue's colour scheme (Settings › Theme), so
+     the shell, headers and buttons recolour with it. In the default scheme they
+     come out as the VenueFlow blues they used to be hard-coded to:
+       plain  var(--primary)                  #2f5488
+       -dark  primary taken 22% toward black  ~#1f3a63
+       -tint  an 11% wash of primary on white ~#e8edf6
+       -light primary 60% on white            ~#6b98e7
+     server/themeClasses.test.ts checks them in every scheme. */
+  .text-sage-green  { color: var(--primary); }
+  .text-sage-dark   { color: color-mix(in oklab, var(--primary) 78%, black); }
+  .text-sage-light  { color: color-mix(in oklab, var(--primary) 60%, white); }
 
   /* Legacy aliases → editorial roles */
-  .text-forest    { color: #2f5488; }
-  .text-teal      { color: #2f5488; }
-  .text-burgundy  { color: #2f5488; }
+  .text-forest    { color: var(--primary); }
+  .text-teal      { color: var(--primary); }
+  .text-burgundy  { color: var(--primary); }
   .text-terra     { color: #b07c25; }   /* terracotta → amber */
-  .text-blue      { color: #2f5488; }
+  .text-blue      { color: var(--primary); }
   .text-gold      { color: #b07c25; }   /* gold → amber */
   .text-sienna    { color: #b07c25; }
   .text-sage      { color: #6a6256; }
@@ -291,20 +307,20 @@
   .text-amber     { color: #b07c25; }
 
   /* ── Editorial palette (bg) ── */
-  .bg-sage-green  { background-color: #2f5488; }
-  .bg-sage-dark   { background-color: #1f3a63; }
-  .bg-sage-tint   { background-color: #e8edf6; }
-  .bg-sage-light  { background-color: #6b98e7; }
+  .bg-sage-green  { background-color: var(--primary); }
+  .bg-sage-dark   { background-color: color-mix(in oklab, var(--primary) 78%, black); }
+  .bg-sage-tint   { background-color: color-mix(in oklab, var(--primary) 11%, white); }
+  .bg-sage-light  { background-color: color-mix(in oklab, var(--primary) 60%, white); }
 
   /* Legacy aliases */
-  .bg-forest      { background-color: #2f5488; }
-  .bg-forest-dark { background-color: #1f3a63; }
-  .bg-teal        { background-color: #2f5488; }
-  .bg-teal-dark   { background-color: #1f3a63; }
+  .bg-forest      { background-color: var(--primary); }
+  .bg-forest-dark { background-color: color-mix(in oklab, var(--primary) 78%, black); }
+  .bg-teal        { background-color: var(--primary); }
+  .bg-teal-dark   { background-color: color-mix(in oklab, var(--primary) 78%, black); }
   .bg-terra       { background-color: #b07c25; }
-  .bg-burgundy    { background-color: #2f5488; }
-  .bg-burg-dark   { background-color: #1f3a63; }
-  .bg-blue        { background-color: #2f5488; }
+  .bg-burgundy    { background-color: var(--primary); }
+  .bg-burg-dark   { background-color: color-mix(in oklab, var(--primary) 78%, black); }
+  .bg-blue        { background-color: var(--primary); }
   .bg-gold        { background-color: #b07c25; }
   .bg-sienna      { background-color: #b07c25; }
   .bg-sienna-tint { background-color: #f3e8d4; }
@@ -325,9 +341,11 @@
   .bg-gold-deep   { background-color: #8a5f18; }
   .text-gold-deep { color: #8a5f18; }              /* 6.2:1 on cream/linen */
   .bg-gold-soft   { background-color: #f7efdb; }   /* chip fill for gold-deep text */
-  /* Brighter brand gold for accents on the DARK (forest-dark/navy) cards:
-     #b07c25 is only ~3.1:1 on #1f3a63, but #d4a843 is ~5.1:1 — passes AA. */
-  .text-gold-bright { color: #d4a843; }            /* 5.1:1 on forest-dark */
+  /* Brighter brand gold for eyebrows on the DARK (.bg-forest-dark) headers:
+     #b07c25 is only ~3.1:1 on the default #1f3a63. The header follows the
+     colour scheme, and Seafoam's is lighter, so this pale gold keeps 4.5:1
+     on every scheme's header (server/themeClasses.test.ts). */
+  .text-gold-bright { color: #e6c474; }
 
   /* Date hold — a dashed, hatched chip so a held date never reads as a
      confirmed booking. Text is ~9:1 on the pale fill. */
@@ -371,14 +389,14 @@
   }
 
   /* ── Editorial palette (border) ── */
-  .border-sage-green { border-color: #2f5488; }
-  .border-sage-dark  { border-color: #1f3a63; }
+  .border-sage-green { border-color: var(--primary); }
+  .border-sage-dark  { border-color: color-mix(in oklab, var(--primary) 78%, black); }
 
   /* Legacy aliases */
-  .border-forest   { border-color: #2f5488; }
-  .border-teal     { border-color: #2f5488; }
+  .border-forest   { border-color: var(--primary); }
+  .border-teal     { border-color: var(--primary); }
   .border-terra    { border-color: #b07c25; }
-  .border-burgundy { border-color: #2f5488; }
+  .border-burgundy { border-color: var(--primary); }
   .border-gold     { border-color: rgba(176, 124, 37, 0.35); }
   .border-sienna   { border-color: #b07c25; }
   .border-stormy   { border-color: #6a6256; }
@@ -396,14 +414,14 @@
     font-size: 0.625rem;
     font-family: var(--font-body);
     font-weight: 800;
-    color: #2f5488;
+    color: var(--primary);
   }
   .terra-rule::before, .terra-rule::after,
   .gold-rule::before, .gold-rule::after {
     content: '';
     flex: 1;
     height: 1.5px;
-    background: #2f5488;
+    background: var(--primary);
   }
 
   /* ── Cards — cream paper, warm border, quiet resting depth that lifts on hover ── */
@@ -521,7 +539,7 @@
   .vf-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
   .vf-btn:disabled { opacity: 0.5; cursor: not-allowed; }
   .vf-btn-primary { background-color: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
-  .vf-btn-primary:hover:not(:disabled) { background-color: #25426c; border-color: #25426c; }
+  .vf-btn-primary:hover:not(:disabled) { background-color: color-mix(in oklab, var(--primary) 78%, black); border-color: color-mix(in oklab, var(--primary) 78%, black); }
   .vf-btn-secondary { background-color: var(--card); color: var(--primary); border-color: var(--border); }
   .vf-btn-secondary:hover:not(:disabled) { border-color: var(--primary); background-color: var(--accent); }
   .vf-btn-secondary[aria-pressed="true"] { background-color: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
@@ -545,9 +563,9 @@
   .vf-tab[aria-selected="true"], .vf-tab[aria-pressed="true"] { color: var(--primary); border-bottom-color: var(--primary); }
   .vf-tab:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
 
-  /* ── Primary button = deep blue ── */
+  /* ── Primary button = the scheme's primary colour ── */
   .btn-teal, .btn-forest {
-    background-color: #2f5488;
+    background-color: var(--primary);
     color: #ffffff;
     border-radius: 6px;
     font-family: var(--font-body);
@@ -556,14 +574,14 @@
     letter-spacing: 0;
     transition: background-color 0.15s ease, transform 0.1s ease, box-shadow 0.15s ease;
   }
-  .btn-teal:hover, .btn-forest:hover { background-color: #25426c; transform: translateY(-1px); box-shadow: 0 4px 12px rgba(22, 20, 15, 0.12); }
+  .btn-teal:hover, .btn-forest:hover { background-color: color-mix(in oklab, var(--primary) 78%, black); transform: translateY(-1px); box-shadow: 0 4px 12px rgba(22, 20, 15, 0.12); }
   .btn-teal:active, .btn-forest:active { transform: translateY(0); }
 
-  /* ── Outline button = blue rule ── */
+  /* ── Outline button = a rule in the scheme's primary colour ── */
   .btn-terra-outline, .btn-gold-outline {
     background-color: #fffdf9;
-    color: #2f5488;
-    border: 1.5px solid #2f5488;
+    color: var(--primary);
+    border: 1.5px solid var(--primary);
     border-radius: 6px;
     font-family: var(--font-body);
     font-weight: 700;
@@ -572,8 +590,8 @@
     transition: background-color 0.15s ease, border-color 0.15s ease;
   }
   .btn-terra-outline:hover, .btn-gold-outline:hover {
-    background-color: #e8edf6;
-    border-color: #25426c;
+    background-color: color-mix(in oklab, var(--primary) 11%, white);
+    border-color: color-mix(in oklab, var(--primary) 78%, black);
   }
 
   /* ── Text-box outlines ──
@@ -600,8 +618,8 @@
   }
   .input-paradiso:focus, .input-dante:focus {
     outline: none;
-    border-color: #2f5488;
-    box-shadow: 0 0 0 3px rgba(47, 84, 136, 0.18);
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 18%, transparent);
   }
 
   /* ── Logo — Spectral wordmark ── */
@@ -1277,21 +1295,24 @@
    ═══════════════════════════════════════════════════════════════════════════ */
 
 /* Always-visible keyboard focus (keyboard only — pointer users keep the clean
-   editorial look). Blue is the brand "ink"; the deep-blue sidebar gets a light
+   editorial look). Blue is the brand "ink"; the dark sidebar gets a light
    ring since a dark ring is invisible on it. !important so it wins over the
    many `focus:outline-none` utilities scattered through the app. */
 :focus-visible {
   outline: 2px solid var(--ring) !important;
   outline-offset: 2px !important;
 }
-.vf-sidebar :focus-visible { outline-color: #a9c8f2 !important; }
-/* The same light ring inside the navy and ink headers of dialogs, drawers and
-   toolbars, where the blue ring measured 1.4:1. A control on a light panel
-   inside one of them keeps the blue ring. */
-:is(.bg-forest, .bg-forest-dark, .bg-sage-green, .bg-sage-dark, .bg-ink, .bg-\[\#2f5488\], .bg-\[\#1f3a63\]) :focus-visible {
-  outline-color: #a9c8f2 !important;
+/* The desktop sidebar is the scheme's --sidebar colour, dark in every scheme:
+   a pale wash of it, as on the headers below. */
+.vf-sidebar :focus-visible { outline-color: color-mix(in oklab, var(--sidebar) 15%, white) !important; }
+/* A light ring inside the dark headers of dialogs, drawers and toolbars,
+   where the scheme's own ring measured 1.4:1: a pale wash of the scheme's
+   colour, at least 4:1 on its headers in every scheme. A control on a light
+   panel inside one of them keeps the normal ring. */
+:is(.bg-forest, .bg-forest-dark, .bg-sage-green, .bg-sage-dark, .bg-primary, .bg-primary-dark, .bg-ink, .bg-\[\#2f5488\], .bg-\[\#1f3a63\]) :focus-visible {
+  outline-color: color-mix(in oklab, var(--primary) 15%, white) !important;
 }
-:is(.bg-forest, .bg-forest-dark, .bg-sage-green, .bg-sage-dark, .bg-ink, .bg-\[\#2f5488\], .bg-\[\#1f3a63\]) :is(.bg-white, .bg-cream, .bg-card, .bg-background, .bg-popover, .bg-linen) :focus-visible {
+:is(.bg-forest, .bg-forest-dark, .bg-sage-green, .bg-sage-dark, .bg-primary, .bg-primary-dark, .bg-ink, .bg-\[\#2f5488\], .bg-\[\#1f3a63\]) :is(.bg-white, .bg-cream, .bg-card, .bg-background, .bg-popover, .bg-linen) :focus-visible {
   outline-color: var(--ring) !important;
 }
 
@@ -1346,7 +1367,7 @@
   left: 0.5rem;
   z-index: 100;
   transform: translateY(-160%);
-  background: #2f5488;
+  background: var(--primary);
   color: #ffffff;
   font-family: var(--font-body);
   font-weight: 700;

@@ -3,6 +3,8 @@
  * set to "expired", so the staff UI and the client's page agree it can no
  * longer be accepted. `proposals.respond` refuses expired proposals as well,
  * so this job only keeps the stored status honest — it sends no email.
+ * It closes online acceptance only: an event the venue confirmed itself still
+ * goes by an expired proposal (see shared/eventProposal.ts).
  * Idempotent: the status itself is the "already done" marker.
  */
 import { and, inArray, isNotNull, lt } from "drizzle-orm";

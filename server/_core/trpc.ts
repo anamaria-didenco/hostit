@@ -134,6 +134,8 @@ const STAFF_BLOCKED_READ_PREFIXES = [
   "portal.",         // client portal links show the client's money
   "tasks.searchLinks", // client names + emails, only needed to create/edit tasks
   "nbi.",            // Now Book It connection: venue id, key status, sync settings
+  "budgets.",        // event budget plan, supplier spend and profit
+  "contracts.",      // signed contracts: client details, signatures, signer IP
 ];
 /** Mutations a staff login MAY perform: only looking after its own
  *  two-step sign-in (server/auth/twoStepRouter.ts) — everything else is

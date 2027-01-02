@@ -24,9 +24,20 @@ runs DB migrations automatically on boot. **Push to `main` → Render auto-deplo
     `410 Gone` and imports nothing. If it is still set in NowBookIt
     (Integrations → Bookings tab → Bookings Webhook Url), remove it there.
 - **Login** is self-contained password auth (no Replit needed): set `ADMIN_PASSWORD`.
-- **Only the AI "paste-to-parse" + maps helpers** used Replit's built-in proxy
+- **Only the AI "paste-to-parse" helpers** used Replit's built-in proxy
   (`BUILT_IN_FORGE_*`). Core app works without them; to keep the AI helpers,
   set a real OpenAI key (`AI_INTEGRATIONS_OPENAI_API_KEY` + `_BASE_URL`).
+
+## Database changes (migrations)
+- Each change is a hand-written SQL file in `drizzle/` (named with the next
+  free number) plus a matching entry in `drizzle/meta/_journal.json`, and the
+  same change in `drizzle/schema.ts`. Make it safe to run on live data (guard
+  anything that could fail on existing rows).
+- The server applies new migrations on boot; CI builds its test database with
+  `pnpm exec drizzle-kit migrate`.
+- Don't run `drizzle-kit generate` or `drizzle-kit push`: the snapshots in
+  `drizzle/meta` stop at 0031, so generate would write one huge migration
+  re-creating everything since then.
 
 ## Environment variables
 | Variable | Required? | Value |
@@ -36,13 +47,14 @@ runs DB migrations automatically on boot. **Push to `main` → Render auto-deplo
 | `ADMIN_PASSWORD` | ✅ **you set** | Your login password for the app |
 | `NODE_ENV` | ✅ (auto) | `production` |
 | `PUBLIC_BASE_URL` | recommended | `https://venueflowhq.com` |
-| `REPORT_EMAIL` | optional | `anamaria@barfranco.nz` (weekly report) |
-| `DEPOSIT_PROMPT_EMAIL` | optional | `anamaria@barfranco.nz` (deposit reminder) |
-| `REPORT_WEEKDAY` / `REPORT_HOUR` | optional | default Mon / 08 (NZ) |
+| `REPORT_EMAIL` | optional | `anamaria@barfranco.nz` (weekly report). Used only for the platform owner's venue (Bar Franco) when it has no notification email; other venues' reports go to their own notification email or aren't sent. |
+| `DEPOSIT_PROMPT_EMAIL` | optional | `anamaria@barfranco.nz` (deposit reminder). Used only for the platform owner's venue; other venues use their own notification email. |
+| `REPORT_WEEKDAY` / `REPORT_HOUR` | optional | default Mon / 08, in each venue's own time zone |
+| `DISABLE_BACKGROUND_JOBS` | leave unset on Render | `true` stops every background job on this server: follow-ups, reply alerts, hold expiry, inbox checks, the weekly report and the Xero sync. Use it for a test copy that must not email anyone or touch Xero. |
 | `AI_INTEGRATIONS_OPENAI_API_KEY` + `_BASE_URL` | only for AI helpers | your OpenAI key + `https://api.openai.com/v1` |
 | `NBI_ALLOW_REAL_HOSTS` | leave unset on Render | VenueFlow only contacts Now Book It's platform API (live or test system) from the hosted server, where Render sets `RENDER=true`. Any other copy (a laptop, a local test server, even with `NODE_ENV=production`) refuses, unless this is `true`. For trying things out locally, run `pnpm nbi:fake` and set `NBI_PLATFORM_BASE_URL=http://127.0.0.1:5491` instead. |
 | `NBI_WRITES_DISABLED` | leave unset | Emergency stop: `true` makes this server only read from Now Book It. Nothing is added, changed or cancelled there, whatever the owner chose; what would have been sent is logged as a preview instead. Unset it to carry on (events changed meanwhile, and ones the owner chose to send, go out then; others on the next daily check). |
-| `APP_SECRETS_KEY` | optional | Encrypts saved integration keys (the NowBookIt API key). Base64 of 32 random bytes: `openssl rand -base64 32`. Set it once by hand and **never change or regenerate it**: keys saved under it can't be read without it (the owner would have to paste them again). Not set = a key derived from `JWT_SECRET` is used, so rotating `JWT_SECRET` has the same effect. |
+| `APP_SECRETS_KEY` | optional | Encrypts saved integration keys (the NowBookIt API key) and the venues' mailbox passwords (outgoing email and inbox). Base64 of 32 random bytes: `openssl rand -base64 32`. Set it once by hand and **never change or regenerate it**: keys and passwords saved under it can't be read without it (each venue would have to enter them again). Not set = a key derived from `JWT_SECRET` is used, so rotating `JWT_SECRET` has the same effect. |
 
 ## Step-by-step
 1. **Create a Render account** at render.com (sign in with GitHub).

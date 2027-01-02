@@ -93,7 +93,7 @@ export default function EventNextSteps({ bookingId, leadId, leadStatus, onOpenRu
   const b: any = booking;
   if (["cancelled", "finished"].includes(b.status)) return null;
 
-  const smtpReady = !!((venue as any).smtpHost && (venue as any).smtpUser && (venue as any).smtpPass);
+  const smtpReady = !!((venue as any).smtpHost && (venue as any).smtpUser && (venue as any).smtpPasswordSet);
   const depositDue = b.depositRequired !== false && !b.depositPaid;
   const depositAmount = Number(b.depositNzd ?? 0);
   const noRunsheet = runsheets.length === 0;
@@ -145,7 +145,7 @@ export default function EventNextSteps({ bookingId, leadId, leadStatus, onOpenRu
     <section aria-label="Next steps for this event" className={`border border-gold/40 bg-white ${className}`}>
       <div className="flex items-center justify-between gap-2 bg-forest-dark px-3 py-1.5">
         <h3 className="font-bebas tracking-widest text-xs text-cream flex items-center gap-1.5">
-          <CheckCircle className="w-3.5 h-3.5 text-gold" aria-hidden /> NEXT STEPS
+          <CheckCircle className="w-3.5 h-3.5 text-gold-bright" aria-hidden /> NEXT STEPS
         </h3>
         <button type="button" onClick={dismiss} aria-label="Hide next steps for this event" title="Hide these"
           className="text-cream opacity-85 hover:opacity-100 p-1 -mr-1 rounded-sm">

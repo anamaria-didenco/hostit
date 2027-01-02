@@ -7,11 +7,10 @@ import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
 import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { enforceRateLimit, getRequestIp, rateLimit } from "./_core/rateLimit";
-import { eventFormatLabel, budgetRangeLabel } from "@shared/formFields";
 import { PARTIAL_LEAD_NOTE, POSSIBLE_SPAM_NOTE } from "@shared/leadConstants";
 import { fitFnbItems } from "@shared/fnbFit";
 import { smtpTls } from "./smtpTls";
-import { SMTP_TIMEOUTS } from "@shared/emailDelivery";
+import { EMAIL_NOT_SET_UP, SMTP_TIMEOUTS } from "@shared/emailDelivery";
 import { leadAccessToken, isValidLeadAccessToken } from "./leadToken";
 import { publicBaseUrl } from "./publicUrl";
 import { followUpsRouter } from "./followUpsRouter";
@@ -23,9 +22,14 @@ import { isProposalLocked, proposalLockedMessage, proposalMoney } from "@shared/
 import { proposalPhotosRouter } from "./proposalPhotos";
 import { LOST_REASON_KEYS, lostReasonLabel } from "@shared/lostReasons";
 import { venueUpdateErrors } from "@shared/settingsValidation";
+import { normaliseThemeKey } from "@shared/themes";
 import { normaliseTaskPriority } from "@shared/taskFields";
 import { CHECKLIST_ITEM_MAX_CHARS, EVENT_CHECKLIST_CATEGORIES } from "@shared/eventChecklistEdit";
 import { publicVenue } from "./publicVenue";
+import { isPlatformOwner, platformOwnerVenue } from "./platformOwner";
+import { ownDailyChecklistIds } from "./ownership";
+import { mailPassword, resealedMailPassword, sealMailPassword } from "./mailPasswords";
+import { isSlugUniqueViolation, normaliseVenueSlug, slugTakenError, slugUsedByAnotherVenue } from "./venueSlug";
 import { enquiryEventInstant, isValidEnquiryDateInput, isWallTime } from "@shared/enquiryWallTime";
 import { ENQUIRY_LIMITS, sameEnquiryName } from "@shared/enquiryRules";
 import { IDEMPOTENT_SUBMIT_MS } from "@shared/enquiryTiming";
@@ -61,9 +65,8 @@ function withoutOldNbi<T extends object>(row: T): Omit<T, OldNbiField> {
   return out as Omit<T, OldNbiField>;
 }
 import {
-  getVenueSettings, upsertVenueSettings,
+  getVenueSettings, upsertVenueSettings, unusedVenueSlug, getStoredMailPasswords,
   getEventSpaces, createEventSpace,
-  getContacts, getContactById, createContact,
   getDb, getLeads, getLeadById, createLead, completePartialLead, updatePartialLeadContact, touchPartialLead, updateLeadStatus, updateLead, markLeadLost,
   getLeadActivity, addLeadActivity,
   getProposals, getProposalById, getProposalByToken, getProposalsByLead, createProposal, updateProposal,
@@ -154,6 +157,15 @@ export const appRouter = router({
   // Two-step sign-in from inside VenueFlow (server/auth/twoStepRouter.ts).
   twoStep: twoStepRouter,
 
+  // Whether this server has an AI key, so "Smart paste" is only offered where
+  // it can work (server/_core/llm.ts).
+  ai: router({
+    available: protectedProcedure.query(async () => {
+      const { aiConfigured } = await import('./_core/llm');
+      return { available: aiConfigured() };
+    }),
+  }),
+
   auth: router({
     me: publicProcedure.query(opts => ({
       // Never send the password hash to the browser (it used to ride along in
@@ -161,6 +173,10 @@ export const appRouter = router({
       user: opts.ctx.user ? { ...opts.ctx.user, passwordHash: undefined } : opts.ctx.user,
       isTeamMember: opts.ctx.isTeamMember,
       isStaff: opts.ctx.isStaff,
+      // Bar Franco's workspace (server/platformOwner.ts): shows its own tools.
+      isPlatformOwner: isPlatformOwner(opts.ctx.user),
+      // VenueFlowHQ's waitlist: the platform owner's own login only (as waitlist.list checks).
+      canSeeWaitlist: isPlatformOwner(opts.ctx.user) && !opts.ctx.isTeamMember && !opts.ctx.isStaff && !opts.ctx.loginId,
     })),
     logout: publicProcedure.mutation(({ ctx }) => {
       const cookieOptions = getSessionCookieOptions(ctx.req);
@@ -264,7 +280,8 @@ export const appRouter = router({
         bufferTime: z.string().optional(),
         operatingHours: z.string().optional(),
         primaryColor: z.string().optional(),
-        themeKey: z.string().optional(),
+        // One of the app's colour schemes; anything else (an old "blush") is the default.
+        themeKey: z.string().transform(normaliseThemeKey).optional(),
         brandAccentColor: z.string().optional(),
         brandFontKey: z.string().optional(),
         logoUrl: z.string().optional(),
@@ -332,35 +349,44 @@ export const appRouter = router({
         }
       }))
       .mutation(async ({ input, ctx }) => {
+        // The built-in statuses can be renamed, never deleted (shared/enquiryStatuses.ts).
+        if (typeof input.customStatuses === "string") {
+          const { customStatusesError } = await import('@shared/enquiryStatuses');
+          const problem = customStatusesError(input.customStatuses);
+          if (problem) throw new TRPCError({ code: 'BAD_REQUEST', message: problem });
+        }
         const data: Record<string, any> = { ...input };
         if (input.depositPercent !== undefined) data.depositPercent = input.depositPercent.toString();
-        // Normalise the embed slug to a URL-safe form and keep it unique across
-        // venues, so every venue owns a stable /enquire/<slug> URL that names it.
+        // Normalise the embed slug to a URL-safe form. A slug another venue
+        // already has is refused (its /enquire/<slug> link is theirs). An
+        // unchanged slug is never re-checked, so an old duplicate can't block
+        // the venue's other saves.
         if (typeof input.slug === "string") {
-          const base = input.slug
-            .toLowerCase().trim()
-            .replace(/[^a-z0-9]+/g, "-")
-            .replace(/^-+|-+$/g, "")
-            .slice(0, 60) || "venue";
-          let unique = base;
-          const { getDb } = await import("./db");
-          const { venueSettings } = await import("../drizzle/schema");
-          const { eq } = await import("drizzle-orm");
-          const db = await getDb();
-          if (db) {
-            for (let n = 2; n < 1000; n++) {
-              const clash = await db
-                .select({ ownerId: venueSettings.ownerId })
-                .from(venueSettings)
-                .where(eq(venueSettings.slug, unique))
-                .limit(1);
-              if (!clash[0] || clash[0].ownerId === ctx.user.id) break;
-              unique = `${base}-${n}`;
-            }
-          }
-          data.slug = unique;
+          const slug = normaliseVenueSlug(input.slug);
+          const current = await getVenueSettings(ctx.user.id);
+          if (slug !== current?.slug && await slugUsedByAnotherVenue(slug, ctx.user.id)) throw slugTakenError(slug);
+          data.slug = slug;
         }
-        const saved = await upsertVenueSettings(ctx.user.id, data);
+        // Mailbox passwords are stored sealed (server/mailPasswords.ts). A
+        // blank field keeps the saved one; one saved as plain text before is
+        // sealed at this save.
+        delete data.smtpPass;
+        if (typeof input.smtpPass === "string" && input.smtpPass.trim() !== "") {
+          data.smtpPass = sealMailPassword(input.smtpPass, ctx.user.id, "smtp");
+        }
+        try {
+          const stored = await getStoredMailPasswords(ctx.user.id);
+          const smtp = data.smtpPass ? null : resealedMailPassword(stored?.smtpPass, ctx.user.id, "smtp");
+          const imap = resealedMailPassword(stored?.imapPass, ctx.user.id, "imap");
+          if (smtp) data.smtpPass = smtp;
+          if (imap) data.imapPass = imap;
+        } catch (err: any) {
+          console.warn(`[venue.update] owner ${ctx.user.id}: saved mail passwords not re-sealed:`, err?.message ?? err);
+        }
+        const saved = await upsertVenueSettings(ctx.user.id, data).catch(err => {
+          if (isSlugUniqueViolation(err) && typeof data.slug === "string") throw slugTakenError(data.slug);
+          throw err;
+        });
         // A new "before the event" rule should cover events already booked
         // now, not at the next hourly sweep.
         if (input.automatedTaskRules !== undefined) {
@@ -370,18 +396,11 @@ export const appRouter = router({
         return saved ? withoutOldNbi(saved) : saved;
       }),
     getOwn: protectedProcedure.query(async ({ ctx }) => {
+      // getVenueSettings never carries the mail or inbox passwords (only
+      // smtpPasswordSet / imapPasswordSet), for the owner or anyone else. The
+      // older Now Book It connection's columns go too (withoutOldNbi).
       const vs = await getVenueSettings(ctx.user.id);
-      // A staff login runs under the owner's id but must never be handed the
-      // mail or inbox passwords. Removed (not nulled) so nothing the staff
-      // screens read changes shape. The older Now Book It connection's
-      // columns go for everyone (withoutOldNbi).
-      if (!vs) return vs;
-      if (ctx.isStaff) {
-        const safe: any = withoutOldNbi(vs);
-        for (const k of ["smtpPass", "imapPass"]) delete safe[k];
-        return safe as Omit<typeof vs, OldNbiField>;
-      }
-      return withoutOldNbi(vs);
+      return vs ? withoutOldNbi(vs) : vs;
     }),
 
     // Mark the one-screen welcome intro as seen for this account, so it only
@@ -390,35 +409,6 @@ export const appRouter = router({
       await upsertVenueSettings(ctx.user.id, { welcomeSeenAt: new Date() } as any);
       return { success: true };
     }),
-
-    upsert: protectedProcedure
-      .input(z.object({
-        name: z.string().optional(),
-        slug: z.string().optional(),
-        tagline: z.string().optional(),
-        description: z.string().optional(),
-        address: z.string().optional(),
-        city: z.string().optional(),
-        phone: z.string().optional(),
-        email: z.string().optional(),
-        website: z.string().optional(),
-        leadFormTitle: z.string().optional(),
-        leadFormSubtitle: z.string().optional(),
-        depositPercent: z.coerce.number().optional(),
-        smtpHost: z.string().optional(),
-        smtpPort: z.number().optional(),
-        smtpUser: z.string().optional(),
-        smtpPass: z.string().optional(),
-        smtpFromName: z.string().optional(),
-        smtpFromEmail: z.string().optional(),
-        smtpSecure: z.number().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const data: Record<string, any> = { ...input };
-        if (input.depositPercent !== undefined) data.depositPercent = input.depositPercent.toString();
-        const saved = await upsertVenueSettings(ctx.user.id, data);
-        return saved ? withoutOldNbi(saved) : saved;
-      }),
 
     getBySlug: publicProcedure
       .input(z.object({ slug: z.string() }))
@@ -434,14 +424,11 @@ export const appRouter = router({
         const result = await db.select().from(venueSettings).where(eq(venueSettings.slug, input.slug)).limit(1);
         return result[0] ? publicVenue(result[0]) : null;
       }),
+    // The venue for /enquire and /book with no slug: the platform owner's
+    // (Bar Franco), never "whichever row comes first". Null when there is none.
     getDefault: publicProcedure.query(async () => {
-      // Returns the first venue (single-venue system) for use on /enquire without a slug
-      const { getDb } = await import("./db");
-      const { venueSettings } = await import("../drizzle/schema");
-      const db = await getDb();
-      if (!db) return null;
-      const result = await db.select().from(venueSettings).limit(1);
-      return result[0] ? publicVenue(result[0]) : null;
+      const vs = await platformOwnerVenue();
+      return vs ? publicVenue(vs) : null;
     }),
 
     testEmail: protectedProcedure
@@ -453,7 +440,8 @@ export const appRouter = router({
         const db = await getDb();
         if (!db) throw new Error('Database unavailable');
         const [vs] = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, ctx.user.id)).limit(1);
-        if (!vs?.smtpHost || !vs?.smtpUser || !vs?.smtpPass) {
+        const smtpPass = mailPassword(vs, 'smtp');
+        if (!vs?.smtpHost || !vs?.smtpUser || !smtpPass) {
           throw new Error('SMTP not configured. Please fill in Host, Username, and Password first.');
         }
         const nodemailer = await import('nodemailer');
@@ -461,7 +449,7 @@ export const appRouter = router({
         const secure = (vs.smtpSecure ?? 0) === 1 || port === 465;
         const transporter = nodemailer.default.createTransport({
           host: vs.smtpHost, port, secure,
-          auth: { user: vs.smtpUser, pass: vs.smtpPass },
+          auth: { user: vs.smtpUser, pass: smtpPass },
           tls: smtpTls(),
           ...SMTP_TIMEOUTS,
         } as any);
@@ -548,32 +536,6 @@ export const appRouter = router({
           await (await import('./nbi/router')).requeueAfterSpaceChange(ctx.user.id, [before.name, fields.name]);
         }
         return { success: true };
-      }),
-  }),
-
-  // ─── Contacts ──────────────────────────────────────────────────────────────
-  contacts: router({
-    list: protectedProcedure.query(async ({ ctx }) => {
-      return getContacts(ctx.user.id);
-    }),
-
-    get: protectedProcedure
-      .input(z.object({ id: z.number() }))
-      .query(async ({ input, ctx }) => {
-        return getContactById(input.id, ctx.user.id);
-      }),
-
-    create: protectedProcedure
-      .input(z.object({
-        firstName: z.string().min(1),
-        lastName: z.string().optional(),
-        email: z.string().email(),
-        phone: z.string().optional(),
-        company: z.string().optional(),
-        notes: z.string().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        return createContact({ ownerId: ctx.user.id, ...input });
       }),
   }),
 
@@ -1109,28 +1071,6 @@ export const appRouter = router({
         return requestWalkthrough(input.ownerId, input.leadId, input);
       }),
 
-    // Legacy endpoints for enquiry-form pages loaded before walkthroughs
-    // became requests: no slots are offered any more, and a "booking" from
-    // an old page is recorded as a request for that time.
-    walkthroughSlots: publicProcedure
-      .input(z.object({ ownerId: z.number().int().positive() }))
-      .query(() => ({ enabled: false, slotMinutes: 30, days: [] as Array<{ key: string; label: string; slots: Array<{ start: string; label: string; timeLabel: string }> }> })),
-    bookWalkthrough: publicProcedure
-      .input(z.object({
-        ownerId: z.number(),
-        leadId: z.number(),
-        slotStart: z.string().max(40).optional(),
-        slotLabel: z.string().min(1).max(60).optional(),
-        leadToken: z.string().max(64),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        await enforceLeadRateLimit(ctx, input.ownerId);
-        if (!isValidLeadAccessToken(input.ownerId, input.leadId, input.leadToken)) throw new Error("Enquiry not found.");
-        const { requestWalkthrough } = await import('./enquiryForm');
-        const r = await requestWalkthrough(input.ownerId, input.leadId, { dates: [], timeOfDay: 'any', note: input.slotLabel ? `Picked ${input.slotLabel}` : null });
-        return { ok: true as const, label: r.summary, walkthroughAt: null, ics: null, emailed: r.emailed, emailNote: r.emailNote };
-      }),
-
     // Staff confirm (or move) a walkthrough time for an enquiry, optionally
     // emailing the client a confirmation with a calendar invite.
     confirmWalkthrough: protectedProcedure
@@ -1570,12 +1510,6 @@ export const appRouter = router({
         return { success: true, ...(foodRescale ? { foodRescale } : {}), ...(cascaded.size ? { cascaded: [...cascaded] } : {}) };
       }),
 
-    activity: protectedProcedure
-      .input(z.object({ leadId: z.number() }))
-      .query(async ({ input, ctx }) => {
-        return getLeadActivity(input.leadId, ctx.user.id);
-      }),
-
     delete: protectedProcedure
       .input(z.object({ id: z.number() }))
       .mutation(async ({ input, ctx }) => {
@@ -1627,158 +1561,6 @@ export const appRouter = router({
         });
         return { success: true };
       }),
-    // Returns leads where followUpDate is in the past and status is still active
-    overdue: protectedProcedure.query(async ({ ctx }) => {
-      const { getDb } = await import('./db');
-      const { leads } = await import('../drizzle/schema');
-      const { eq, and, lte, isNotNull, notInArray, ne } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) return [];
-      const now = new Date();
-      const { leadDatePassed } = await import('../shared/followUp');
-      const rows = await db.select().from(leads).where(
-        and(
-          eq(leads.ownerId, ctx.user.id),
-          ne(leads.source, 'healthcheck'),
-          isNotNull(leads.followUpDate),
-          lte(leads.followUpDate, now),
-          // 'booked' was renamed 'confirmed'; keep the old value for legacy rows.
-          notInArray(leads.status, ['booked', 'confirmed', 'finished', 'lost', 'cancelled']),
-        )
-      ).orderBy(leads.followUpDate);
-      // An enquiry whose event date has gone isn't overdue for a follow-up any more.
-      return rows.filter(l => !leadDatePassed(l, now.getTime()));
-    }),
-    // Active leads that need a follow-up — overdue follow-up date OR gone idle in
-    // their status — each tagged with the reason, most urgent first. Powers the
-    // "needs follow-up" surface in the enquiries list.
-    needsFollowUp: protectedProcedure.query(async ({ ctx }) => {
-      const { getDb } = await import('./db');
-      const { leads } = await import('../drizzle/schema');
-      const { eq, and, ne } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) return [] as Array<any>;
-      const rows = await db.select().from(leads).where(
-        and(eq(leads.ownerId, ctx.user.id), ne(leads.source, 'healthcheck')),
-      );
-      const { leadFollowUpState, leadLastActivityMs } = await import('../shared/followUp');
-      const nowMs = Date.now();
-      return rows
-        .map(l => ({ lead: l, fu: leadFollowUpState(l, nowMs) }))
-        .filter(x => x.fu.needs)
-        .map(x => ({ ...x.lead, followUpReason: x.fu.reason }))
-        // Overdue (has a date that passed) before idle; within each, oldest first.
-        .sort((a, b) => {
-          if (a.followUpReason !== b.followUpReason) return a.followUpReason === 'overdue' ? -1 : 1;
-          const ka = a.followUpDate ? new Date(a.followUpDate).getTime() : (leadLastActivityMs(a) ?? 0);
-          const kb = b.followUpDate ? new Date(b.followUpDate).getTime() : (leadLastActivityMs(b) ?? 0);
-          return ka - kb;
-        });
-    }),
-    // Owner-triggered one-tap follow-up: email the enquirer a friendly nudge
-    // (status-aware default, or a custom message) via the venue's own SMTP, and
-    // schedule the next follow-up a week out so this lead leaves the
-    // "needs follow-up" list. Same SMTP rules as the payment emails.
-    sendFollowUp: protectedProcedure
-      .input(z.object({ leadId: z.number(), message: z.string().max(2000).optional() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { leads, venueSettings } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'DB not available' });
-        const [lead] = await db.select().from(leads)
-          .where(and(eq(leads.id, input.leadId), eq(leads.ownerId, ctx.user.id)));
-        if (!lead) throw new TRPCError({ code: 'NOT_FOUND', message: 'Enquiry not found' });
-        if (!lead.email) return { sent: false as const, reason: 'no_client_email' as const };
-        const { buildVenueMailer } = await import('./paymentsEmail');
-        const mailer = await buildVenueMailer(ctx.user.id);
-        if (!mailer) return { sent: false as const, reason: 'smtp_not_configured' as const };
-        const [vs] = await db.select({ name: venueSettings.name, primaryColor: venueSettings.primaryColor, notificationEmail: venueSettings.notificationEmail })
-          .from(venueSettings).where(eq(venueSettings.ownerId, ctx.user.id)).limit(1);
-        const venueName = String(vs?.name ?? mailer.fromName);
-        const accent = (vs?.primaryColor && /^#[0-9a-fA-F]{6}$/.test(vs.primaryColor)) ? vs.primaryColor : '#2D4A3E';
-        const clientName = [lead.firstName, lead.lastName].filter(Boolean).join(' ') || 'there';
-        // Status-aware default wording, or the custom message (clientEmails.ts).
-        const { buildOneTapFollowUpEmail } = await import('./clientEmails');
-        const { subject, html, text } = buildOneTapFollowUpEmail({
-          firstName: lead.firstName, venueName, accent, status: lead.status, message: input.message,
-        });
-        const { leadMailHeaders, recordLeadMessage } = await import('./inbox');
-        const threadHeaders = leadMailHeaders(mailer.venue, { leadId: lead.id, fromEmail: mailer.fromEmail, replyTo: mailer.fromEmail });
-        // BCC the venue's notification inbox, same as email.send, so the
-        // owner keeps a copy of every client email that goes out.
-        const bcc = (vs?.notificationEmail || mailer.fromEmail).split(/[,;]+/).map(s => s.trim()).filter(Boolean);
-        try {
-          await mailer.transporter.sendMail({
-            from: `"${mailer.fromName}" <${mailer.fromEmail}>`,
-            to: `"${clientName}" <${lead.email}>`,
-            bcc,
-            subject, html, text,
-            ...threadHeaders,
-          });
-        } catch (err) {
-          console.error('[leads.sendFollowUp] send failed', err);
-          return { sent: false as const, reason: 'send_failed' as const };
-        }
-        await recordLeadMessage({
-          ownerId: ctx.user.id, leadId: lead.id, direction: 'out',
-          fromEmail: mailer.fromEmail, fromName: mailer.fromName, toEmail: lead.email,
-          subject, bodyText: text, messageId: threadHeaders.messageId,
-        });
-        // Push the next follow-up out a week so this lead clears the list.
-        const nextFollowUp = new Date(Date.now() + 7 * 86_400_000);
-        await db.update(leads)
-          .set({ followUpDate: nextFollowUp })
-          .where(and(eq(leads.id, input.leadId), eq(leads.ownerId, ctx.user.id)));
-        { const { trySyncFollowUpTask } = await import('./followUpTask'); await trySyncFollowUpTask(ctx.user.id, input.leadId); }
-        await recordVenueReply(ctx.user.id, input.leadId, { via: 'email', emailedClient: true });
-        // Log it on the timeline (this also bumps lastActivityAt, so the lead
-        // stops reading as "gone quiet").
-        await addLeadActivity({
-          leadId: input.leadId,
-          ownerId: ctx.user.id,
-          type: 'email',
-          content: `Follow-up email sent to ${lead.email}\n\nSubject: ${subject}\n\n${text}`,
-        });
-        // Same rule as replying from the compose modal: a "new" lead you've
-        // emailed is now contacted.
-        let statusAdvanced = false;
-        if (lead.status === 'new') {
-          await updateLeadStatus(input.leadId, ctx.user.id, 'contacted');
-          await addLeadActivity({
-            leadId: input.leadId,
-            ownerId: ctx.user.id,
-            type: 'status_change',
-            content: 'Status auto-advanced to contacted after follow-up email.',
-          });
-          statusAdvanced = true;
-          const { onLeadStatusChanged } = await import('./automatedTasks');
-          await onLeadStatusChanged(ctx.user.id, input.leadId, 'new', 'contacted');
-        }
-        return { sent: true as const, to: lead.email, nextFollowUp, statusAdvanced };
-      }),
-    // Returns leads with a followUpDate in the given month (for calendar display)
-    followUpsByMonth: protectedProcedure
-      .input(z.object({ year: z.number(), month: z.number() }))
-      .query(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { leads } = await import('../drizzle/schema');
-        const { eq, and, gte, lt, isNotNull, ne } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) return [];
-        const start = new Date(input.year, input.month - 1, 1);
-        const end = new Date(input.year, input.month, 1);
-        return db.select().from(leads).where(
-          and(
-            eq(leads.ownerId, ctx.user.id),
-            ne(leads.source, 'healthcheck'),
-            isNotNull(leads.followUpDate),
-            gte(leads.followUpDate, start),
-            lt(leads.followUpDate, end),
-          )
-        ).orderBy(leads.followUpDate);
-      }),
     // Leads with eventDate in a given month (for calendar)
     eventsByMonth: protectedProcedure
       .input(z.object({ year: z.number(), month: z.number() }))
@@ -1812,6 +1594,14 @@ export const appRouter = router({
         const { resolveTemplateLinks } = await import('./leadRetention');
         const links = await resolveTemplateLinks(ctx.user.id, lead);
         return { ...links, holdUntil: links.holdUntil ? links.holdUntil.toISOString() : null };
+      }),
+    // The enquiry list's quick reply: the links above plus whether the
+    // enquiry's date is free (server/quickReply.ts). "leads.get" keeps staff out.
+    getQuickReplyContext: protectedProcedure
+      .input(z.object({ leadId: z.number() }))
+      .query(async ({ input, ctx }) => {
+        const { getQuickReplyContext } = await import('./quickReply');
+        return getQuickReplyContext(ctx.user.id, input.leadId);
       }),
     // Past enquiries and bookings from the same client (email or phone).
     getClientHistory: protectedProcedure
@@ -2001,35 +1791,14 @@ export const appRouter = router({
         status: z.string().optional(),
         source: z.string().optional(),
         internalNotes: z.string().optional(),
+        // The space column (Enquiries › Import): the enquiry's space, not its company.
+        spaceName: z.string().max(200).optional(),
       })).min(1).max(500))
       .mutation(async ({ input, ctx }) => {
-        const { createLead } = await import('./db');
-        let imported = 0;
-        const errors: string[] = [];
-        for (const row of input) {
-          try {
-            await createLead({
-              ownerId: ctx.user.id,
-              firstName: row.firstName,
-              lastName: row.lastName,
-              email: row.email ?? '',
-              phone: row.phone,
-              company: row.company,
-              eventType: row.eventType,
-              eventDate: row.eventDate ? new Date(row.eventDate) : undefined,
-              guestCount: row.guestCount,
-              budget: row.budget?.toString() as any,
-              message: row.message,
-              internalNotes: row.internalNotes,
-              source: row.source ?? "csv_import",
-              status: row.status ?? "new",
-            });
-            imported++;
-          } catch (err: any) {
-            errors.push(`Row ${imported + errors.length + 1}: ${err?.message ?? 'Unknown error'}`);
-          }
-        }
-        return { imported, errors };
+        // Confirmed rows become real events, as "Add enquiry as Confirmed" does
+        // (server/csvImport.ts).
+        const { importLeads } = await import('./csvImport');
+        return importLeads(ctx.user.id, input);
       }),
 
     bulkDelete: protectedProcedure
@@ -2136,10 +1905,11 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         // Also fetch venue settings for branding. Anyone with a proposal token
         // can reach this, so the page gets the public fields only.
         const venue = await getVenueSettings(proposal.ownerId);
-        // Internal notes are staff-only; never hand them to the client.
-        const { internalNotes: _internal, ...publicProposal } = proposal;
+        // Internal notes are staff-only; never hand them to the client. The
+        // saved package menus reach the page as `menus` below.
+        const { internalNotes: _internal, packageMenus: _savedMenus, ...publicProposal } = proposal;
         const { proposalMenus } = await import('./proposalMenus');
-        const menus = await proposalMenus(proposal.ownerId, proposal.lineItems);
+        const menus = await proposalMenus(proposal.ownerId, proposal.lineItems, proposal.packageMenus);
         const { listProposalPhotos } = await import('./proposalPhotos');
         const photos = await listProposalPhotos(proposal.id);
 
@@ -2287,7 +2057,27 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         if (before.expiresAt && new Date(before.expiresAt).getTime() < Date.now()) {
           throw new TRPCError({ code: 'BAD_REQUEST', message: "This proposal's expiry date has passed. Set a new one before sending, or the client won't be able to accept it." });
         }
-        await updateProposal(input.id, ctx.user.id, { status: "sent", sentAt: new Date() });
+        {
+          // What goes out is saved with it: each menu package line keeps the
+          // package it stands for and what it shows now, so later changes in
+          // Settings don't change what the client was sent. Sending again
+          // refreshes those copies from the same packages. Under the package
+          // lock, so a package being saved at the same moment goes wholly
+          // before or after.
+          const { getDb } = await import('./db');
+          const { proposals: proposalsTable } = await import('../drizzle/schema');
+          const { eq, and } = await import('drizzle-orm');
+          const { lockPackages } = await import('./menuPackages');
+          const { keepProposalMenus } = await import('./proposalMenus');
+          const db = await getDb();
+          if (!db) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Database not available' });
+          await db.transaction(async (tx) => {
+            await lockPackages(tx, ctx.user.id);
+            await tx.update(proposalsTable).set({ status: "sent", sentAt: new Date() })
+              .where(and(eq(proposalsTable.id, input.id), eq(proposalsTable.ownerId, ctx.user.id)));
+            await keepProposalMenus(tx, ctx.user.id, input.id, { refresh: true });
+          });
+        }
         const proposal = await getProposalById(input.id, ctx.user.id);
         let emailSent = false;
         let emailedTo: string | null = null;
@@ -2348,7 +2138,8 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
                   db.select().from(venueSettings).where(eq(venueSettings.ownerId, ctx.user.id)).limit(1).then(r => r[0]),
                   db.select({ firstName: leads.firstName, lastName: leads.lastName, email: leads.email }).from(leads).where(eq(leads.id, proposal.leadId)).limit(1).then(r => r[0]),
                 ]);
-                const smtpReady = !!(vs?.smtpHost && vs?.smtpUser && vs?.smtpPass);
+                const smtpPass = mailPassword(vs, 'smtp');
+                const smtpReady = !!(vs?.smtpHost && vs?.smtpUser && smtpPass);
                 if (!smtpReady) {
                   emailStatus = 'not_configured';
                 } else if (!lead?.email) {
@@ -2362,7 +2153,7 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
                     const transporter = nodemailer.default.createTransport({
                       host: vs!.smtpHost!, port: vs!.smtpPort ?? 587,
                       secure: (vs!.smtpSecure ?? 0) === 1 || (vs!.smtpPort ?? 587) === 465,
-                      auth: { user: vs!.smtpUser!, pass: vs!.smtpPass! },
+                      auth: { user: vs!.smtpUser!, pass: smtpPass! },
                       tls: smtpTls(),
                       ...SMTP_TIMEOUTS,
                     });
@@ -2472,9 +2263,13 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         // "" clears the expiry; a YYYY-MM-DD date runs to the end of that NZ day.
         expiresAt: z.string().optional(),
         menuChoice: z.boolean().optional(),
+        // Which menu package each package line was ticked for in the builder.
+        // On a proposal that has gone out, a line ticked for a different
+        // package than it was sent with is saved with that package.
+        packagePicks: z.array(z.object({ line: z.string().max(600), packageId: z.number().int() })).max(100).optional(),
       }))
       .mutation(async ({ input, ctx }) => {
-        const { id, lineItems, eventDate, expiresAt, subtotalNzd: _subtotal, taxPercent, taxNzd: _tax, totalNzd: _total, depositPercent, depositNzd: _deposit, ...rest } = input;
+        const { id, lineItems, eventDate, expiresAt, packagePicks, subtotalNzd: _subtotal, taxPercent, taxNzd: _tax, totalNzd: _total, depositPercent, depositNzd: _deposit, ...rest } = input;
         const existing = await getProposalById(id, ctx.user.id);
         if (!existing) throw new TRPCError({ code: 'NOT_FOUND', message: 'Proposal not found' });
         // The client answered this version — it stays exactly as they saw it.
@@ -2516,6 +2311,15 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
             depositNzd: money.deposit.toString() as any,
           } : {}),
         });
+        // A proposal that has gone out shows saved changes straight away:
+        // package lines added now are saved with what they show now, and
+        // ones taken off lose their copy (see proposalMenus.ts).
+        if (existing.status !== 'draft' && (lineItems || packagePicks)) {
+          const { getDb } = await import('./db');
+          const { keepProposalMenus } = await import('./proposalMenus');
+          const db = await getDb();
+          if (db) await db.transaction(async (tx) => keepProposalMenus(tx, ctx.user.id, id, { picks: packagePicks }));
+        }
         return { success: true };
       }),
 
@@ -2559,14 +2363,22 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         const existing = await db.select().from(proposalDrinks)
           .where(and(eq(proposalDrinks.proposalId, input.proposalId), eq(proposalDrinks.ownerId, ctx.user.id)))
           .limit(1);
+        // Bar Franco's built-in drinks and Shared Franco dishes are only
+        // offered in its own workspace. Another venue keeps what is already
+        // on the proposal (so it still shows what was sold) but can't add
+        // new ones (shared/builtInMenus.ts).
+        const { allowedBuiltInKeys } = await import('../shared/builtInMenus');
+        const ownMenus = isPlatformOwner(ctx.user);
+        const selectedDrinks = allowedBuiltInKeys(input.selectedDrinks, existing[0]?.selectedDrinks as string[] | null, ownMenus);
+        const selectedSampleItems = allowedBuiltInKeys(input.selectedSampleItems ?? [], existing[0]?.selectedSampleItems as string[] | null, ownMenus);
         if (existing.length > 0) {
           await db.update(proposalDrinks)
             .set({
               barOption: input.barOption,
               tabAmount: input.tabAmount?.toString() as any,
-              selectedDrinks: input.selectedDrinks,
+              selectedDrinks,
               customDrinks: input.customDrinks,
-              selectedSampleItems: input.selectedSampleItems ?? [],
+              selectedSampleItems,
             })
             .where(eq(proposalDrinks.proposalId, input.proposalId));
         } else {
@@ -2575,9 +2387,9 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
             ownerId: ctx.user.id,
             barOption: input.barOption,
             tabAmount: input.tabAmount?.toString() as any,
-            selectedDrinks: input.selectedDrinks,
+            selectedDrinks,
             customDrinks: input.customDrinks,
-            selectedSampleItems: input.selectedSampleItems ?? [],
+            selectedSampleItems,
           });
         }
         return { success: true };
@@ -2772,96 +2584,10 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         if (!lead.eventDate) {
           throw new TRPCError({ code: 'PRECONDITION_FAILED', message: EVENT_DATE_REQUIRED });
         }
-        const created = await createBooking({
-          ownerId: ctx.user.id,
-          leadId: input.leadId,
-          firstName: lead.firstName,
-          lastName: lead.lastName ?? undefined,
-          email: lead.email,
-          eventType: lead.eventType ?? undefined,
-          eventDate: lead.eventDate,
-          eventEndDate: lead.eventEndDate ?? undefined,
-          guestCount: lead.guestCount ?? undefined,
-          spaceName: lead.spaceName,
-          status: lead.status === 'finished' ? 'finished' : 'confirmed',
-        } as any);
-        // A run sheet already started from the enquiry belongs to this event.
-        if (created) {
-          const { linkLeadRunsheets } = await import('./runsheetLinks');
-          await linkLeadRunsheets(null, ctx.user.id, input.leadId, (created as any).id);
-        }
-        // A lead added straight in as Confirmed lands here (no status change
-        // fired the rule). Keyed by lead, so a lead already confirmed via
-        // updateStatus doesn't get the task twice. Past events (legacy rows
-        // backfilled on open) are skipped.
-        const eventAhead = !lead.eventDate || new Date(lead.eventDate).getTime() >= Date.now() - 86_400_000;
-        if (created && lead.status !== 'finished' && eventAhead) {
-          const { fireTaskRules } = await import('./automatedTasks');
-          await fireTaskRules(ctx.user.id, { trigger: 'on_booking_confirmed', leadId: input.leadId, bookingId: (created as any).id });
-        }
+        const { createEventForLead } = await import('./leadEvent');
+        const created = await createEventForLead(ctx.user.id, lead);
         return created;
       })),
-
-    /**
-     * Bookings whose event ended ≥2 days ago and have no actualSpend recorded
-     * yet — surfaced as a prompt on the Overview so the user records what was
-     * actually spent. Dismissible per-booking via spendPromptDismissedAt.
-     */
-    pendingSpend: protectedProcedure.query(async ({ ctx }) => {
-      const { getDb } = await import('./db');
-      const { bookings } = await import('../drizzle/schema');
-      const { eq, inArray, and, isNull, lte, or, sql } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) return [];
-      const cutoff = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
-      const rows = await db.select().from(bookings).where(and(
-        eq(bookings.ownerId, ctx.user.id),
-        inArray(bookings.status, ['confirmed', 'finished']),
-        isNull(bookings.actualSpend),
-        isNull(bookings.spendPromptDismissedAt),
-        // event finished — use eventEndDate if set, otherwise eventDate
-        or(
-          and(sql`${bookings.eventEndDate} IS NOT NULL`, lte(bookings.eventEndDate, cutoff)),
-          and(isNull(bookings.eventEndDate), lte(bookings.eventDate, cutoff)),
-        )!,
-      ));
-      // newest events first
-      rows.sort((a: any, b: any) => +new Date(b.eventDate) - +new Date(a.eventDate));
-      return rows.slice(0, 10);
-    }),
-
-    recordActualSpend: protectedProcedure
-      .input(z.object({
-        id: z.number(),
-        actualSpend: z.number().nullable(),
-        actualSpendNotes: z.string().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { bookings } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.update(bookings).set({
-          actualSpend: input.actualSpend !== null ? String(input.actualSpend) : null,
-          actualSpendNotes: input.actualSpendNotes ?? null,
-          actualSpendRecordedAt: new Date(),
-        }).where(and(eq(bookings.id, input.id), eq(bookings.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-
-    dismissSpendPrompt: protectedProcedure
-      .input(z.object({ id: z.number() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { bookings } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.update(bookings).set({ spendPromptDismissedAt: new Date() })
-          .where(and(eq(bookings.id, input.id), eq(bookings.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
 
     /** Mint (or return existing) public token used as the live event-pack URL. */
     getOrCreateBeoToken: protectedProcedure
@@ -3300,295 +3026,186 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
 
   // ─── Menu Packages & Items ────────────────────────────────────────────────
   menu: router({
-    // List all packages for the owner
-    listPackages: protectedProcedure.query(async ({ ctx }) => {
-      const { getDb } = await import('./db');
-      const { menuPackages } = await import('../drizzle/schema');
-      const { eq, asc } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) return [];
-      return db.select().from(menuPackages)
-        .where(eq(menuPackages.ownerId, ctx.user.id))
-        .orderBy(asc(menuPackages.type), asc(menuPackages.name));
-    }),
-    // List items for a specific package
-    listItems: protectedProcedure
-      .input(z.object({ packageId: z.number() }))
-      .query(async ({ input, ctx }) => {
+    // List the owner's packages. Deleted (archived) ones are left out unless
+    // asked for: the proposal builder needs them to recognise a package that
+    // is already on an older proposal.
+    listPackages: protectedProcedure
+      .input(z.object({ includeArchived: z.boolean().optional() }).optional())
+      .query(async ({ ctx, input }) => {
         const { getDb } = await import('./db');
-        const { menuItems } = await import('../drizzle/schema');
-        const { eq, and, asc } = await import('drizzle-orm');
+        const { menuPackages } = await import('../drizzle/schema');
+        const { eq, asc, and, isNull } = await import('drizzle-orm');
         const db = await getDb();
         if (!db) return [];
-        return db.select().from(menuItems)
-          .where(and(eq(menuItems.packageId, input.packageId), eq(menuItems.ownerId, ctx.user.id)))
-          .orderBy(asc(menuItems.sortOrder), asc(menuItems.id));
+        const where = input?.includeArchived
+          ? eq(menuPackages.ownerId, ctx.user.id)
+          : and(eq(menuPackages.ownerId, ctx.user.id), isNull(menuPackages.archivedAt));
+        return db.select().from(menuPackages)
+          .where(where)
+          .orderBy(asc(menuPackages.type), asc(menuPackages.name));
+      }),
+    // One package for the editor: the catalogue items picked for it and how
+    // many proposals already have it (they keep the name they were sent with).
+    getPackage: protectedProcedure
+      .input(z.object({ id: z.number() }))
+      .query(async ({ ctx, input }) => {
+        const { getDb } = await import('./db');
+        const { menuPackages } = await import('../drizzle/schema');
+        const { eq, and, isNull } = await import('drizzle-orm');
+        const db = await getDb();
+        if (!db) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Database not available' });
+        const [pkg] = await db.select().from(menuPackages)
+          .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id), isNull(menuPackages.archivedAt))).limit(1);
+        if (!pkg) throw new TRPCError({ code: 'NOT_FOUND', message: 'Menu package not found' });
+        const { packageItems, proposalsUsingPackage } = await import('./menuPackages');
+        const items = await packageItems(db, ctx.user.id, pkg.id);
+        return {
+          ...pkg,
+          // Still in the catalogue; `items` also lists ones deleted from it
+          // since, so the editor can show them to untick.
+          catalogueItemIds: items.filter(i => i.inCatalogue).map(i => i.catalogueItemId),
+          items,
+          proposalCount: await proposalsUsingPackage(db, ctx.user.id, pkg),
+        };
       }),
     // Create a package
     createPackage: protectedProcedure
       .input(z.object({
-        name: z.string().min(1),
-        description: z.string().optional(),
+        name: z.string().trim().min(1).max(255),
+        description: z.string().max(2000).optional(),
         type: z.enum(['food', 'beverages', 'food_and_beverages']),
-        pricePerHead: z.number().optional(),
+        // A number, or the price as typed ("$80", "1,200"), tidied and
+        // checked as the Settings form does (shared/menuPackageForm.ts).
+        pricePerHead: z.union([z.number().min(0).max(100000), z.string().max(40)]).optional(),
         customPriceLabel: z.string().max(120).optional(),
-        chefNotes: z.string().optional(),
+        chefNotes: z.string().max(20000).optional(),
         // PDF URL must come from /api/upload-pdf — same shape contract as
         // runsheet attachments so we can't be tricked into linking arbitrary URLs.
         pdfUrl: z.string().regex(/^\/uploads\/[A-Za-z0-9._-]+\.pdf$/).optional(),
         pdfName: z.string().max(255).optional(),
+        isActive: z.boolean().optional(),
+        // Menu & Catalogue items in the package (menu_category_items ids).
+        catalogueItemIds: z.array(z.number().int()).max(500).optional(),
       }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import('./db');
         const { menuPackages } = await import('../drizzle/schema');
+        const { menuPackageErrors, packagePrice } = await import('@shared/menuPackageForm');
+        const errors = menuPackageErrors({ name: input.name, pricePerHead: input.pricePerHead, description: input.description, chefNotes: input.chefNotes });
+        if (Object.keys(errors).length) throw new TRPCError({ code: 'BAD_REQUEST', message: Object.values(errors)[0] });
         const db = await getDb();
         if (!db) throw new Error('DB not available');
-        const [result] = await db.insert(menuPackages).values({
-          ownerId: ctx.user.id,
-          name: input.name,
-          description: input.description ?? null,
-          type: input.type,
-          pricePerHead: input.pricePerHead ? String(input.pricePerHead) : null,
-          customPriceLabel: input.customPriceLabel ?? null,
-          chefNotes: input.chefNotes ?? null,
-          pdfUrl: input.pdfUrl ?? null,
-          pdfName: input.pdfName ?? null,
-        }).returning({ id: menuPackages.id });
-        return { id: result.id };
+        const { syncPackageItems, lockPackages, assertPackageNameFree } = await import('./menuPackages');
+        const { keepSentProposalMenus } = await import('./proposalMenus');
+        const id = await db.transaction(async (tx) => {
+          await lockPackages(tx, ctx.user.id);
+          // Two live packages with one name would both claim the same proposals.
+          await assertPackageNameFree(tx, ctx.user.id, { type: input.type, name: input.name });
+          // Proposals that have gone out keep the package each line meant, so
+          // a new one under an old or deleted package's name can't take them over.
+          await keepSentProposalMenus(tx, ctx.user.id);
+          const [result] = await tx.insert(menuPackages).values({
+            ownerId: ctx.user.id,
+            name: input.name.trim(),
+            description: input.description?.trim() || null,
+            type: input.type,
+            pricePerHead: packagePrice(input.pricePerHead)?.toFixed(2) ?? null,
+            customPriceLabel: input.customPriceLabel ?? null,
+            chefNotes: input.chefNotes?.trim() ? input.chefNotes : null,
+            pdfUrl: input.pdfUrl ?? null,
+            pdfName: input.pdfName ?? null,
+            isActive: input.isActive ?? true,
+          }).returning({ id: menuPackages.id });
+          if (input.catalogueItemIds?.length) await syncPackageItems(tx, ctx.user.id, result.id, input.catalogueItemIds);
+          return result.id;
+        });
+        return { id };
       }),
-    // Update a package
+    // Update a package. A new name or kind is remembered (previousLines) so
+    // proposals that already have the package under its old name still match it.
     updatePackage: protectedProcedure
       .input(z.object({
         id: z.number(),
-        name: z.string().min(1).optional(),
-        description: z.string().optional(),
+        name: z.string().trim().min(1).max(255).optional(),
+        description: z.string().max(2000).optional(),
         type: z.enum(['food', 'beverages', 'food_and_beverages']).optional(),
-        pricePerHead: z.number().nullable().optional(),
+        pricePerHead: z.union([z.number().min(0).max(100000), z.string().max(40)]).nullable().optional(),
         customPriceLabel: z.string().max(120).nullable().optional(),
-        chefNotes: z.string().nullable().optional(),
+        chefNotes: z.string().max(20000).nullable().optional(),
         pdfUrl: z.string().regex(/^\/uploads\/[A-Za-z0-9._-]+\.pdf$/).nullable().optional(),
         pdfName: z.string().max(255).nullable().optional(),
         isActive: z.boolean().optional(),
+        catalogueItemIds: z.array(z.number().int()).max(500).optional(),
       }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import('./db');
         const { menuPackages } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
+        const { eq, and, isNull } = await import('drizzle-orm');
+        const { menuPackageErrors, packagePrice } = await import('@shared/menuPackageForm');
+        const { previousLinesAfterEdit, packageLineDescription } = await import('@shared/proposalPackages');
+        // Only the fields sent are checked (a name left out keeps the saved one).
+        const { name: nameError, ...otherErrors } = menuPackageErrors({ name: input.name, pricePerHead: input.pricePerHead ?? undefined, description: input.description, chefNotes: input.chefNotes });
+        const problem = (input.name !== undefined ? nameError : undefined) ?? Object.values(otherErrors)[0];
+        if (problem) throw new TRPCError({ code: 'BAD_REQUEST', message: problem });
         const db = await getDb();
         if (!db) throw new Error('DB not available');
-        const updates: Record<string, unknown> = {};
-        if (input.name !== undefined) updates.name = input.name;
-        if (input.description !== undefined) updates.description = input.description;
-        if (input.type !== undefined) updates.type = input.type;
-        if (input.pricePerHead !== undefined) updates.pricePerHead = input.pricePerHead !== null ? String(input.pricePerHead) : null;
-        if (input.customPriceLabel !== undefined) updates.customPriceLabel = input.customPriceLabel;
-        if (input.chefNotes !== undefined) updates.chefNotes = input.chefNotes;
-        if (input.pdfUrl !== undefined) updates.pdfUrl = input.pdfUrl;
-        if (input.pdfName !== undefined) updates.pdfName = input.pdfName;
-        if (input.isActive !== undefined) updates.isActive = input.isActive;
-        await db.update(menuPackages).set(updates).where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id)));
+        const { syncPackageItems, lockPackages, assertPackageNameFree } = await import('./menuPackages');
+        const { keepSentProposalMenus } = await import('./proposalMenus');
+        await db.transaction(async (tx) => {
+          await lockPackages(tx, ctx.user.id);
+          const [before] = await tx.select().from(menuPackages)
+            .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id), isNull(menuPackages.archivedAt)))
+            .for('update').limit(1);
+          if (!before) throw new TRPCError({ code: 'NOT_FOUND', message: 'Menu package not found' });
+          // Proposals already sent keep the description and menu they went out with.
+          await keepSentProposalMenus(tx, ctx.user.id);
+          const updates: Record<string, unknown> = { updatedAt: new Date() };
+          if (input.name !== undefined) updates.name = input.name.trim();
+          if (input.description !== undefined) updates.description = input.description.trim() || null;
+          if (input.type !== undefined) updates.type = input.type;
+          // Null or blank clears the price.
+          if (input.pricePerHead !== undefined) updates.pricePerHead = packagePrice(input.pricePerHead)?.toFixed(2) ?? null;
+          if (input.customPriceLabel !== undefined) updates.customPriceLabel = input.customPriceLabel;
+          if (input.chefNotes !== undefined) updates.chefNotes = input.chefNotes?.trim() ? input.chefNotes : null;
+          if (input.pdfUrl !== undefined) updates.pdfUrl = input.pdfUrl;
+          if (input.pdfName !== undefined) updates.pdfName = input.pdfName;
+          if (input.isActive !== undefined) updates.isActive = input.isActive;
+          const after = { name: (updates.name as string | undefined) ?? before.name, type: (updates.type as string | undefined) ?? before.type };
+          if (packageLineDescription(after) !== packageLineDescription(before)) {
+            // Only a change of name or kind is checked, so a package saved
+            // twice under one name before this check can still be edited.
+            await assertPackageNameFree(tx, ctx.user.id, { id: before.id, ...after });
+            updates.previousLines = previousLinesAfterEdit(before, after);
+          }
+          await tx.update(menuPackages).set(updates).where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id)));
+          if (input.catalogueItemIds) await syncPackageItems(tx, ctx.user.id, input.id, input.catalogueItemIds);
+        });
         return { success: true };
       }),
-    // Delete a package
+    // Delete a package: it leaves Settings and new proposals, but the row and
+    // its items are kept, so proposals and BEOs that already have it still
+    // show it as sold.
     deletePackage: protectedProcedure
       .input(z.object({ id: z.number() }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import('./db');
-        const { menuPackages, menuItems } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
+        const { menuPackages } = await import('../drizzle/schema');
+        const { eq, and, isNull } = await import('drizzle-orm');
         const db = await getDb();
         if (!db) throw new Error('DB not available');
-        await db.delete(menuItems).where(and(eq(menuItems.packageId, input.id), eq(menuItems.ownerId, ctx.user.id)));
-        await db.delete(menuPackages).where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-    // Add an item to a package
-    addItem: protectedProcedure
-      .input(z.object({
-        packageId: z.number(),
-        name: z.string().min(1),
-        description: z.string().optional(),
-        dietaryNotes: z.string().optional(),
-        category: z.string().optional(),
-        portionSize: z.string().optional(),
-        sortOrder: z.number().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const { assertAllOwned } = await import('./ownership');
-        await assertAllOwned({ menuPackage: input.packageId }, ctx.user.id);
-        const { getDb } = await import('./db');
-        const { menuItems } = await import('../drizzle/schema');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const [result] = await db.insert(menuItems).values({
-          packageId: input.packageId,
-          ownerId: ctx.user.id,
-          name: input.name,
-          description: input.description ?? null,
-          dietaryNotes: input.dietaryNotes ?? null,
-          category: input.category ?? null,
-          portionSize: input.portionSize ?? null,
-          sortOrder: input.sortOrder ?? 0,
-        }).returning({ id: menuItems.id });
-        return { id: result.id };
-      }),
-    // Update an item
-    updateItem: protectedProcedure
-      .input(z.object({
-        id: z.number(),
-        name: z.string().min(1).optional(),
-        description: z.string().optional(),
-        dietaryNotes: z.string().optional(),
-        category: z.string().optional(),
-        portionSize: z.string().optional(),
-        sortOrder: z.number().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { menuItems } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const updates: Record<string, unknown> = {};
-        if (input.name !== undefined) updates.name = input.name;
-        if (input.description !== undefined) updates.description = input.description;
-        if (input.dietaryNotes !== undefined) updates.dietaryNotes = input.dietaryNotes;
-        if (input.category !== undefined) updates.category = input.category;
-        if (input.portionSize !== undefined) updates.portionSize = input.portionSize;
-        if (input.sortOrder !== undefined) updates.sortOrder = input.sortOrder;
-        await db.update(menuItems).set(updates).where(and(eq(menuItems.id, input.id), eq(menuItems.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-    // Delete an item
-    deleteItem: protectedProcedure
-      .input(z.object({ id: z.number() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { menuItems } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.delete(menuItems).where(and(eq(menuItems.id, input.id), eq(menuItems.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-    // Bulk update or delete multiple items at once. Each entry may include any
-    // subset of editable fields; `delete: true` removes the item entirely.
-    // Used by the Settings → Menu UI for select-multiple bulk actions.
-    bulkUpdateItems: protectedProcedure
-      .input(z.object({
-        items: z.array(z.object({
-          id: z.number(),
-          delete: z.boolean().optional(),
-          name: z.string().optional(),
-          description: z.string().optional(),
-          dietaryNotes: z.string().optional(),
-          category: z.string().optional(),
-          portionSize: z.string().optional(),
-          sortOrder: z.number().optional(),
-        })).min(1).max(500),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { menuItems } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        let updated = 0;
-        let deleted = 0;
-        for (const it of input.items) {
-          const guard = and(eq(menuItems.id, it.id), eq(menuItems.ownerId, ctx.user.id));
-          if (it.delete) {
-            await db.delete(menuItems).where(guard);
-            deleted++;
-            continue;
-          }
-          const updates: Record<string, unknown> = {};
-          if (it.name !== undefined) updates.name = it.name;
-          if (it.description !== undefined) updates.description = it.description;
-          if (it.dietaryNotes !== undefined) updates.dietaryNotes = it.dietaryNotes;
-          if (it.category !== undefined) updates.category = it.category;
-          if (it.portionSize !== undefined) updates.portionSize = it.portionSize;
-          if (it.sortOrder !== undefined) updates.sortOrder = it.sortOrder;
-          if (Object.keys(updates).length === 0) continue;
-          await db.update(menuItems).set(updates).where(guard);
-          updated++;
-        }
-        return { success: true, updated, deleted };
-      }),
-  }),
-  // ─── Bar Menu Items ──────────────────────────────────────────────────────
-  barMenu: router({
-    list: protectedProcedure.query(async ({ ctx }) => {
-      const { getDb } = await import('./db');
-      const { barMenuItems } = await import('../drizzle/schema');
-      const { eq, asc } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) return [];
-      return db.select().from(barMenuItems).where(eq(barMenuItems.ownerId, ctx.user.id)).orderBy(asc(barMenuItems.sortOrder), asc(barMenuItems.name));
-    }),
-    add: protectedProcedure
-      .input(z.object({
-        category: z.string().min(1).default('General'),
-        name: z.string().min(1),
-        description: z.string().optional(),
-        pricePerUnit: z.number().optional(),
-        unit: z.string().optional(),
-        sortOrder: z.number().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { barMenuItems } = await import('../drizzle/schema');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const [result] = await db.insert(barMenuItems).values({
-          ownerId: ctx.user.id,
-          category: input.category,
-          name: input.name,
-          description: input.description ?? null,
-          pricePerUnit: input.pricePerUnit != null ? String(input.pricePerUnit) : null,
-          unit: input.unit ?? 'per drink',
-          sortOrder: input.sortOrder ?? 0,
-          createdAt: Date.now(),
-        }).returning({ id: barMenuItems.id });
-        return { id: result.id };
-      }),
-    update: protectedProcedure
-      .input(z.object({
-        id: z.number(),
-        category: z.string().optional(),
-        name: z.string().optional(),
-        description: z.string().optional(),
-        pricePerUnit: z.number().nullable().optional(),
-        unit: z.string().optional(),
-        isActive: z.boolean().optional(),
-        sortOrder: z.number().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { barMenuItems } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const updates: Record<string, unknown> = {};
-        if (input.category !== undefined) updates.category = input.category;
-        if (input.name !== undefined) updates.name = input.name;
-        if (input.description !== undefined) updates.description = input.description;
-        if (input.pricePerUnit !== undefined) updates.pricePerUnit = input.pricePerUnit != null ? String(input.pricePerUnit) : null;
-        if (input.unit !== undefined) updates.unit = input.unit;
-        if (input.isActive !== undefined) updates.isActive = input.isActive;
-        if (input.sortOrder !== undefined) updates.sortOrder = input.sortOrder;
-        await db.update(barMenuItems).set(updates).where(and(eq(barMenuItems.id, input.id), eq(barMenuItems.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-    delete: protectedProcedure
-      .input(z.object({ id: z.number() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { barMenuItems } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.delete(barMenuItems).where(and(eq(barMenuItems.id, input.id), eq(barMenuItems.ownerId, ctx.user.id)));
+        const { lockPackages } = await import('./menuPackages');
+        const { keepSentProposalMenus } = await import('./proposalMenus');
+        await db.transaction(async (tx) => {
+          await lockPackages(tx, ctx.user.id);
+          const [pkg] = await tx.select({ id: menuPackages.id }).from(menuPackages)
+            .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id), isNull(menuPackages.archivedAt)))
+            .for('update').limit(1);
+          if (!pkg) throw new TRPCError({ code: 'NOT_FOUND', message: 'Menu package not found' });
+          // Proposals that have gone out keep it, as sent.
+          await keepSentProposalMenus(tx, ctx.user.id);
+          await tx.update(menuPackages).set({ archivedAt: new Date(), isActive: false, updatedAt: new Date() })
+            .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id)));
+        });
         return { success: true };
       }),
   }),
@@ -3636,6 +3253,11 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         // "Reply" button): the Message-ID being answered, and its chain.
         inReplyTo: z.string().max(500).regex(/^<[^<>\s]+>$/).optional(),
         references: z.array(z.string().max(500).regex(/^<[^<>\s]+>$/)).max(30).optional(),
+        // Sent by the enquiry list's quick reply, which fills a template and
+        // sends without the full composer: refused if a {{placeholder}} or a
+        // [ … ] cue is still in it. Ordinary composer emails aren't checked,
+        // as they may mean their brackets.
+        quickReply: z.boolean().optional(),
       }))
       .mutation(async ({ input, ctx }) => {
         // Block ephemeral team-link sessions (which mark isTeamMember=true),
@@ -3643,6 +3265,11 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         // created via Settings → Team, which resolve to the workspace owner.
         if (ctx.isTeamMember && ctx.teamRole !== 'admin') {
           throw new Error('Team members cannot send emails. Contact your venue manager.');
+        }
+        if (input.quickReply) {
+          const { unfilledPlaceholder, unfilledPlaceholderProblem } = await import('@shared/unfilledCue');
+          const left = unfilledPlaceholder(`${input.subject}\n${input.body}`);
+          if (left) throw new TRPCError({ code: 'BAD_REQUEST', message: unfilledPlaceholderProblem(left) });
         }
         const { getDb } = await import('./db');
         const { venueSettings, bookings: bookingsTable } = await import('../drizzle/schema');
@@ -3653,15 +3280,17 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
 
         // Fetch SMTP settings for this venue owner
         const [settings] = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, ctx.user.id)).limit(1);
-        if (!settings?.smtpHost || !settings?.smtpUser || !settings?.smtpPass) {
-          throw new Error('SMTP not configured. Please add your email settings in Settings → Email.');
+        const smtpPass = mailPassword(settings, 'smtp');
+        if (!settings?.smtpHost || !settings?.smtpUser || !smtpPass) {
+          // Not a server fault: the venue hasn't connected its email yet.
+          throw new TRPCError({ code: 'PRECONDITION_FAILED', message: EMAIL_NOT_SET_UP });
         }
 
         const transporter = nodemailer.default.createTransport({
           host: settings.smtpHost,
           port: settings.smtpPort ?? 587,
           secure: (settings.smtpSecure ?? 0) === 1 || (settings.smtpPort ?? 587) === 465,
-          auth: { user: settings.smtpUser, pass: settings.smtpPass },
+          auth: { user: settings.smtpUser, pass: smtpPass },
           tls: smtpTls(),
           ...SMTP_TIMEOUTS,
         });
@@ -3978,389 +3607,6 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         };
       }),
 
-    /** Generate the weekly runsheet email HTML without sending it. */
-    previewWeekly: protectedProcedure
-      .input(z.object({
-        weekStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-        subject: z.string().optional(),
-        /** Override the intro paragraph shown under the header */
-        customIntro: z.string().optional(),
-        /** Append a "View live runsheet →" link to each event card */
-        includeStaffLinks: z.boolean().optional(),
-        /** Append a "Download BEO PDF →" link to each event card */
-        includeBeoLinks: z.boolean().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { venueSettings, bookings: bookingsTable, runsheets, runsheetItems, fnbItems: fnbItemsTable, staffPortalLinks } = await import('../drizzle/schema');
-        const { eq, and, gte, lte } = await import('drizzle-orm');
-        const cryptoMod = await import('crypto');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-
-        const [vs] = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, ctx.user.id)).limit(1);
-        const tz = vs?.timezone || 'Pacific/Auckland';
-        const weekStartDate = new Date(`${input.weekStart}T00:00:00`);
-        const weekEndDate = new Date(weekStartDate);
-        weekEndDate.setDate(weekEndDate.getDate() + 6);
-        weekEndDate.setHours(23, 59, 59, 999);
-
-        const allBookings = await db.select().from(bookingsTable)
-          .where(and(
-            eq(bookingsTable.ownerId, ctx.user.id),
-            gte(bookingsTable.eventDate, weekStartDate),
-            lte(bookingsTable.eventDate, weekEndDate),
-          ))
-          .orderBy(bookingsTable.eventDate);
-
-        if (!allBookings.length) throw new Error('No events found for that week.');
-
-        // Always use the production public base URL — never REPLIT_DEV_DOMAIN.
-        const baseUrl = (process.env.PUBLIC_BASE_URL ?? 'https://venueflowhq.com').replace(/\/$/, '');
-
-        const fmtDate = (d: Date) => new Intl.DateTimeFormat('en-NZ', { timeZone: tz, weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' }).format(d);
-        const fmtTime = (d: Date) => new Intl.DateTimeFormat('en-NZ', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: true }).format(d);
-
-        const byDay: Map<string, typeof allBookings> = new Map();
-        for (const b of allBookings) {
-          const d = b.eventDate instanceof Date ? b.eventDate : new Date(b.eventDate as any);
-          const dayKey = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
-          if (!byDay.has(dayKey)) byDay.set(dayKey, []);
-          byDay.get(dayKey)!.push(b);
-        }
-
-        let dayBlocksHtml = '';
-        for (const [dayKey, dayBookings] of Array.from(byDay.entries()).sort()) {
-          const dayDate = new Date(`${dayKey}T12:00:00`);
-          const dayLabel = fmtDate(dayDate);
-          let eventsHtml = '';
-          for (const booking of dayBookings) {
-            const bDate = booking.eventDate instanceof Date ? booking.eventDate : new Date(booking.eventDate as any);
-            const timeLabel = fmtTime(bDate);
-            const name = [booking.firstName, booking.lastName].filter(Boolean).join(' ') || 'Unnamed Event';
-            const guestCount = booking.guestCount ?? '—';
-            const space = booking.spaceName ?? '';
-            const eventType = booking.eventType ?? '';
-            const [sheet] = await db.select().from(runsheets)
-              .where(and(eq(runsheets.bookingId, booking.id), eq(runsheets.ownerId, ctx.user.id)))
-              .orderBy(runsheets.createdAt).limit(1);
-            let timelineHtml = '';
-            let fnbHtml = '';
-            if (sheet) {
-              const items = await db.select().from(runsheetItems).where(eq(runsheetItems.runsheetId, sheet.id)).orderBy(runsheetItems.sortOrder);
-              if (items.length) {
-                timelineHtml = `<tr><td colspan="2" style="padding:6px 0 2px;font-size:11px;font-weight:bold;letter-spacing:1.5px;text-transform:uppercase;color:#6b7280">TIMELINE</td></tr>` +
-                  items.map(it => {
-                    const t = it.time ? `<span style="font-family:monospace;color:#374151;min-width:48px;display:inline-block">${it.time}</span> ` : '';
-                    return `<tr><td style="padding:2px 0;font-size:13px;color:#374151" colspan="2">${t}${it.title ?? ''}${it.description ? `<span style="color:#6b7280"> — ${it.description}</span>` : ''}</td></tr>`;
-                  }).join('');
-              }
-              const fnb = await db.select().from(fnbItemsTable).where(and(eq(fnbItemsTable.runsheetId, sheet.id), eq(fnbItemsTable.ownerId, ctx.user.id)));
-              if (fnb.length) {
-                const foodItems = fnb.filter(f => (f.course ?? '') !== 'Drinks');
-                const drinkItems = fnb.filter(f => (f.course ?? '') === 'Drinks');
-                const renderFnbRows = (items: typeof fnb) => items.map(f =>
-                  `<tr><td style="padding:2px 0;font-size:13px;color:#374151">${f.qty && f.qty > 1 ? `${f.qty}× ` : ''}${f.dishName}${f.dietary ? ` <span style="font-size:11px;color:#d97706">[${f.dietary}]</span>` : ''}</td><td style="font-size:12px;color:#6b7280;text-align:right">${f.course ?? ''}</td></tr>`
-                ).join('');
-                if (foodItems.length) fnbHtml += `<tr><td colspan="2" style="padding:6px 0 2px;font-size:11px;font-weight:bold;letter-spacing:1.5px;text-transform:uppercase;color:#6b7280">FOOD</td></tr>` + renderFnbRows(foodItems);
-                if (drinkItems.length) fnbHtml += `<tr><td colspan="2" style="padding:6px 0 2px;font-size:11px;font-weight:bold;letter-spacing:1.5px;text-transform:uppercase;color:#6b7280">DRINKS</td></tr>` + renderFnbRows(drinkItems);
-              }
-            }
-            const metaRows = [
-              space && `<tr><td style="font-size:12px;color:#6b7280;padding:1px 0;width:80px">Space</td><td style="font-size:12px;color:#374151">${space}</td></tr>`,
-              eventType && `<tr><td style="font-size:12px;color:#6b7280;padding:1px 0">Type</td><td style="font-size:12px;color:#374151">${eventType}</td></tr>`,
-              booking.notes && `<tr><td style="font-size:12px;color:#6b7280;padding:1px 0;vertical-align:top">Notes</td><td style="font-size:12px;color:#374151">${booking.notes}</td></tr>`,
-            ].filter(Boolean).join('');
-
-            // Build action links row
-            const actionLinks: string[] = [];
-            if (input.includeStaffLinks && sheet) {
-              const [existingLink] = await db.select().from(staffPortalLinks)
-                .where(eq(staffPortalLinks.runsheetId, sheet.id)).limit(1);
-              const token = existingLink?.token ?? (() => {
-                const t = cryptoMod.randomBytes(24).toString('hex');
-                db.insert(staffPortalLinks).values({ ownerId: ctx.user.id, runsheetId: sheet.id, token: t, label: name, createdAt: Date.now() }).catch(() => {});
-                return t;
-              })();
-              actionLinks.push(`<a href="${baseUrl}/staff/${token}" style="display:inline-block;background:#1a3a2a;color:#f5e6c8;text-decoration:none;font-size:11px;font-weight:bold;letter-spacing:1px;padding:5px 12px;border-radius:3px">VIEW LIVE RUNSHEET →</a>`);
-            }
-            if (input.includeBeoLinks) {
-              let beoToken = (booking as any).beoShareToken as string | null;
-              if (!beoToken) {
-                beoToken = cryptoMod.randomBytes(16).toString('hex');
-                await db.update(bookingsTable).set({ beoShareToken: beoToken }).where(eq(bookingsTable.id, booking.id));
-              }
-              actionLinks.push(`<a href="${baseUrl}/api/beo/public/${beoToken}" style="display:inline-block;background:#f9f5f0;color:#1a3a2a;text-decoration:none;font-size:11px;font-weight:bold;letter-spacing:1px;padding:5px 12px;border-radius:3px;border:1px solid #d4c5a9">DOWNLOAD BEO PDF →</a>`);
-            }
-            const actionRow = actionLinks.length
-              ? `<div style="margin-top:12px;padding-top:10px;border-top:1px solid #f0ebe3;display:flex;gap:8px;flex-wrap:wrap">${actionLinks.join('')}</div>`
-              : '';
-
-            eventsHtml += `
-              <div style="background:#fff;border:1px solid #e5e7eb;margin-bottom:12px;border-radius:4px;overflow:hidden">
-                <div style="background:#f9f5f0;border-bottom:1px solid #e5e7eb;padding:10px 16px;display:flex;justify-content:space-between;align-items:baseline">
-                  <div>
-                    <span style="font-size:15px;font-weight:bold;color:#1a1209">${name}</span>
-                    ${eventType ? `<span style="font-size:12px;color:#6b7280;margin-left:8px">${eventType}</span>` : ''}
-                  </div>
-                  <div style="text-align:right;font-size:13px;color:#374151">
-                    <strong>${timeLabel}</strong> &nbsp;·&nbsp; ${guestCount} pax
-                  </div>
-                </div>
-                <div style="padding:12px 16px">
-                  <table style="width:100%;border-collapse:collapse">
-                    ${metaRows}${timelineHtml}${fnbHtml}
-                  </table>
-                  ${!sheet ? '<p style="font-size:12px;color:#9ca3af;margin:4px 0">No runsheet found for this event.</p>' : ''}
-                  ${actionRow}
-                </div>
-              </div>`;
-          }
-          dayBlocksHtml += `
-            <div style="margin-bottom:24px">
-              <div style="background:#1a3a2a;color:#f5e6c8;padding:8px 16px;font-size:13px;font-weight:bold;letter-spacing:2px;text-transform:uppercase;border-radius:4px 4px 0 0">
-                ${dayLabel}
-              </div>
-              ${eventsHtml}
-            </div>`;
-        }
-
-        const venueName = vs?.name ?? 'Your Venue';
-        const subject = input.subject || `Staff Runsheets — Week of ${input.weekStart}`;
-        const introText = input.customIntro?.trim()
-          || `${allBookings.length} event${allBookings.length !== 1 ? 's' : ''} this week. Please review your assigned shifts and reach out if anything needs clarifying.`;
-        const html = `<!DOCTYPE html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:0;background:#f7f3ee">
-<div style="font-family:sans-serif;max-width:700px;margin:0 auto;background:#f7f3ee;padding:24px">
-  <div style="background:#1a3a2a;color:#f5e6c8;padding:20px 24px;border-radius:8px 8px 0 0">
-    <div style="font-size:11px;letter-spacing:3px;text-transform:uppercase;opacity:0.7">${venueName}</div>
-    <div style="font-size:22px;font-weight:bold;margin-top:4px">Staff Runsheets</div>
-    <div style="font-size:13px;opacity:0.8;margin-top:2px">Week of ${fmtDate(weekStartDate)}</div>
-  </div>
-  <div style="background:#fff;border:1px solid #e5e7eb;border-top:none;padding:20px 24px;border-radius:0 0 8px 8px">
-    <p style="font-size:13px;color:#6b7280;margin:0 0 20px;white-space:pre-wrap">${introText}</p>
-    ${dayBlocksHtml}
-    <div style="border-top:1px solid #e5e7eb;margin-top:16px;padding-top:12px;font-size:11px;color:#9ca3af;text-align:center">
-      Sent via VenueFlowHQ · ${venueName}
-    </div>
-  </div>
-</div>
-</body></html>`;
-        return { html, subject, eventCount: allBookings.length };
-      }),
-
-    sendWeekly: protectedProcedure
-      .input(z.object({
-        /** Monday of the target week, YYYY-MM-DD */
-        weekStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-        /** Recipient email addresses */
-        to: z.array(z.string().email()).min(1),
-        /** Optional subject override */
-        subject: z.string().optional(),
-        /** Pre-built HTML from preview (skips HTML generation if provided) */
-        html: z.string().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { venueSettings, bookings: bookingsTable, runsheets, runsheetItems, fnbItems: fnbItemsTable } = await import('../drizzle/schema');
-        const { eq, and, gte, lte } = await import('drizzle-orm');
-        const nodemailer = await import('nodemailer');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-
-        const [vs] = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, ctx.user.id)).limit(1);
-        if (!vs?.smtpHost || !vs?.smtpUser || !vs?.smtpPass) throw new Error('SMTP not configured — add email settings in Settings → Email.');
-
-        // Build week date range (Mon 00:00 → Sun 23:59 in venue timezone)
-        const tz = vs.timezone || 'Pacific/Auckland';
-        const weekStartDate = new Date(`${input.weekStart}T00:00:00`);
-        const weekEndDate = new Date(weekStartDate);
-        weekEndDate.setDate(weekEndDate.getDate() + 6);
-        weekEndDate.setHours(23, 59, 59, 999);
-
-        // Fetch all bookings in the window
-        const allBookings = await db.select().from(bookingsTable)
-          .where(and(
-            eq(bookingsTable.ownerId, ctx.user.id),
-            gte(bookingsTable.eventDate, weekStartDate),
-            lte(bookingsTable.eventDate, weekEndDate),
-          ))
-          .orderBy(bookingsTable.eventDate);
-
-        if (!allBookings.length) throw new Error('No events found for that week.');
-
-        // If caller passed pre-built HTML (from preview/edit step), skip HTML generation
-        if (input.html) {
-          const subject = input.subject || `Staff Runsheets — Week of ${input.weekStart}`;
-          const transporter2 = nodemailer.default.createTransport({
-            host: vs.smtpHost, port: vs.smtpPort ?? 587,
-            secure: (vs.smtpSecure ?? 0) === 1 || (vs.smtpPort ?? 587) === 465,
-            auth: { user: vs.smtpUser, pass: vs.smtpPass },
-            tls: smtpTls(),
-            ...SMTP_TIMEOUTS,
-          } as any);
-          const fromName2 = vs.smtpFromName ?? vs.name ?? 'VenueFlowHQ';
-          const fromEmail2 = vs.smtpFromEmail ?? vs.smtpUser!;
-          await transporter2.sendMail({
-            from: `"${fromName2}" <${fromEmail2}>`,
-            to: input.to,
-            replyTo: vs.notificationEmail ?? fromEmail2,
-            subject,
-            html: input.html,
-          });
-          return { success: true, eventCount: allBookings.length };
-        }
-
-        // For each booking fetch its most recent runsheet + items + F&B
-        const fmtDate = (d: Date) => new Intl.DateTimeFormat('en-NZ', { timeZone: tz, weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' }).format(d);
-        const fmtTime = (d: Date) => new Intl.DateTimeFormat('en-NZ', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: true }).format(d);
-
-        // Group bookings by calendar day
-        const byDay: Map<string, typeof allBookings> = new Map();
-        for (const b of allBookings) {
-          const d = b.eventDate instanceof Date ? b.eventDate : new Date(b.eventDate as any);
-          const dayKey = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
-          if (!byDay.has(dayKey)) byDay.set(dayKey, []);
-          byDay.get(dayKey)!.push(b);
-        }
-
-        const dayColors = ['#1a3a2a','#2d5a3d','#1a3a2a','#2d5a3d','#1a3a2a','#2d5a3d','#1a3a2a'];
-        let dayBlocksHtml = '';
-
-        for (const [dayKey, dayBookings] of Array.from(byDay.entries()).sort()) {
-          const dayDate = new Date(`${dayKey}T12:00:00`);
-          const dayLabel = fmtDate(dayDate);
-
-          let eventsHtml = '';
-          for (const booking of dayBookings) {
-            const bDate = booking.eventDate instanceof Date ? booking.eventDate : new Date(booking.eventDate as any);
-            const timeLabel = fmtTime(bDate);
-            const name = [booking.firstName, booking.lastName].filter(Boolean).join(' ') || 'Unnamed Event';
-            const guestCount = booking.guestCount ?? '—';
-            const space = booking.spaceName ?? '';
-            const eventType = booking.eventType ?? '';
-
-            // Load runsheet (latest one for this booking)
-            const [sheet] = await db.select().from(runsheets)
-              .where(and(eq(runsheets.bookingId, booking.id), eq(runsheets.ownerId, ctx.user.id)))
-              .orderBy(runsheets.createdAt)
-              .limit(1);
-
-            let timelineHtml = '';
-            let fnbHtml = '';
-
-            if (sheet) {
-              const items = await db.select().from(runsheetItems)
-                .where(eq(runsheetItems.runsheetId, sheet.id))
-                .orderBy(runsheetItems.sortOrder);
-              if (items.length) {
-                timelineHtml = `<tr><td colspan="2" style="padding:6px 0 2px;font-size:11px;font-weight:bold;letter-spacing:1.5px;text-transform:uppercase;color:#6b7280">TIMELINE</td></tr>` +
-                  items.map(it => {
-                    const t = it.time ? `<span style="font-family:monospace;color:#374151;min-width:48px;display:inline-block">${it.time}</span> ` : '';
-                    return `<tr><td style="padding:2px 0;font-size:13px;color:#374151" colspan="2">${t}${it.title ?? ''}${it.description ? `<span style="color:#6b7280"> — ${it.description}</span>` : ''}</td></tr>`;
-                  }).join('');
-              }
-              // F&B items
-              const fnb = await db.select().from(fnbItemsTable)
-                .where(and(eq(fnbItemsTable.runsheetId, sheet.id), eq(fnbItemsTable.ownerId, ctx.user.id)));
-              if (fnb.length) {
-                const foodItems = fnb.filter(f => (f.course ?? '') !== 'Drinks');
-                const drinkItems = fnb.filter(f => (f.course ?? '') === 'Drinks');
-                const renderFnbRows = (items: typeof fnb) => items.map(f =>
-                  `<tr><td style="padding:2px 0;font-size:13px;color:#374151">${f.qty && f.qty > 1 ? `${f.qty}× ` : ''}${f.dishName}${f.dietary ? ` <span style="font-size:11px;color:#d97706">[${f.dietary}]</span>` : ''}</td><td style="font-size:12px;color:#6b7280;text-align:right">${f.course ?? ''}</td></tr>`
-                ).join('');
-                if (foodItems.length) {
-                  fnbHtml += `<tr><td colspan="2" style="padding:6px 0 2px;font-size:11px;font-weight:bold;letter-spacing:1.5px;text-transform:uppercase;color:#6b7280">FOOD</td></tr>` + renderFnbRows(foodItems);
-                }
-                if (drinkItems.length) {
-                  fnbHtml += `<tr><td colspan="2" style="padding:6px 0 2px;font-size:11px;font-weight:bold;letter-spacing:1.5px;text-transform:uppercase;color:#6b7280">DRINKS</td></tr>` + renderFnbRows(drinkItems);
-                }
-              }
-            }
-
-            const metaRows = [
-              space && `<tr><td style="font-size:12px;color:#6b7280;padding:1px 0;width:80px">Space</td><td style="font-size:12px;color:#374151">${space}</td></tr>`,
-              eventType && `<tr><td style="font-size:12px;color:#6b7280;padding:1px 0">Type</td><td style="font-size:12px;color:#374151">${eventType}</td></tr>`,
-              booking.notes && `<tr><td style="font-size:12px;color:#6b7280;padding:1px 0;vertical-align:top">Notes</td><td style="font-size:12px;color:#374151">${booking.notes}</td></tr>`,
-            ].filter(Boolean).join('');
-
-            eventsHtml += `
-              <div style="background:#fff;border:1px solid #e5e7eb;margin-bottom:12px;border-radius:4px;overflow:hidden">
-                <div style="background:#f9f5f0;border-bottom:1px solid #e5e7eb;padding:10px 16px;display:flex;justify-content:space-between;align-items:baseline">
-                  <div>
-                    <span style="font-size:15px;font-weight:bold;color:#1a1209">${name}</span>
-                    ${eventType ? `<span style="font-size:12px;color:#6b7280;margin-left:8px">${eventType}</span>` : ''}
-                  </div>
-                  <div style="text-align:right;font-size:13px;color:#374151">
-                    <strong>${timeLabel}</strong> &nbsp;·&nbsp; ${guestCount} pax
-                  </div>
-                </div>
-                <div style="padding:12px 16px">
-                  <table style="width:100%;border-collapse:collapse">
-                    ${metaRows}
-                    ${timelineHtml}
-                    ${fnbHtml}
-                  </table>
-                  ${!sheet ? '<p style="font-size:12px;color:#9ca3af;margin:4px 0">No runsheet found for this event.</p>' : ''}
-                </div>
-              </div>`;
-          }
-
-          dayBlocksHtml += `
-            <div style="margin-bottom:24px">
-              <div style="background:#1a3a2a;color:#f5e6c8;padding:8px 16px;font-size:13px;font-weight:bold;letter-spacing:2px;text-transform:uppercase;border-radius:4px 4px 0 0">
-                ${dayLabel}
-              </div>
-              ${eventsHtml}
-            </div>`;
-        }
-
-        const weekStartFormatted = fmtDate(weekStartDate);
-        const weekEndFormatted = fmtDate(weekEndDate);
-        const venueName = vs.name ?? 'Your Venue';
-        const subject = input.subject || `Staff Runsheets — Week of ${input.weekStart}`;
-
-        const html = `
-          <div style="font-family:sans-serif;max-width:700px;margin:0 auto;background:#f7f3ee;padding:24px">
-            <div style="background:#1a3a2a;color:#f5e6c8;padding:20px 24px;border-radius:8px 8px 0 0">
-              <div style="font-size:11px;letter-spacing:3px;text-transform:uppercase;opacity:0.7">${venueName}</div>
-              <div style="font-size:22px;font-weight:bold;margin-top:4px">Staff Runsheets</div>
-              <div style="font-size:13px;opacity:0.8;margin-top:2px">Week of ${weekStartFormatted}</div>
-            </div>
-            <div style="background:#fff;border:1px solid #e5e7eb;border-top:none;padding:20px 24px;border-radius:0 0 8px 8px">
-              <p style="font-size:13px;color:#6b7280;margin:0 0 20px">
-                ${allBookings.length} event${allBookings.length !== 1 ? 's' : ''} this week. Please review your assigned shifts and reach out if anything needs clarifying.
-              </p>
-              ${dayBlocksHtml}
-              <div style="border-top:1px solid #e5e7eb;margin-top:16px;padding-top:12px;font-size:11px;color:#9ca3af;text-align:center">
-                Sent via VenueFlowHQ · ${venueName}
-              </div>
-            </div>
-          </div>`;
-
-        const transporter = nodemailer.default.createTransport({
-          host: vs.smtpHost, port: vs.smtpPort ?? 587,
-          secure: (vs.smtpSecure ?? 0) === 1 || (vs.smtpPort ?? 587) === 465,
-          auth: { user: vs.smtpUser, pass: vs.smtpPass },
-          tls: smtpTls(),
-          ...SMTP_TIMEOUTS,
-        } as any);
-        const fromName = vs.smtpFromName ?? vs.name ?? 'VenueFlowHQ';
-        const fromEmail = vs.smtpFromEmail ?? vs.smtpUser!;
-        await transporter.sendMail({
-          from: `"${fromName}" <${fromEmail}>`,
-          to: input.to,
-          replyTo: vs.notificationEmail ?? fromEmail,
-          subject,
-          html,
-          text: `Staff Runsheets — Week of ${input.weekStart}\n\n${allBookings.map(b => {
-            const d = b.eventDate instanceof Date ? b.eventDate : new Date(b.eventDate as any);
-            return `${fmtDate(d)} ${fmtTime(d)} — ${[b.firstName, b.lastName].filter(Boolean).join(' ')} (${b.guestCount ?? '?'} pax) — ${b.spaceName ?? ''}`;
-          }).join('\n')}`,
-        });
-        return { success: true, eventCount: allBookings.length };
-      }),
   }),
 
   // ─── Email Templates ──────────────────────────────────────────────────────
@@ -4542,21 +3788,6 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           .orderBy(asc(quoteItems.sortOrder));
         return { settings: settings ?? null, items };
       }),
-    getByToken: publicProcedure
-      .input(z.object({ token: z.string(), proposalId: z.number() }))
-      .query(async ({ input, ctx }) => {
-        enforceRateLimit('quote:getByToken', getRequestIp(ctx.req), 120, 60_000);
-        const { getDb } = await import('./db');
-        const { quoteSettings, quoteItems, proposals } = await import('../drizzle/schema');
-        const { eq, asc } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) return null;
-        const [proposal] = await db.select().from(proposals).where(eq(proposals.publicToken, input.token)).limit(1);
-        if (!proposal || proposal.id !== input.proposalId) return null;
-        const [settings] = await db.select().from(quoteSettings).where(eq(quoteSettings.proposalId, input.proposalId)).limit(1);
-        const items = await db.select().from(quoteItems).where(eq(quoteItems.proposalId, input.proposalId)).orderBy(asc(quoteItems.sortOrder));
-        return { settings: settings ?? null, items };
-      }),
   }),
 
   // ─── Floor Plans ────────────────────────────────────────────────────────────
@@ -4653,92 +3884,6 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
       }),
   }),
 
-  // ─── Setup Instructions ──────────────────────────────────────────────────────
-  setupInstructions: router({
-    list: protectedProcedure.query(async ({ ctx }) => {
-      const { getDb } = await import('./db');
-      const { setupInstructions } = await import('../drizzle/schema');
-      const { eq, asc } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) return [];
-      return db.select().from(setupInstructions).where(eq(setupInstructions.ownerId, ctx.user.id)).orderBy(asc(setupInstructions.sortOrder), asc(setupInstructions.createdAt));
-    }),
-    create: protectedProcedure
-      .input(z.object({ title: z.string().min(1), content: z.string().optional(), category: z.string().optional(), images: z.array(z.string()).optional() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { setupInstructions } = await import('../drizzle/schema');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const now = Date.now();
-        await db.insert(setupInstructions).values({ ownerId: ctx.user.id, title: input.title, content: input.content ?? null, category: input.category ?? 'general', images: input.images ?? [], sortOrder: 0, createdAt: now, updatedAt: now });
-        return { success: true };
-      }),
-    update: protectedProcedure
-      .input(z.object({ id: z.number(), title: z.string().min(1).optional(), content: z.string().nullable().optional(), category: z.string().optional(), images: z.array(z.string()).optional() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { setupInstructions } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const { id, ...rest } = input;
-        await db.update(setupInstructions).set({ ...rest, updatedAt: Date.now() }).where(and(eq(setupInstructions.id, id), eq(setupInstructions.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-    delete: protectedProcedure
-      .input(z.object({ id: z.number() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { setupInstructions } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.delete(setupInstructions).where(and(eq(setupInstructions.id, input.id), eq(setupInstructions.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-  }),
-
-  // ─── Table Setups ────────────────────────────────────────────────────────────
-  tableSetups: router({
-    list: protectedProcedure.query(async ({ ctx }) => {
-      const { getDb } = await import('./db');
-      const { tableSetups } = await import('../drizzle/schema');
-      const { eq, desc } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) return [];
-      return db.select().from(tableSetups).where(eq(tableSetups.ownerId, ctx.user.id)).orderBy(desc(tableSetups.createdAt));
-    }),
-    save: protectedProcedure
-      .input(z.object({ id: z.number().optional(), name: z.string().default('Table Setup'), description: z.string().optional(), canvasData: z.any().optional() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { tableSetups } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const now = Date.now();
-        if (input.id) {
-          await db.update(tableSetups).set({ name: input.name, description: input.description ?? null, canvasData: input.canvasData, updatedAt: now }).where(and(eq(tableSetups.id, input.id), eq(tableSetups.ownerId, ctx.user.id)));
-          return { id: input.id };
-        } else {
-          const [result] = await db.insert(tableSetups).values({ ownerId: ctx.user.id, name: input.name, description: input.description ?? null, canvasData: input.canvasData, createdAt: now, updatedAt: now }).returning({ id: tableSetups.id });
-          return { id: result.id };
-        }
-      }),
-    delete: protectedProcedure
-      .input(z.object({ id: z.number() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { tableSetups } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.delete(tableSetups).where(and(eq(tableSetups.id, input.id), eq(tableSetups.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-  }),
-
   // ─── Waitlist ────────────────────────────────────────────────────────────────
   waitlist: router({
     join: publicProcedure
@@ -4763,11 +3908,10 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         return { success: true };
       }),
 
-    // VenueFlowHQ's own marketing waitlist — the platform admin's, never a
-    // venue's. Without the role check every venue account could read every
-    // signup's name and email.
+    // VenueFlowHQ's own marketing waitlist: the platform owner's own login
+    // only. Every self-serve venue is role 'admin' too, so the role is no guard.
     list: protectedProcedure.query(async ({ ctx }) => {
-      if (ctx.user.role !== 'admin' || ctx.isTeamMember || ctx.isStaff || ctx.loginId) throw new TRPCError({ code: 'FORBIDDEN', message: 'Not available for this account' });
+      if (!isPlatformOwner(ctx.user) || ctx.isTeamMember || ctx.isStaff || ctx.loginId) throw new TRPCError({ code: 'FORBIDDEN', message: 'Not available for this account' });
       const { getDb } = await import('./db');
       const { waitlist } = await import('../drizzle/schema');
       const db = await getDb();
@@ -4871,34 +4015,6 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
       .query(async ({ input, ctx }) => {
         const { readEventChecklist } = await import('./eventChecklist');
         return readEventChecklist(ctx.user.id, input.bookingId);
-      }),
-    updateInstance: protectedProcedure
-      .input(z.object({
-        id: z.number(),
-        items: z.array(z.object({ id: z.string(), text: z.string(), category: z.string().optional(), required: z.boolean().optional(), checked: z.boolean(), checkedAt: z.string().optional(), notes: z.string().optional() })),
-        completedAt: z.string().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { checklistInstances } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.update(checklistInstances)
-          .set({ items: input.items, completedAt: input.completedAt ? new Date(input.completedAt) : undefined })
-          .where(and(eq(checklistInstances.id, input.id), eq(checklistInstances.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-    deleteInstance: protectedProcedure
-      .input(z.object({ id: z.number() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { checklistInstances } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.delete(checklistInstances).where(and(eq(checklistInstances.id, input.id), eq(checklistInstances.ownerId, ctx.user.id)));
-        return { success: true };
       }),
 
     getOrCreateForRunsheet: protectedProcedure
@@ -5036,25 +4152,6 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         return { items: saved.items, name: saved.name };
       }),
 
-    // The whole list at once. The run sheet no longer uses this (it would
-    // undo a tick made on the staff link after the sheet loaded its copy):
-    // it is kept for a tab still open on an older version of the page.
-    saveItemsForRunsheet: protectedProcedure
-      .input(z.object({
-        runsheetId: z.number(),
-        items: z.array(z.object({ id: z.string(), text: z.string(), category: z.string().optional(), checked: z.boolean(), checkedAt: z.string().optional(), notes: z.string().optional(), imageUrl: z.string().optional() })),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { checklistInstances } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.update(checklistInstances)
-          .set({ items: input.items, updatedAt: new Date() })
-          .where(and(eq(checklistInstances.runsheetId, input.runsheetId), eq(checklistInstances.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
   }),
 
   // ─── Runsheets ────────────────────────────────────────────────────────────
@@ -6089,6 +5186,18 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
   // them there before anything reaches a client. Owner-only for anything that
   // writes — team-link sessions can view status but not connect/push.
   xero: router({
+    // Is Xero connected at all? From the database only (no call to Xero),
+    // for showing the INVOICE buttons, which only work through Xero.
+    hasConnection: protectedProcedure.query(async ({ ctx }) => {
+      const { getDb } = await import('./db');
+      const { xeroConnections } = await import('../drizzle/schema');
+      const { eq } = await import('drizzle-orm');
+      const db = await getDb();
+      if (!db) return { connected: false };
+      const [conn] = await db.select({ id: xeroConnections.id }).from(xeroConnections)
+        .where(eq(xeroConnections.ownerId, ctx.user.id)).limit(1);
+      return { connected: !!conn };
+    }),
     status: protectedProcedure.query(async ({ ctx }) => {
       const { ENV } = await import('./_core/env');
       const { getDb } = await import('./db');
@@ -6150,10 +5259,6 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         organisations,
         tenantName: liveName ?? conn.tenantName,
       };
-    }),
-    organisations: protectedProcedure.query(async ({ ctx }) => {
-      const { listXeroOrganisations } = await import('./xero');
-      try { return await listXeroOrganisations(ctx.user.id); } catch { return []; }
     }),
     selectOrganisation: protectedProcedure
       .input(z.object({ tenantId: z.string().min(1).max(64) }))
@@ -6884,19 +5989,6 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
 
   // ─── Reports ──────────────────────────────────────────────────────────────
   reports: router({
-    // Send the weekly enquiry/pipeline summary immediately (for testing or an
-    // on-demand send). The automatic weekly send runs on the server scheduler.
-    sendEnquirySummaryNow: protectedProcedure.mutation(async ({ ctx }) => {
-      const { sendEnquiryReport } = await import('./enquiryReport');
-      const result = await sendEnquiryReport(ctx.user.id, { source: 'manual' });
-      if (!result.sent) {
-        const msg = result.reason === 'smtp_not_configured'
-          ? 'Email isn\'t set up yet — add your SMTP details in Settings before sending reports.'
-          : `Could not send report (${result.reason ?? 'unknown'}).`;
-        throw new Error(msg);
-      }
-      return { success: true };
-    }),
     // Conversion picture for one NZ-calendar period (shared definition in
     // shared/conversion.ts). Under `reports.` so staff logins can't read it.
     // Google Ads offline conversion upload: confirmed bookings whose enquiry
@@ -7081,91 +6173,6 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         .map(([source, count]) => ({ source, count }))
         .sort((a, b) => b.count - a.count);
     }),
-  }),
-
-  // ─── Express Book (public enquiry form with availability) ─────────────────
-  expressBook: router({
-    checkAvailability: publicProcedure
-      .input(z.object({ date: z.string(), ownerId: z.number() }))
-      .query(async ({ input }) => {
-        // Same rules as every other clash check (server/availability.ts): the
-        // NZ calendar day — not the UTC one — and live date holds count too.
-        // Public, so only space names go back, never who booked them.
-        const { findClashes, dayBoundsFromYmd, zonedYmd } = await import('./availability');
-        const parsed = new Date(input.date);
-        const ymd = /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : isNaN(parsed.getTime()) ? null : zonedYmd(parsed);
-        if (!ymd) return { available: true, bookedSpaces: [] as string[] };
-        const midday = new Date(dayBoundsFromYmd(ymd).start.getTime() + 12 * 3600_000);
-        const sameDay = await findClashes(input.ownerId, { start: midday });
-        const bookedSpaces = Array.from(new Set(sameDay.map(c => c.spaceName).filter((s): s is string => !!s)));
-        return { available: sameDay.length === 0, bookedSpaces };
-      }),
-    submit: publicProcedure
-      .input(z.object({
-        ownerId: z.number(),
-        firstName: z.string().min(1),
-        lastName: z.string().optional(),
-        email: z.string().email(),
-        phone: z.string().optional(),
-        eventType: z.string().min(1),
-        eventDate: validDateString.refine((v) => v !== "", { message: "Please enter your event date" }),
-        guestCount: z.number().int().positive(),
-        spaceName: z.string().optional(),
-        selectedPackageIds: z.array(z.number()).optional(),
-        dietaryNotes: z.string().optional(),
-        budget: z.string().optional(),
-        notes: z.string().optional(),
-        origin: z.string().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        // Anti-spam: 5 submissions / 10 min per (IP, ownerId), mirroring
-        // leads.submit. This public mutation creates a lead AND emails the
-        // owner, so it needs the same flood protection.
-        {
-          const { getRequestIp } = await import('./_core/rateLimit');
-          const ip = getRequestIp((ctx as any)?.req);
-          const key = `${ip}::${input.ownerId}`;
-          const now = Date.now();
-          const WINDOW_MS = 10 * 60 * 1000, MAX = 5;
-          const g: any = globalThis as any;
-          if (!g.__expressBookRate) g.__expressBookRate = new Map<string, { count: number; resetAt: number }>();
-          const bucket: Map<string, { count: number; resetAt: number }> = g.__expressBookRate;
-          if (bucket.size > 5000) { for (const [k, v] of bucket) if (v.resetAt < now) bucket.delete(k); }
-          if (process.env.NODE_ENV !== 'test') {
-            const entry = bucket.get(key);
-            if (!entry || entry.resetAt < now) bucket.set(key, { count: 1, resetAt: now + WINDOW_MS });
-            else { entry.count += 1; if (entry.count > MAX) throw new Error("Too many submissions from your connection just now — please try again in a few minutes, or email the venue directly and we'll pick it up from there."); }
-          }
-        }
-        const { getDb } = await import('./db');
-        const { leads } = await import('../drizzle/schema');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const [result] = await db.insert(leads).values({
-          ownerId: input.ownerId,
-          firstName: input.firstName,
-          lastName: input.lastName,
-          email: input.email,
-          phone: input.phone,
-          eventType: input.eventType,
-          eventDate: input.eventDate ? new Date(input.eventDate) : undefined,
-          guestCount: input.guestCount,
-          budget: input.budget,
-          message: (input.dietaryNotes ? `Dietary: ${input.dietaryNotes}\n` : '') + (input.notes ?? ''),
-          internalNotes: input.spaceName ? `Space preference: ${input.spaceName}` : undefined,
-          status: 'new',
-          source: 'express_book',
-        }).returning({ id: leads.id });
-        // Notify owner
-        try {
-          const { notifyOwner } = await import('./_core/notification');
-          await notifyOwner({
-            title: `New Express Book Request — ${input.firstName} ${input.lastName ?? ''}`,
-            content: `${input.eventType} on ${input.eventDate} for ${input.guestCount} guests. Email: ${input.email}`,
-          });
-        } catch {}
-        return { success: true, leadId: result.id };
-      }),
   }),
 
   // ─── Date holds & clash checks (server/holds.ts, server/availability.ts) ───
@@ -7459,186 +6466,6 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
       }),
   }),
 
-  // ─── Taxes & Fees ──────────────────────────────────────────────────────────
-  taxesFees: router({
-    list: protectedProcedure.query(async ({ ctx }) => {
-      const { getDb } = await import('./db');
-      const { taxesFees } = await import('../drizzle/schema');
-      const { eq } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) return [];
-      return db.select().from(taxesFees).where(eq(taxesFees.ownerId, ctx.user.id));
-    }),
-    create: protectedProcedure
-      .input(z.object({
-        name: z.string().min(1),
-        type: z.enum(['tax', 'fee']),
-        rate: z.string(),
-        rateType: z.enum(['percentage', 'flat']),
-        appliesTo: z.enum(['all', 'food', 'beverage']),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { taxesFees } = await import('../drizzle/schema');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const result = await db.insert(taxesFees).values({ ...input, ownerId: ctx.user.id, createdAt: Date.now() });
-        return { success: true, id: (result as any).insertId };
-      }),
-    update: protectedProcedure
-      .input(z.object({
-        id: z.number(),
-        name: z.string().optional(),
-        type: z.enum(['tax', 'fee']).optional(),
-        rate: z.string().optional(),
-        rateType: z.enum(['percentage', 'flat']).optional(),
-        appliesTo: z.enum(['all', 'food', 'beverage']).optional(),
-        isActive: z.boolean().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { taxesFees } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const { id, ...rest } = input;
-        await db.update(taxesFees).set(rest).where(and(eq(taxesFees.id, id), eq(taxesFees.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-    delete: protectedProcedure
-      .input(z.object({ id: z.number() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { taxesFees } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.delete(taxesFees).where(and(eq(taxesFees.id, input.id), eq(taxesFees.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-  }),
-
-  // ─── Menu Sections (Perfect Venue-style) ──────────────────────────────────
-  menuSections: router({
-    list: protectedProcedure.query(async ({ ctx }) => {
-      const { getDb } = await import('./db');
-      const { menuSections } = await import('../drizzle/schema');
-      const { eq, asc } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) return [];
-      return db.select().from(menuSections).where(eq(menuSections.ownerId, ctx.user.id)).orderBy(asc(menuSections.sortOrder));
-    }),
-    create: protectedProcedure
-      .input(z.object({ name: z.string(), salesCategory: z.string().optional(), hasSalesTax: z.boolean().optional(), hasAdminFee: z.boolean().optional(), hasGratuity: z.boolean().optional(), applyToMin: z.boolean().optional() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { menuSections } = await import('../drizzle/schema');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.insert(menuSections).values({ ...input, ownerId: ctx.user.id, hasSalesTax: input.hasSalesTax ?? true, hasAdminFee: input.hasAdminFee ?? true, hasGratuity: input.hasGratuity ?? true, applyToMin: input.applyToMin ?? true, createdAt: Date.now() });
-        return { success: true };
-      }),
-    update: protectedProcedure
-      .input(z.object({ id: z.number(), name: z.string().optional(), salesCategory: z.string().optional(), hasSalesTax: z.boolean().optional(), hasAdminFee: z.boolean().optional(), hasGratuity: z.boolean().optional(), applyToMin: z.boolean().optional() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { menuSections } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const { id, ...rest } = input;
-        await db.update(menuSections).set(rest).where(and(eq(menuSections.id, id), eq(menuSections.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-    delete: protectedProcedure
-      .input(z.object({ id: z.number() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { menuSections, standaloneMenuItems } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.delete(standaloneMenuItems).where(and(eq(standaloneMenuItems.sectionId, input.id), eq(standaloneMenuItems.ownerId, ctx.user.id)));
-        await db.delete(menuSections).where(and(eq(menuSections.id, input.id), eq(menuSections.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-  }),
-  // ─── Standalone Menu Items ────────────────────────────────────────────────
-  standaloneMenuItems: router({
-    listBySection: protectedProcedure
-      .input(z.object({ sectionId: z.number() }))
-      .query(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { standaloneMenuItems } = await import('../drizzle/schema');
-        const { eq, and, asc } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) return [];
-        return db.select().from(standaloneMenuItems).where(and(eq(standaloneMenuItems.sectionId, input.sectionId), eq(standaloneMenuItems.ownerId, ctx.user.id))).orderBy(asc(standaloneMenuItems.sortOrder));
-      }),
-    listAll: protectedProcedure.query(async ({ ctx }) => {
-      const { getDb } = await import('./db');
-      const { standaloneMenuItems } = await import('../drizzle/schema');
-      const { eq, asc } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) return [];
-      return db.select().from(standaloneMenuItems).where(eq(standaloneMenuItems.ownerId, ctx.user.id)).orderBy(asc(standaloneMenuItems.sortOrder));
-    }),
-    create: protectedProcedure
-      .input(z.object({ sectionId: z.number(), name: z.string(), description: z.string().optional(), pricePerPerson: z.string().optional(), priceFlat: z.string().optional(), pricingType: z.enum(['per_person','flat','per_hour']).optional(), imageUrl: z.string().optional(), hasSalesTax: z.boolean().optional(), hasAdminFee: z.boolean().optional(), hasGratuity: z.boolean().optional(), applyToMin: z.boolean().optional() }))
-      .mutation(async ({ input, ctx }) => {
-        const { assertAllOwned } = await import('./ownership');
-        await assertAllOwned({ menuSection: input.sectionId }, ctx.user.id);
-        const { getDb } = await import('./db');
-        const { standaloneMenuItems } = await import('../drizzle/schema');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.insert(standaloneMenuItems).values({ ...input, ownerId: ctx.user.id, pricingType: input.pricingType ?? 'per_person', hasSalesTax: input.hasSalesTax ?? false, hasAdminFee: input.hasAdminFee ?? true, hasGratuity: input.hasGratuity ?? true, applyToMin: input.applyToMin ?? true, createdAt: Date.now() });
-        return { success: true };
-      }),
-    delete: protectedProcedure
-      .input(z.object({ id: z.number() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { standaloneMenuItems } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.delete(standaloneMenuItems).where(and(eq(standaloneMenuItems.id, input.id), eq(standaloneMenuItems.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-  }),
-  // ─── Sales Categories ─────────────────────────────────────────────────────
-  salesCategories: router({
-    list: protectedProcedure.query(async ({ ctx }) => {
-      const { getDb } = await import('./db');
-      const { salesCategories } = await import('../drizzle/schema');
-      const { eq, asc } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) return [];
-      return db.select().from(salesCategories).where(eq(salesCategories.ownerId, ctx.user.id)).orderBy(asc(salesCategories.sortOrder));
-    }),
-    create: protectedProcedure
-      .input(z.object({ name: z.string() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { salesCategories } = await import('../drizzle/schema');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.insert(salesCategories).values({ name: input.name, ownerId: ctx.user.id, createdAt: Date.now() });
-        return { success: true };
-      }),
-    delete: protectedProcedure
-      .input(z.object({ id: z.number() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { salesCategories } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.delete(salesCategories).where(and(eq(salesCategories.id, input.id), eq(salesCategories.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-  }),
   // ─── Quickstart Progress ──────────────────────────────────────────────────
   quickstart: router({
     // What a new venue still has to set up, worked out from its real data
@@ -7661,65 +6488,6 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         notifications: !!vs?.notificationEmail,
       };
     }),
-    get: protectedProcedure.query(async ({ ctx }) => {
-      const { getDb } = await import('./db');
-      const { quickstartProgress } = await import('../drizzle/schema');
-      const { eq } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) return null;
-      const rows = await db.select().from(quickstartProgress).where(eq(quickstartProgress.ownerId, ctx.user.id));
-      return rows[0] ?? null;
-    }),
-    markStep: protectedProcedure
-      .input(z.object({ step: z.enum(['venueDetails','contactForm','bankAccount','menu','spaces','taxesFees']), value: z.boolean() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { quickstartProgress } = await import('../drizzle/schema');
-        const { eq } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const existing = await db.select().from(quickstartProgress).where(eq(quickstartProgress.ownerId, ctx.user.id));
-        const update: Record<string, any> = { [input.step]: input.value, updatedAt: Date.now() };
-        if (existing.length > 0) {
-          await db.update(quickstartProgress).set(update).where(eq(quickstartProgress.ownerId, ctx.user.id));
-        } else {
-          await db.insert(quickstartProgress).values({ ownerId: ctx.user.id, venueDetails: false, contactForm: false, bankAccount: false, menu: false, spaces: false, taxesFees: false, updatedAt: Date.now(), [input.step]: input.value });
-        }
-        return { success: true };
-      }),
-  }),
-  // ─── User Preferences (dashboard layout) ──────────────────────────────────
-  userPreferences: router({
-    get: protectedProcedure.query(async ({ ctx }) => {
-      const { getDb } = await import('./db');
-      const { userPreferences } = await import('../drizzle/schema');
-      const { eq } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) return null;
-      const rows = await db.select().from(userPreferences).where(eq(userPreferences.ownerId, ctx.user.id));
-      return rows[0] ?? null;
-    }),
-    save: protectedProcedure
-      .input(z.object({
-        widgetOrder: z.array(z.string()),
-        hiddenWidgets: z.array(z.string()),
-        widgetSizes: z.record(z.string(), z.enum(['half', 'full'])).optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { userPreferences } = await import('../drizzle/schema');
-        const { eq } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const layout = { widgetOrder: input.widgetOrder, hiddenWidgets: input.hiddenWidgets, widgetSizes: input.widgetSizes ?? {} };
-        const existing = await db.select().from(userPreferences).where(eq(userPreferences.ownerId, ctx.user.id));
-        if (existing.length > 0) {
-          await db.update(userPreferences).set({ dashboardLayout: layout }).where(eq(userPreferences.ownerId, ctx.user.id));
-        } else {
-          await db.insert(userPreferences).values({ ownerId: ctx.user.id, dashboardLayout: layout });
-        }
-        return { success: true };
-      }),
   }),
 
   // ── Runsheet Templates ────────────────────────────────────────────────────
@@ -7822,10 +6590,11 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
           .orderBy((t: any) => t.createdAt);
         return rows[rows.length - 1];
       }),
+    // Rename (Menu & Catalogue's pencil) or retype a catalogue category.
     updateCategory: protectedProcedure
       .input(z.object({
         id: z.number(),
-        name: z.string().min(1).max(255).optional(),
+        name: z.string().trim().min(1).max(255).optional(),
         type: z.enum(['food', 'drink']).optional(),
         description: z.string().nullable().optional(),
         sortOrder: z.number().optional(),
@@ -8216,19 +6985,6 @@ Return ONLY valid JSON.`;
         if (!rows[0]) throw new TRPCError({ code: 'NOT_FOUND', message: 'Not found' });
         return rows[0];
       }),
-    getByToken: publicProcedure
-      .input(z.object({ token: z.string() }))
-      .query(async ({ input, ctx }) => {
-        enforceRateLimit('contract:getByToken', getRequestIp(ctx.req), 120, 60_000);
-        const { getDb } = await import('./db');
-        const { contracts } = await import('../drizzle/schema');
-        const { eq } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const rows = await db.select().from(contracts).where(eq(contracts.token, input.token)).limit(1);
-        if (!rows[0]) throw new TRPCError({ code: 'NOT_FOUND', message: 'Not found' });
-        return rows[0];
-      }),
     create: protectedProcedure
       .input(z.object({
         title: z.string(),
@@ -8267,32 +7023,6 @@ Return ONLY valid JSON.`;
         const rows = await db.select().from(contracts).where(and(eq(contracts.ownerId, ctx.user.id), eq(contracts.token, token))).limit(1);
         return rows[0];
       }),
-    update: protectedProcedure
-      .input(z.object({
-        id: z.number(),
-        title: z.string().optional(),
-        body: z.string().optional(),
-        status: z.enum(['draft','sent','signed','declined','expired']).optional(),
-        clientName: z.string().optional(),
-        clientEmail: z.string().optional(),
-        expiresAt: z.number().optional(),
-      }))
-      .mutation(async ({ ctx, input }) => {
-        const { getDb } = await import('./db');
-        const { contracts } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const updates: any = { updatedAt: Date.now() };
-        if (input.title !== undefined) updates.title = input.title;
-        if (input.body !== undefined) updates.body = input.body;
-        if (input.status !== undefined) updates.status = input.status;
-        if (input.clientName !== undefined) updates.clientName = input.clientName;
-        if (input.clientEmail !== undefined) updates.clientEmail = input.clientEmail;
-        if (input.expiresAt !== undefined) updates.expiresAt = input.expiresAt;
-        await db.update(contracts).set(updates).where(and(eq(contracts.id, input.id), eq(contracts.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
     send: protectedProcedure
       .input(z.object({ id: z.number() }))
       .mutation(async ({ ctx, input }) => {
@@ -8320,30 +7050,52 @@ Return ONLY valid JSON.`;
         const outcome = await emailPortalLink(ctx.user.id, { to, clientName: contract.clientName, token, contractTitle: contract.title });
         return { success: true, link: portalUrl(token), ...outcome };
       }),
-    sign: publicProcedure
-      .input(z.object({ token: z.string(), signerName: z.string(), signatureData: z.string(), signerIp: z.string().optional() }))
-      .mutation(async ({ input, ctx }) => {
-        enforceRateLimit('contract:sign', getRequestIp(ctx.req), 20, 5 * 60_000);
-        const { getDb } = await import('./db');
-        const { contracts } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const [contract] = await db.select().from(contracts).where(eq(contracts.token, input.token)).limit(1);
-        if (!contract) throw new TRPCError({ code: 'NOT_FOUND', message: 'Contract not found' });
-        // Fails loudly when nothing was signed (it used to report success
-        // after updating zero rows). The IP is the SERVER-observed one.
-        const { signContract } = await import('./clientPortal');
-        return signContract({ contract, signerName: input.signerName, signerIp: getRequestIp(ctx.req) });
-      }),
-    delete: protectedProcedure
-      .input(z.object({ id: z.number() }))
+    // Fix a draft before it goes out (server/contractRules.ts: sent and
+    // signed contracts stay as they are).
+    update: protectedProcedure
+      .input(z.object({
+        id: z.number(),
+        title: z.string().trim().min(1).optional(),
+        body: z.string().trim().min(1).optional(),
+        clientName: z.string().optional(),
+        clientEmail: z.string().optional(),
+      }))
       .mutation(async ({ ctx, input }) => {
         const { getDb } = await import('./db');
         const { contracts } = await import('../drizzle/schema');
         const { eq, and } = await import('drizzle-orm');
         const db = await getDb();
         if (!db) throw new Error('DB not available');
+        const [contract] = await db.select().from(contracts).where(and(eq(contracts.id, input.id), eq(contracts.ownerId, ctx.user.id))).limit(1);
+        if (!contract) throw new TRPCError({ code: 'NOT_FOUND', message: 'Contract not found' });
+        const { contractEditRefusal } = await import('./contractRules');
+        const refusal = contractEditRefusal(contract);
+        if (refusal) throw new TRPCError({ code: 'BAD_REQUEST', message: refusal });
+        const { id, ...fields } = input;
+        const set: Record<string, unknown> = { updatedAt: Date.now() };
+        for (const [k, v] of Object.entries(fields)) if (v !== undefined) set[k] = typeof v === 'string' && (k === 'clientName' || k === 'clientEmail') ? (v.trim() || null) : v;
+        // Only while it is still a draft (a send in between wins).
+        const [row] = await db.update(contracts).set(set)
+          .where(and(eq(contracts.id, id), eq(contracts.ownerId, ctx.user.id), eq(contracts.status, 'draft'))).returning();
+        if (!row) throw new TRPCError({ code: 'BAD_REQUEST', message: contractEditRefusal({ status: 'sent' })! });
+        return row;
+      }),
+    // A signed contract is the venue's proof of the client's agreement: it is
+    // kept unless the owner confirms (confirmSigned) after being told whose
+    // signature it carries.
+    delete: protectedProcedure
+      .input(z.object({ id: z.number(), confirmSigned: z.boolean().optional() }))
+      .mutation(async ({ ctx, input }) => {
+        const { getDb } = await import('./db');
+        const { contracts } = await import('../drizzle/schema');
+        const { eq, and } = await import('drizzle-orm');
+        const db = await getDb();
+        if (!db) throw new Error('DB not available');
+        const [contract] = await db.select().from(contracts).where(and(eq(contracts.id, input.id), eq(contracts.ownerId, ctx.user.id))).limit(1);
+        if (!contract) return { success: true };
+        const { contractDeleteRefusal } = await import('./contractRules');
+        const refusal = contractDeleteRefusal(contract, input.confirmSigned === true);
+        if (refusal) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: refusal });
         await db.delete(contracts).where(and(eq(contracts.id, input.id), eq(contracts.ownerId, ctx.user.id)));
         return { success: true };
       }),
@@ -8437,200 +7189,6 @@ Return ONLY valid JSON.`;
         const db = await getDb();
         if (!db) throw new Error('DB not available');
         await db.delete(eventBudgets).where(and(eq(eventBudgets.id, input.id), eq(eventBudgets.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-  }),
-
-  // ─── Equipment ──────────────────────────────────────────────────────────────
-  equipment: router({
-    listCatalog: protectedProcedure.query(async ({ ctx }) => {
-      const { getDb } = await import('./db');
-      const { equipment } = await import('../drizzle/schema');
-      const { eq, asc } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) return [];
-      return db.select().from(equipment).where(eq(equipment.ownerId, ctx.user.id)).orderBy(asc(equipment.category), asc(equipment.name));
-    }),
-    createCatalog: protectedProcedure
-      .input(z.object({ name: z.string(), category: z.string().default('other'), description: z.string().optional(), quantity: z.number().default(1), unit: z.string().default('item'), notes: z.string().optional() }))
-      .mutation(async ({ ctx, input }) => {
-        const { getDb } = await import('./db');
-        const { equipment } = await import('../drizzle/schema');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.insert(equipment).values({ ownerId: ctx.user.id, name: input.name, category: input.category, description: input.description ?? null, quantity: input.quantity, unit: input.unit, notes: input.notes ?? null, createdAt: Date.now() });
-        return { success: true };
-      }),
-    deleteCatalog: protectedProcedure
-      .input(z.object({ id: z.number() }))
-      .mutation(async ({ ctx, input }) => {
-        const { getDb } = await import('./db');
-        const { equipment } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.delete(equipment).where(and(eq(equipment.id, input.id), eq(equipment.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-    listEvent: protectedProcedure
-      .input(z.object({ bookingId: z.number().optional(), leadId: z.number().optional() }))
-      .query(async ({ ctx, input }) => {
-        const { getDb } = await import('./db');
-        const { eventEquipment } = await import('../drizzle/schema');
-        const { eq, and, asc } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) return [];
-        const conditions: any[] = [eq(eventEquipment.ownerId, ctx.user.id)];
-        if (input.bookingId) conditions.push(eq(eventEquipment.bookingId, input.bookingId));
-        else if (input.leadId) conditions.push(eq(eventEquipment.leadId, input.leadId));
-        return db.select().from(eventEquipment).where(and(...conditions)).orderBy(asc(eventEquipment.sortOrder), asc(eventEquipment.createdAt));
-      }),
-    addToEvent: protectedProcedure
-      .input(z.object({ name: z.string(), category: z.string().default('other'), quantity: z.number().default(1), notes: z.string().optional(), providedBy: z.enum(['venue','client']).default('venue'), bookingId: z.number().optional(), leadId: z.number().optional(), equipmentId: z.number().optional() }))
-      .mutation(async ({ ctx, input }) => {
-        const { assertAllOwned } = await import('./ownership');
-        await assertAllOwned({ booking: input.bookingId, lead: input.leadId, equipment: input.equipmentId }, ctx.user.id);
-        const { getDb } = await import('./db');
-        const { eventEquipment } = await import('../drizzle/schema');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.insert(eventEquipment).values({ ownerId: ctx.user.id, bookingId: input.bookingId ?? null, leadId: input.leadId ?? null, equipmentId: input.equipmentId ?? null, name: input.name, category: input.category, quantity: input.quantity, notes: input.notes ?? null, providedBy: input.providedBy, status: 'needed', sortOrder: 0, createdAt: Date.now() });
-        return { success: true };
-      }),
-    updateEvent: protectedProcedure
-      .input(z.object({ id: z.number(), name: z.string().optional(), quantity: z.number().optional(), notes: z.string().optional(), providedBy: z.enum(['venue','client']).optional(), status: z.enum(['needed','confirmed','delivered','returned']).optional() }))
-      .mutation(async ({ ctx, input }) => {
-        const { getDb } = await import('./db');
-        const { eventEquipment } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const updates: any = {};
-        if (input.name !== undefined) updates.name = input.name;
-        if (input.quantity !== undefined) updates.quantity = input.quantity;
-        if (input.notes !== undefined) updates.notes = input.notes;
-        if (input.status !== undefined) updates.status = input.status;
-        if (input.providedBy !== undefined) updates.providedBy = input.providedBy;
-        if (Object.keys(updates).length > 0) {
-          await db.update(eventEquipment).set(updates).where(and(eq(eventEquipment.id, input.id), eq(eventEquipment.ownerId, ctx.user.id)));
-        }
-        return { success: true };
-      }),
-    deleteEvent: protectedProcedure
-      .input(z.object({ id: z.number() }))
-      .mutation(async ({ ctx, input }) => {
-        const { getDb } = await import('./db');
-        const { eventEquipment } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.delete(eventEquipment).where(and(eq(eventEquipment.id, input.id), eq(eventEquipment.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-  }),
-
-  // ─── Communications ──────────────────────────────────────────────────────────
-  comms: router({
-    list: protectedProcedure
-      .input(z.object({ bookingId: z.number().optional(), leadId: z.number().optional() }))
-      .query(async ({ ctx, input }) => {
-        const { getDb } = await import('./db');
-        const { communications } = await import('../drizzle/schema');
-        const { eq, and, desc } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) return [];
-        const conditions: any[] = [eq(communications.ownerId, ctx.user.id)];
-        if (input.bookingId) conditions.push(eq(communications.bookingId, input.bookingId));
-        else if (input.leadId) conditions.push(eq(communications.leadId, input.leadId));
-        return db.select().from(communications).where(and(...conditions)).orderBy(desc(communications.createdAt));
-      }),
-    create: protectedProcedure
-      .input(z.object({
-        type: z.enum(['note','email','call','sms','meeting']).default('note'),
-        subject: z.string().optional(),
-        body: z.string(),
-        direction: z.enum(['inbound','outbound','internal']).default('internal'),
-        contactName: z.string().optional(),
-        contactEmail: z.string().optional(),
-        bookingId: z.number().optional(),
-        leadId: z.number().optional(),
-      }))
-      .mutation(async ({ ctx, input }) => {
-        const { assertAllOwned } = await import('./ownership');
-        await assertAllOwned({ booking: input.bookingId, lead: input.leadId }, ctx.user.id);
-        const { getDb } = await import('./db');
-        const { communications } = await import('../drizzle/schema');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.insert(communications).values({
-          ownerId: ctx.user.id,
-          bookingId: input.bookingId ?? null,
-          leadId: input.leadId ?? null,
-          type: input.type,
-          subject: input.subject ?? null,
-          body: input.body,
-          direction: input.direction,
-          contactName: input.contactName ?? null,
-          contactEmail: input.contactEmail ?? null,
-          createdAt: Date.now(),
-        });
-        return { success: true };
-      }),
-    delete: protectedProcedure
-      .input(z.object({ id: z.number() }))
-      .mutation(async ({ ctx, input }) => {
-        const { getDb } = await import('./db');
-        const { communications } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.delete(communications).where(and(eq(communications.id, input.id), eq(communications.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-  }),
-
-  // ─── Seating Charts ──────────────────────────────────────────────────────────
-  seating: router({
-    get: protectedProcedure
-      .input(z.object({ bookingId: z.number().optional(), leadId: z.number().optional() }))
-      .query(async ({ ctx, input }) => {
-        const { getDb } = await import('./db');
-        const { seatingCharts } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) return null;
-        const conditions: any[] = [eq(seatingCharts.ownerId, ctx.user.id)];
-        if (input.bookingId) conditions.push(eq(seatingCharts.bookingId, input.bookingId));
-        else if (input.leadId) conditions.push(eq(seatingCharts.leadId, input.leadId));
-        const rows = await db.select().from(seatingCharts).where(and(...conditions)).limit(1);
-        return rows[0] ?? null;
-      }),
-    save: protectedProcedure
-      .input(z.object({
-        bookingId: z.number().optional(),
-        leadId: z.number().optional(),
-        canvasData: z.string(),
-        guestCount: z.number().default(0),
-        name: z.string().default('Seating Chart'),
-      }))
-      .mutation(async ({ ctx, input }) => {
-        const { assertAllOwned } = await import('./ownership');
-        await assertAllOwned({ booking: input.bookingId, lead: input.leadId }, ctx.user.id);
-        const { getDb } = await import('./db');
-        const { seatingCharts } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const now = Date.now();
-        const conditions: any[] = [eq(seatingCharts.ownerId, ctx.user.id)];
-        if (input.bookingId) conditions.push(eq(seatingCharts.bookingId, input.bookingId));
-        else if (input.leadId) conditions.push(eq(seatingCharts.leadId, input.leadId));
-        const existing = await db.select().from(seatingCharts).where(and(...conditions)).limit(1);
-        if (existing[0]) {
-          await db.update(seatingCharts).set({ canvasData: input.canvasData, guestCount: input.guestCount, name: input.name, updatedAt: now }).where(and(eq(seatingCharts.id, existing[0].id), eq(seatingCharts.ownerId, ctx.user.id)));
-        } else {
-          await db.insert(seatingCharts).values({ ownerId: ctx.user.id, bookingId: input.bookingId ?? null, leadId: input.leadId ?? null, name: input.name, canvasData: input.canvasData, guestCount: input.guestCount, createdAt: now, updatedAt: now });
-        }
         return { success: true };
       }),
   }),
@@ -9573,7 +8131,12 @@ Return ONLY valid JSON.`;
         if (!db) throw new Error('DB not available');
         const [wc] = await db.select().from(weddingChecklists).where(eq(weddingChecklists.shareToken, input.token)).limit(1);
         if (!wc) throw new TRPCError({ code: 'NOT_FOUND', message: 'Link not found' });
-        await db.update(weddingChecklists).set({ submittedAt: new Date(), updatedAt: new Date() }).where(eq(weddingChecklists.id, wc.id));
+        const submittedAt = new Date();
+        await db.update(weddingChecklists).set({ submittedAt, updatedAt: submittedAt }).where(eq(weddingChecklists.id, wc.id));
+        // Tell the venue, once per day the couple submits (sending it again
+        // after a change the same day doesn't repeat the alert).
+        const { notifyWeddingChecklistSubmitted } = await import('./weddingChecklist');
+        await notifyWeddingChecklistSubmitted(wc, submittedAt);
         return { success: true };
       }),
   }),
@@ -10050,8 +8613,13 @@ Return ONLY valid JSON.`;
         const ids = (sr.linkedChecklistIds as number[] | null) ?? [];
         let checklists: { id: number; name: string; token: string; items: any[] }[] = [];
         if (ids.length > 0) {
-          const cls = await db.select().from(dailyChecklists).where(inArray(dailyChecklists.id, ids));
-          const items = await db.select().from(dailyChecklistItems).where(inArray(dailyChecklistItems.checklistId, ids));
+          // Only this venue's own checklists: each one's token opens it for editing,
+          // and rows saved before links were checked may name another venue's.
+          const cls = await db.select().from(dailyChecklists).where(and(inArray(dailyChecklists.id, ids), eq(dailyChecklists.ownerId, sr.ownerId)));
+          const ownIds = cls.map(c => c.id);
+          const items = ownIds.length > 0
+            ? await db.select().from(dailyChecklistItems).where(and(inArray(dailyChecklistItems.checklistId, ownIds), eq(dailyChecklistItems.ownerId, sr.ownerId)))
+            : [];
           checklists = ids
             .map(id => {
               const cl = cls.find(c => c.id === id);
@@ -10151,6 +8719,7 @@ Return ONLY valid JSON.`;
         if (!db) throw new Error('DB not available');
         const token = cryptoMod.randomBytes(24).toString('hex');
         const now = Date.now();
+        const linkedChecklistIds = input.linkedChecklistIds ? await ownDailyChecklistIds(input.linkedChecklistIds, ctx.user.id) : null;
         const [created] = await db.insert(shiftRunsheets).values({
           ownerId: ctx.user.id,
           date: input.date ?? null,
@@ -10161,7 +8730,7 @@ Return ONLY valid JSON.`;
           specialNotes: input.specialNotes ?? null,
           marketFish: input.marketFish ?? null,
           thingsToPush: input.thingsToPush ?? null,
-          linkedChecklistIds: input.linkedChecklistIds ?? null,
+          linkedChecklistIds,
           token,
           createdAt: now,
           updatedAt: now,
@@ -10189,6 +8758,7 @@ Return ONLY valid JSON.`;
         const db = await getDb();
         if (!db) throw new Error('DB not available');
         const { id, ...fields } = input;
+        if (fields.linkedChecklistIds) fields.linkedChecklistIds = await ownDailyChecklistIds(fields.linkedChecklistIds, ctx.user.id);
         await db.update(shiftRunsheets).set({ ...fields, updatedAt: Date.now() })
           .where(and(eq(shiftRunsheets.id, id), eq(shiftRunsheets.ownerId, ctx.user.id)));
         return { success: true };
@@ -10259,24 +8829,6 @@ Return ONLY valid JSON.`;
         const { leads } = await import('../drizzle/schema');
         await db.update(leads).set({ assignedTo: null }).where(and(eq(leads.assignedTo, input.id), eq(leads.ownerId, ctx.user.id)));
         return { success: true };
-      }),
-
-    getByToken: publicProcedure
-      .input(z.object({ token: z.string() }))
-      .query(async ({ input, ctx }) => {
-        enforceRateLimit('teamMember:getByToken', getRequestIp(ctx.req), 120, 60_000);
-        const { getDb } = await import('./db');
-        const { teamMembers, users } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) return null;
-        const [member] = await db.select().from(teamMembers)
-          .where(and(eq(teamMembers.accessToken, input.token), eq(teamMembers.isActive, true)))
-          .limit(1);
-        if (!member) return null;
-        const [owner] = await db.select().from(users).where(eq(users.id, member.ownerId)).limit(1);
-        if (!owner) return null;
-        return { member, ownerOpenId: owner.openId, ownerName: owner.name };
       }),
   }),
   apiTokens: router({
@@ -10393,7 +8945,7 @@ Return ONLY valid JSON.`;
           await db.update(venueSettings).set({ staffEmails: next, updatedAt: new Date() })
             .where(eq(venueSettings.ownerId, ctx.user.id));
         } else {
-          await db.insert(venueSettings).values({ ownerId: ctx.user.id, staffEmails: next });
+          await db.insert(venueSettings).values({ ownerId: ctx.user.id, slug: await unusedVenueSlug(`venue-${ctx.user.id}`, ctx.user.id), staffEmails: next });
         }
         return next;
       }),
@@ -10456,7 +9008,7 @@ Return ONLY valid JSON.`;
           await db.update(venueSettings).set({ staffEmails: next, updatedAt: new Date() })
             .where(eq(venueSettings.ownerId, ctx.user.id));
         } else {
-          await db.insert(venueSettings).values({ ownerId: ctx.user.id, staffEmails: next });
+          await db.insert(venueSettings).values({ ownerId: ctx.user.id, slug: await unusedVenueSlug(`venue-${ctx.user.id}`, ctx.user.id), staffEmails: next });
         }
         return { added, total: next.length, skippedDuplicates, skippedInvalid };
       }),

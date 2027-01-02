@@ -1,10 +1,9 @@
 import React, { Fragment, useState, useMemo, useRef, useEffect, useId } from "react";
-import { ymdInTz } from "@shared/automatedTasks";
+import { GST_SETTINGS_NOTE } from "@shared/gst";
 import { createPortal } from "react-dom";
-import { Link, useLocation } from "wouter";
+import { useLocation } from "wouter";
 import InstallAppHint from "@/components/InstallAppHint";
 import { Button } from "@/components/ui/button";
-import { SectionHead } from "@/components/ui/section-head";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -13,9 +12,9 @@ import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover
 import {
   LayoutDashboard, Users, FileText, Calendar, Settings, ChevronLeft, ChevronRight, ChevronDown, ChevronUp,
   Plus, Search, ExternalLink, MessageSquare, TrendingUp, CheckCircle, Clock, Copy,
-  ChefHat, UtensilsCrossed, Wine, Trash2, Pencil, Mail, Send,
-  BarChart2, DollarSign, X, MapPin, LayoutGrid, Camera, Eye, EyeOff, Grid, Image as ImageIcon, Edit2,
-  ArrowUpDown, CreditCard, AlertCircle, Upload, List, Columns, MoveUp, MoveDown, Lock, Type,
+  UtensilsCrossed, Trash2, Pencil, Mail, Send,
+  BarChart2, DollarSign, X, MapPin, LayoutGrid, Eye, EyeOff, Grid, Image as ImageIcon, Edit2,
+  ArrowUpDown, AlertCircle, Upload, List, Columns, MoveUp, MoveDown, Lock, Type,
   SlidersHorizontal, GripVertical, Bell, Paperclip, Download, Printer, CheckSquare,
   Link as LinkIcon, LogOut, MoreHorizontal, Ban, RotateCcw, ArrowLeft, User as UserIcon, Phone, Building2
 } from "lucide-react";
@@ -35,28 +34,31 @@ import { Spinner } from "@/components/ui/spinner";
 import { getLoginUrl } from "@/const";
 import { toast } from "sonner";
 import { substituteTemplateVars, blankTemplateVars } from "@/lib/templateVars";
+import { emailAccountReady } from "@/lib/quickReply";
 import LostReasonDialog from "@/components/LostReasonDialog";
 import EmailTemplatesSettings from "@/components/EmailTemplatesSettings";
 import LeadClientPanel, { LeadRowBadges } from "@/components/LeadClientPanel";
 import WinBackPanel from "@/components/WinBackPanel";
 import CsvImportModal from "@/components/CsvImportModal";
-import StatusManager, { parseCustomStatuses, getStatusClasses, getStatusCalClasses, getStatusBarClasses, getStatusDayClasses, COLOR_PRESETS, type StatusDef } from "@/components/StatusManager";
+import StatusManager, { parseCustomStatuses, COLOR_PRESETS } from "@/components/StatusManager";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
+import { COLOUR_THEMES, normaliseThemeKey, useAppTheme } from "@/contexts/ThemeContext";
 import TasksPage from "@/pages/Tasks";
 import ReportsPage from "@/pages/Reports";
 import PaymentsBoard from "@/pages/PaymentsBoard";
-import NeedsYouToday from "@/components/NeedsYouToday";
 // Kept off the OverviewParts import line further down, which other branches edit.
 import { OverviewTasks } from "@/components/OverviewParts";
 import EnquiryListC from "@/components/EnquiryListC";
 import EnquiryFilterBar from "@/components/EnquiryFilterBar";
 import EnquiryDrawerExtras from "@/components/EnquiryDrawerExtras";
-import { type UpcomingEventRow } from "@/components/TodayPanel";
+import { type UpcomingEventRow } from "@/components/OverviewParts";
 import XeroSettingsCard from "@/components/XeroSettingsCard";
 import NowBookItConnection from "@/components/NowBookItConnection";
 import NbiEventPanel, { NbiEventNotice, nbiPanelId } from "@/components/NbiEventPanel";
 import FloorPlanEditor, { type CanvasData } from "@/components/FloorPlanEditor";
 import EventSpendSection from "@/components/EventSpendSection";
+import MenuPackagesEditor from "@/components/MenuPackagesEditor";
+import RecordPaymentForm from "@/components/RecordPaymentForm";
 import XeroPushModal from "@/components/XeroPushModal";
 import InvoiceLauncher, { type InvoiceTarget } from "@/components/InvoiceLauncher";
 import { NewInvoiceDialog } from "@/components/NewInvoiceDialog";
@@ -65,10 +67,10 @@ import FollowUpSettings from "@/components/FollowUpSettings";
 import { LeadResponseInfo } from "@/components/LeadResponseInfo";
 import InboxSettingsCard from "@/components/InboxSettingsCard";
 import LeadConversation, { ClientWroteChip, useReplyStatus, type buildReply } from "@/components/LeadConversation";
-import { eventFormatLabel, budgetRangeLabel } from "@shared/formFields";
 import { PARTIAL_LEAD_NOTE } from "@shared/leadConstants";
+import { openingHoursForForm, openingHoursState, venueFormToSave } from "@shared/businessHours";
 import { DEFAULT_PROPOSAL_TEMPLATE, PROPOSAL_SCALAR_TOKENS, PROPOSAL_BLOCK_TOKENS } from "@shared/proposalTemplate";
-import { leadFollowUpState, leadDatePassed, followUpDateArrived, CLOSED_LEAD_STATUSES as CLOSED_FOLLOWUP_STATUSES } from "@shared/followUp";
+import { leadFollowUpState, followUpDateArrived, CLOSED_LEAD_STATUSES as CLOSED_FOLLOWUP_STATUSES } from "@shared/followUp";
 import { awaitingVenue } from "@shared/needsReply";
 import MarkReplied, { type MarkRepliedResult } from "@/components/MarkReplied";
 import { replyOutcomeText } from "@shared/replyOutcome";
@@ -78,7 +80,6 @@ import { signatureProfiles, defaultSignatureId, effectiveFromName, signatureLabe
 import { contrastRatio, readableOn } from "@shared/contrast";
 import { monthGridTarget, monthGridDefaultDay, inShownMonth, monthCellLabel, friendlyDay, statusWords } from "@shared/monthGrid";
 import { statusBandFontSize } from "@shared/statusBandFit";
-import { CalendarStatusIcon } from "@/components/CalendarStatusIcon";
 import { enquirySignal } from "@shared/enquirySignal";
 import { parseTaskRules, describeTaskRule, defaultDoneWhenReplied, newTaskRuleId, replaceTaskRule, taskRuleFormValues, taskRuleKey, BOOKED_STATUSES, FUNCTION_PACK_STATUS, TASK_RULE_TRIGGERS } from "@shared/automatedTasks";
 import { DEFAULT_FORM_SUCCESS_MESSAGE, DEFAULT_LEAD_FORM_SUBTITLE, DEFAULT_AUTO_REPLY_INTRO } from "@shared/enquiryCopy";
@@ -91,6 +92,7 @@ import { scrollBehavior } from "@/lib/scrollBehavior";
 import { formatEventDate, DEFAULT_VENUE_TZ } from "@shared/eventDate";
 import BeoPreviewOverlay from "@/components/BeoPreviewOverlay";
 import { currency } from "@/lib/money";
+import { invalidateCatalogue } from "@/lib/invalidateCatalogue";
 import LeadProposals from "@/components/LeadProposals";
 import WalkthroughPanel from "@/components/WalkthroughPanel";
 import QuickNote from "@/components/QuickNote";
@@ -101,14 +103,13 @@ import { savedToastLabel } from "@/lib/editToast";
 import ProposalEmailSettings from "@/components/ProposalEmailSettings";
 import { FOOD_BILLING_OPTIONS, DRINKS_BILLING_OPTIONS, DEPOSIT_APPLIED_OPTIONS, BILLING_CUSTOM_MAX } from "@shared/billingTerms";
 import { ClashDialogHost, promptClashOverride, getClashes } from "@/components/ClashDialog";
-import { HoldPanel, HoldTag, DateClashChip, DoubleBookedTag, holdState, fmtHoldDay } from "@/components/DateHold";
+import { HoldPanel, DoubleBookedTag, holdState, fmtHoldDay } from "@/components/DateHold";
 import GlobalFinder from "@/components/GlobalFinder";
 import EventSearchResults from "@/components/EventSearchResults";
-import MovedNote from "@/components/MovedNote";
 import { useNow } from "@/hooks/useNow";
 import { useEnquiryListState } from "@/hooks/useEnquiryListState";
 import {
-  EMPTY_FILTERS, LIST_PARAM_KEYS, activeCount, boardRows, effectiveView, enrichRows, keptPlace, listRows, shownListKey, viewCounts, viewDefaultSort,
+  EMPTY_FILTERS, LIST_PARAM_KEYS, activeCount, boardRows, effectiveView, enrichRows, keptPlace, shownListKey, viewCounts,
   type EnquiryFilters, type EnquiryView, type KeptPlace, type LeadLike, type ListCtx, type ListLayout, type ListRow,
 } from "@shared/enquiryFilters";
 import { LaneDot } from "@/components/EnquiryRow";
@@ -116,6 +117,9 @@ import { LANE_INK, LANE_MARK, rowLane } from "@shared/enquiryLane";
 import { statusPalette } from "@shared/statusPalette";
 import { singleKeyShortcutAllowed, readCalendarShortcutsOn, writeCalendarShortcutsOn } from "@/lib/shortcutGuard";
 import { useDashboardHistory } from "@/hooks/useDashboardHistory";
+import { useSettingsAddress } from "@/hooks/useSettingsAddress";
+import { settingsPlace } from "@/lib/settingsAddress";
+import { shownSettingsSection } from "@/lib/settingsSections";
 
 // ─── Contact Form Config ─────────────────────────────────────────────────────
 import { formFieldNames, mergeFormFields, type FormFieldDef } from "@shared/formFields";
@@ -136,15 +140,6 @@ const FORM_FONTS = [
   { key: 'serif', label: 'Elegant', sub: 'Georgia / Serif' },
   { key: 'cormorant', label: 'Classic', sub: 'Cormorant Garamond' },
   { key: 'dm', label: 'Refined', sub: 'DM Serif Display' },
-];
-
-const PIPELINE_STAGES = [
-  { key: "new", label: "NEW", color: "border-amber-400 bg-amber-100 text-amber-900" },
-  { key: "contacted", label: "CONTACTED", color: "border-sky-400 bg-sky-100 text-sky-800" },
-  { key: "proposal_sent", label: "PROPOSAL SENT", color: "border-blue-600 bg-blue-100 text-blue-900" },
-  { key: "negotiating", label: "NEGOTIATING", color: "border-orange-400 bg-orange-100 text-orange-800" },
-  { key: "booked", label: "CONFIRMED", color: "border-blue-500 bg-blue-100 text-blue-800" },
-  { key: "lost", label: "LOST", color: "border-stone-400 bg-stone-200 text-stone-700" },
 ];
 
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
@@ -322,18 +317,6 @@ function KanbanSettingsDialog({
   );
 }
 
-
-// ── Helper: redirects the "menu" top-level tab to Settings > Menu & Catalogue ──
-function MenuTabRedirect({ setTab, setSettingsSubTab }: {
-  setTab: (t: "settings") => void;
-  setSettingsSubTab: (t: "menu") => void;
-}) {
-  useEffect(() => {
-    setTab("settings");
-    setSettingsSubTab("menu");
-  }, []);
-  return null;
-}
 
 // ── API Tokens (Claude / MCP integration) ────────────────────────────────
 function ApiTokensSection() {
@@ -526,13 +509,15 @@ function SpacePricingFields<T extends SpacePricingForm>({ form, setForm }: { for
   );
 }
 
-function SettingsSidebar({ settingsSubTab, setSettingsSubTab, venueName, venueLogoUrl, isAdmin = false, canManageAccount = true }: {
+function SettingsSidebar({ settingsSubTab, setSettingsSubTab, venueName, venueLogoUrl, showWaitlist = false, showOwnTools = false, canManageAccount = true }: {
   settingsSubTab: string;
   setSettingsSubTab: (t: any) => void;
   venueName?: string;
   venueLogoUrl?: string;
-  // The VenueFlowHQ marketing waitlist is the platform owner's, not a venue's.
-  isAdmin?: boolean;
+  // Only in Bar Franco's workspace (auth.me isPlatformOwner): the VenueFlowHQ
+  // waitlist (owner login only) and its own tools, EON Report and Ordering Guide.
+  showWaitlist?: boolean;
+  showOwnTools?: boolean;
   // Only account managers (owner / full-access login) see the owner-only
   // sub-tabs: Brand Pack, Team / Account Logins and Integrations. A manager
   // team link gets everything else.
@@ -545,12 +530,11 @@ function SettingsSidebar({ settingsSubTab, setSettingsSubTab, venueName, venueLo
       ...(canManageAccount ? [{ id: "brand-pack", label: "Brand Pack" }] : []),
       { id: "floor-plans", label: "Floor Plans" },
       { id: "menu", label: "Menu & Catalogue" },
-      { id: "taxes", label: "Taxes & Fees" },
     ]},
     { label: "Enquiries & sales", items: [
       { id: "lead-form", label: "Contact Form" },
       { id: "statuses", label: "Enquiry Statuses" },
-      ...(isAdmin ? [{ id: "waitlist", label: "Waitlist" }] : []),
+      ...(showWaitlist ? [{ id: "waitlist", label: "Waitlist" }] : []),
       { id: "templates", label: "Templates" },
       { id: "follow-ups", label: "Follow-ups" },
       { id: "automated-tasks", label: "Automated Tasks" },
@@ -608,16 +592,18 @@ function SettingsSidebar({ settingsSubTab, setSettingsSubTab, venueName, venueLo
             Daily Checklists
             <ExternalLink className="w-3.5 h-3.5 opacity-60" aria-hidden="true" />
           </a>
-          <a href="/eon-report.html" target="_blank" rel="noopener noreferrer"
+          {showOwnTools && (<>
+          <a href="/tools/eon-report"
             className="shrink-0 whitespace-nowrap flex items-center gap-1.5 px-3 min-h-[40px] font-inter text-sm font-medium text-gray-600 bg-gray-50 border border-border rounded-full hover:bg-gray-100 transition-colors">
             EON Report
             <ExternalLink className="w-3.5 h-3.5 opacity-60" aria-hidden="true" />
           </a>
-          <a href="/ordering-guide.html" target="_blank" rel="noopener noreferrer"
+          <a href="/tools/ordering-guide"
             className="shrink-0 whitespace-nowrap flex items-center gap-1.5 px-3 min-h-[40px] font-inter text-sm font-medium text-gray-600 bg-gray-50 border border-border rounded-full hover:bg-gray-100 transition-colors">
             Ordering Guide
             <ExternalLink className="w-3.5 h-3.5 opacity-60" aria-hidden="true" />
           </a>
+          </>)}
         </div>
       </div>
       {/* Desktop: sidebar */}
@@ -669,24 +655,22 @@ function SettingsSidebar({ settingsSubTab, setSettingsSubTab, venueName, venueLo
             Staff Portal Links
             <ExternalLink className="w-3 h-3 opacity-0 group-hover:opacity-60 transition-opacity" />
           </a>
+          {showOwnTools && (<>
           <a
-            href="/eon-report.html"
-            target="_blank"
-            rel="noopener noreferrer"
+            href="/tools/eon-report"
             className="w-full text-left px-4 py-2 font-dm text-sm text-gray-600 hover:text-gray-900 hover:bg-gray-50 border-l-2 border-transparent flex items-center justify-between group"
           >
             EON Report
             <ExternalLink className="w-3 h-3 opacity-0 group-hover:opacity-60 transition-opacity" />
           </a>
           <a
-            href="/ordering-guide.html"
-            target="_blank"
-            rel="noopener noreferrer"
+            href="/tools/ordering-guide"
             className="w-full text-left px-4 py-2 font-dm text-sm text-gray-600 hover:text-gray-900 hover:bg-gray-50 border-l-2 border-transparent flex items-center justify-between group"
           >
             Ordering Guide
             <ExternalLink className="w-3 h-3 opacity-0 group-hover:opacity-60 transition-opacity" />
           </a>
+          </>)}
         </div>
       </aside>
     </>
@@ -782,86 +766,6 @@ function SectionOrPlain({ asSection, heading, ...rest }: Omit<React.ComponentPro
   );
 }
 
-function PostEventSpendPrompt() {
-  const utils = trpc.useUtils();
-  const { data: pending } = trpc.bookings.pendingSpend.useQuery();
-  const recordSpend = trpc.bookings.recordActualSpend.useMutation({
-    onSuccess: () => { utils.bookings.pendingSpend.invalidate(); toast.success('Actual spend recorded'); },
-    onError: (e) => toast.error(e.message ?? 'Failed to save'),
-  });
-  const dismiss = trpc.bookings.dismissSpendPrompt.useMutation({
-    onSuccess: () => utils.bookings.pendingSpend.invalidate(),
-  });
-  const [drafts, setDrafts] = useState<Record<number, { spend: string; notes: string }>>({});
-  if (!pending || pending.length === 0) return null;
-  return (
-    <div className="dante-card p-5 border-l-4 border-l-amber-500 bg-amber-50/40">
-      <div className="flex items-start gap-3 mb-3">
-        <DollarSign className="w-5 h-5 text-amber-700 flex-shrink-0 mt-0.5" />
-        <div className="flex-1">
-          <div className="font-cormorant text-lg font-semibold text-ink">Record actual spend</div>
-          <div className="font-dm text-xs text-ink/60">
-            {pending.length} {pending.length === 1 ? 'event' : 'events'} finished 2+ days ago without a final spend recorded — track what was actually paid for accurate reporting.
-          </div>
-        </div>
-      </div>
-      <div className="space-y-2">
-        {pending.map((b: any) => {
-          const draft = drafts[b.id] ?? { spend: '', notes: '' };
-          const dateStr = b.eventDate ? new Date(b.eventDate).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
-          const quoted = b.totalNzd ? Number(b.totalNzd) : null;
-          return (
-            <div key={b.id} className="flex flex-wrap items-center gap-2 p-3 bg-white border border-amber-200/60">
-              <div className="flex-1 min-w-[180px]">
-                <div className="font-dm text-sm font-medium text-ink">{b.firstName} {b.lastName ?? ''}</div>
-                <div className="font-dm text-xs text-ink/70">{dateStr}{quoted ? ` · Quoted $${quoted.toLocaleString()}` : ''}</div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="font-dm text-sm text-ink/60">$</span>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  placeholder="0.00"
-                  aria-label={`Final spend for ${b.firstName} ${b.lastName ?? ''}`.trim()}
-                  value={draft.spend}
-                  onChange={e => setDrafts(d => ({ ...d, [b.id]: { ...draft, spend: e.target.value } }))}
-                  className="w-28 border border-gold/30 px-2 py-1 text-sm font-dm rounded-none focus:outline-none focus:border-forest"
-                />
-                <input
-                  type="text"
-                  placeholder="Notes (optional)"
-                  aria-label={`Notes for ${b.firstName} ${b.lastName ?? ''}`.trim()}
-                  value={draft.notes}
-                  onChange={e => setDrafts(d => ({ ...d, [b.id]: { ...draft, notes: e.target.value } }))}
-                  className="w-40 border border-gold/30 px-2 py-1 text-sm font-dm rounded-none focus:outline-none focus:border-forest"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const num = parseFloat(draft.spend);
-                    if (!isFinite(num) || num < 0) { toast.error('Enter a valid amount'); return; }
-                    recordSpend.mutate({ id: b.id, actualSpend: num, actualSpendNotes: draft.notes || undefined });
-                  }}
-                  disabled={recordSpend.isPending}
-                  className="font-bebas tracking-widest text-[11px] px-3 py-1.5 bg-forest text-cream hover:bg-forest-dark transition-colors disabled:opacity-50">
-                  SAVE
-                </button>
-                <button
-                  type="button"
-                  onClick={() => dismiss.mutate({ id: b.id })}
-                  title="Dismiss"
-                  className="text-ink/65 hover:text-ink transition-colors p-1">
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
 /**
  * Space picker that supports selecting MULTIPLE spaces (e.g. Bar + Restaurant
  * for a full-venue event). The value is stored as a comma-joined string in the
@@ -906,7 +810,7 @@ function SpaceMultiSelect({ value, onChange, spaces, invalid }: {
 }
 
 export default function Dashboard() {
-  const { user, isAuthenticated, loading, isTeamMember, isStaff, error: authError, refresh: refreshAuth, logout } = useAuth();
+  const { user, isAuthenticated, loading, isTeamMember, isStaff, isPlatformOwner, canSeeWaitlist, error: authError, refresh: refreshAuth, logout } = useAuth();
   // Only the venue owner (or a full-access account login) manages the account —
   // its logins, team access links, integrations (Xero/NBI/API tokens) and Brand
   // Pack. A team-access-link session (manager or staff) is not an account
@@ -922,25 +826,28 @@ export default function Dashboard() {
     try { await logout(); } catch { /* session already gone — fall through */ }
     window.location.href = "/login";
   };
-  type DashTab = "overview"|"enquiries"|"pipeline"|"calendar"|"menu"|"settings"|"tasks"|"reports"|"payments";
-  type SettingsSubTab = "venue"|"brand-pack"|"lead-form"|"integrations"|"menu"|"templates"|"email"|"staff-emails"|"automated-tasks"|"taxes"|"team"|"billing"|"group-settings"|"profile"|"email-settings"|"floor-plans"|"statuses"|"waitlist"|"follow-ups";
+  type DashTab = "overview"|"enquiries"|"calendar"|"settings"|"tasks"|"reports"|"payments";
+  type SettingsSubTab = "venue"|"brand-pack"|"lead-form"|"integrations"|"menu"|"templates"|"email"|"staff-emails"|"automated-tasks"|"team"|"floor-plans"|"statuses"|"waitlist"|"follow-ups";
   // "expressbook" is left out on purpose: the feature is unfinished, so an
   // old ?tab=expressbook link falls back to the overview.
   // "contacts" and "expressbook" are gone: Contacts was an empty, unlinked
   // list (repeat clients show on their enquiries instead) and Express Book is
   // unfinished. Old links fall back to the overview.
-  const DASH_TABS: readonly DashTab[] = ["overview","enquiries","pipeline","calendar","menu","settings","tasks","reports","payments"];
-  const SETTINGS_SUB_TABS: readonly SettingsSubTab[] = ["venue","brand-pack","lead-form","integrations","menu","templates","email","staff-emails","automated-tasks","taxes","team","group-settings","floor-plans","statuses","waitlist","follow-ups"];
-  // "profile" and "email-settings" are mock-ups whose buttons do nothing, so
-  // they're no longer reachable by URL (?sub=profile falls back to Venue).
+  const DASH_TABS: readonly DashTab[] = ["overview","enquiries","calendar","settings","tasks","reports","payments"];
+  const SETTINGS_SUB_TABS: readonly SettingsSubTab[] = ["venue","brand-pack","lead-form","integrations","menu","templates","email","staff-emails","automated-tasks","team","floor-plans","statuses","waitlist","follow-ups"];
+  // Any other ?sub= value (old mock-ups such as group-settings or profile,
+  // or the old Taxes & Fees page, now a line under Venue) falls back to Venue.
   const isDashTab = (v: string | null): v is DashTab => v !== null && (DASH_TABS as readonly string[]).includes(v);
+  // Old links: ?tab=pipeline was the Enquiries board and ?tab=menu was
+  // Settings > Menu & Catalogue. Mapped here, in one place.
+  const legacyTab = (v: string | null): DashTab | null => v === "pipeline" ? "enquiries" : v === "menu" ? "settings" : null;
   const isSettingsSubTab = (v: string | null): v is SettingsSubTab => v !== null && (SETTINGS_SUB_TABS as readonly string[]).includes(v);
   const _qp = new URLSearchParams(window.location.search);
   const _rawTab = _qp.get('tab');
   const _rawSub = _qp.get('sub');
-  const _initTab: DashTab = isDashTab(_rawTab) ? (_rawTab === "pipeline" ? "enquiries" : _rawTab) : "overview";
+  const _initTab: DashTab = legacyTab(_rawTab) ?? (isDashTab(_rawTab) ? _rawTab : "overview");
   // (staff are redirected off restricted tabs by the effect below)
-  const _initSubTab: SettingsSubTab = isSettingsSubTab(_rawSub) ? _rawSub : "venue";
+  const _initSubTab: SettingsSubTab = _rawTab === "menu" ? "menu" : isSettingsSubTab(_rawSub) ? _rawSub : "venue";
   const [tab, setTab] = useState<DashTab>(_initTab);
   // A staff login can only use the calendar and tasks; anything else (including
   // a bookmarked ?tab=payments URL) lands on the calendar. The server refuses
@@ -948,31 +855,31 @@ export default function Dashboard() {
   useEffect(() => {
     if (isStaff && tab !== "calendar" && tab !== "tasks") setTab("calendar");
   }, [isStaff, tab]);
-  // The standalone Pipeline tab was folded into Enquiries (its kanban view);
-  // redirect any bookmarked ?tab=pipeline so it doesn't land on a blank screen.
-  useEffect(() => {
-    if (tab === "pipeline") setTab("enquiries");
-  }, [tab]);
-  const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>(_initSubTab);
-  // Integrations: the "New API connection" button opens the key set-up form.
+  // The section asked for (a click, a link, Back), and the one shown: a
+  // sub-tab this login can't open (e.g. a bookmarked ?sub=integrations for a
+  // manager) shows Venue, so the sidebar and the panel never disagree. Worked
+  // out here rather than by moving the login afterwards, which counted as a
+  // new choice and left Back stuck on Settings (lib/settingsSections.ts).
+  const [askedSettingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>(_initSubTab);
+  // canSeeWaitlist comes with the user from auth.me: unknown until it loads.
+  const settingsWho = { canManageAccount, canSeeWaitlist: user ? canSeeWaitlist : undefined };
+  const settingsSubTab = shownSettingsSection(askedSettingsSubTab, SETTINGS_SUB_TABS, settingsWho, "venue");
+  // Integrations: the "Connect Now Book It" button opens its key set-up form.
   const [newApiConnection, setNewApiConnection] = useState(0);
   const newApiConnectionRef = useRef<HTMLButtonElement>(null);
-  // A manager (or any non-account-manager) who lands on an owner-only sub-tab —
-  // e.g. a bookmarked ?sub=integrations — is moved to Venue, so the sidebar and
-  // the panel never disagree. The server refuses those calls regardless.
-  useEffect(() => {
-    if (!canManageAccount && (settingsSubTab === "brand-pack" || settingsSubTab === "team" || settingsSubTab === "integrations")) {
-      setSettingsSubTab("venue");
-    }
-  }, [canManageAccount, settingsSubTab]);
   // A second URL param picks the section WITHIN a settings tab (Venue's
   // Spaces, Menu's catalogue), so a deep link like ?sub=venue&stab=spaces
   // lands on the right section instead of the tab's default.
   const _rawStab = _qp.get('stab');
   const [venueSettingsSection, setVenueSettingsSection] = useState<"details"|"profile"|"spaces">(
     _initSubTab === "venue" && (["details","profile","spaces"] as const).includes(_rawStab as any) ? _rawStab as any : "details");
-  const [menuSettingsSection, setMenuSettingsSection] = useState<"packages"|"catalogue">(
-    _initSubTab === "menu" && (["packages","catalogue"] as const).includes(_rawStab as any) ? _rawStab as any : "catalogue");
+  // Menu & Catalogue shows the catalogue and the menu packages on one page;
+  // ?stab=packages (the proposal builder's link) scrolls to the packages.
+  // Read once, as the page opens: the address is tidied straight after
+  // (packages isn't a section of its own, so useSettingsAddress drops it),
+  // and the editor only draws once the dashboard has loaded.
+  const [menuSettingsSection, setMenuSettingsSection] = useState<"catalogue">("catalogue");
+  const [openMenuPackages] = useState(_initSubTab === "menu" && _rawStab === "packages");
   const [showCatalogAiPanel, setShowCatalogAiPanel] = useState(false);
   const [catalogAiText, setCatalogAiText] = useState("");
   const [catalogPdfLoading, setCatalogPdfLoading] = useState(false);
@@ -1472,6 +1379,10 @@ export default function Dashboard() {
   // typing a client's name — no hunting the Payments board for the row or
   // drilling into an event drawer. Also offers a one-off (no-event) invoice.
   const [invoiceLauncherOpen, setInvoiceLauncherOpen] = useState(false);
+  // Invoicing goes through Xero: the INVOICE buttons only show once it's
+  // connected (Settings › Integrations). Staff can't invoice.
+  const { data: xeroConnection } = trpc.xero.hasConnection.useQuery(undefined, { enabled: !!user?.id && !isStaff, staleTime: 60_000 });
+  const canInvoice = !isStaff && !!xeroConnection?.connected;
   const [showNewInvoice, setShowNewInvoice] = useState(false);
   // Open the send-to-Xero modal for a booking, from any entry point. Carries
   // the stream to start on so the modal opens on the right invoice type.
@@ -1575,9 +1486,6 @@ export default function Dashboard() {
   const [quickCreateForm, setQuickCreateForm] = useState({ firstName: '', lastName: '', eventType: '', eventTime: '', guestCount: '', notes: '', status: 'new' as 'new' | 'contacted' | 'booked', spaceName: '' });
   const quickCreateFormId = useId();
   const [quickCreateSpaceError, setQuickCreateSpaceError] = useState(false);
-  const [widgetEditMode, setWidgetEditMode] = useState(false);
-  const [widgetOrder, setWidgetOrder] = useState<string[]>(["stats", "calendar", "enquiries"]);
-  const [hiddenWidgets, setHiddenWidgets] = useState<Set<string>>(new Set());
   const [showStatsCustomize, setShowStatsCustomize] = useState(false);
   const [hiddenStats, setHiddenStats] = useState<Set<string>>(() => {
     try { return new Set(JSON.parse(localStorage.getItem('vfhq_hidden_stats') ?? '[]')); } catch { return new Set(); }
@@ -1590,10 +1498,8 @@ export default function Dashboard() {
     if (tab !== "tasks") setTasksOpenFilter(undefined);
     if (tab !== "payments") setPaymentsOpenFilter(undefined);
   }, [tab]);
-  const [widgetSizes, setWidgetSizes] = useState<Record<string, 'half' | 'full'>>({});
   const [collapsedInboxSections, setCollapsedInboxSections] = useState<Set<string>>(new Set());
   const [showAddLead, setShowAddLead] = useState(false);
-  const [spendSectionOpen, setSpendSectionOpen] = useState(false);
   const [showCsvImport, setShowCsvImport] = useState(false);
   const [enquiryPasteText, setEnquiryPasteText] = useState('');
   const [enquiryParsing, setEnquiryParsing] = useState(false);
@@ -1602,9 +1508,13 @@ export default function Dashboard() {
   // Manual entry is the default: it always works. Smart paste needs an AI key on
   // the server, which not every venue has set up, so it only opens by default
   // for someone who picked it themselves (the choice is remembered).
-  const [enquiryPasteMode, setEnquiryPasteMode] = useState<boolean>(() => {
+  const [enquiryPasteChoice, setEnquiryPasteMode] = useState<boolean>(() => {
     try { return localStorage.getItem('vfhq_enquiry_paste_mode') === '1'; } catch { return false; }
   });
+  // Smart paste only where the server has an AI key; otherwise the form alone.
+  const { data: aiStatus } = trpc.ai.available.useQuery(undefined, { enabled: !!user?.id && !isStaff, staleTime: 5 * 60_000 });
+  const smartPasteAvailable = !!aiStatus?.available;
+  const enquiryPasteMode = enquiryPasteChoice && smartPasteAvailable;
   const chooseEnquiryMode = (paste: boolean) => {
     setEnquiryPasteMode(paste);
     try { localStorage.setItem('vfhq_enquiry_paste_mode', paste ? '1' : '0'); } catch { /* private mode */ }
@@ -1637,31 +1547,6 @@ export default function Dashboard() {
 
   // One-tap follow-up: email the enquirer a nudge and push the next follow-up
   // out a week (so the lead leaves the "needs follow-up" list).
-  const sendFollowUp = trpc.leads.sendFollowUp.useMutation({
-    onSuccess: (res: any, vars) => {
-      if (res?.sent) {
-        const next = res.nextFollowUp ? new Date(res.nextFollowUp).toLocaleDateString('en-NZ', { weekday: 'short', day: 'numeric', month: 'short' }) : null;
-        toast.success(`Follow-up sent to ${res.to} and logged on the enquiry.${next ? ` Next follow-up: ${next}.` : ''}`);
-        refetchLeads();
-        utils.dashboard.invalidate();
-        utils.followUps.leadStatus.invalidate();
-        utils.inbox.invalidate();
-        utils.leads.getActivity.invalidate({ leadId: vars.leadId });
-        const patch = (prev: any) => prev && prev.id === vars.leadId
-          ? { ...prev, followUpDate: res.nextFollowUp ?? prev.followUpDate, lastActivityAt: new Date(), ...(res.statusAdvanced ? { status: 'contacted', respondedAt: prev.respondedAt ?? new Date() } : {}) }
-          : prev;
-        setSelectedLead(patch);
-        setSelectedBooking((prev: any) => prev?._isLead ? patch(prev) : prev);
-      } else {
-        toast.error(
-          res?.reason === 'smtp_not_configured' ? 'Set up your email (SMTP) in Settings first, then you can send follow-ups.'
-          : res?.reason === 'no_client_email' ? 'This enquiry has no email address on file.'
-          : 'Could not send the follow-up — please try again.'
-        );
-      }
-    },
-    onError: () => toast.error('Could not send the follow-up — please try again.'),
-  });
 
   // ── In-app new enquiry notifications ──────────────────────────────────────
   const knownMaxLeadId = useRef<number | null>(null);
@@ -1775,14 +1660,6 @@ export default function Dashboard() {
       case 'conversion_rate': return setTab('reports');
     }
   };
-  const { data: selectedLeadActivity } = trpc.leads.getActivity.useQuery(
-    { leadId: selectedLead?.id ?? 0 },
-    { enabled: !!selectedLead?.id }
-  );
-  const { data: selectedLeadRunsheets } = trpc.runsheets.list.useQuery(
-    { leadId: selectedLead?.id ?? 0 },
-    { enabled: !!selectedLead?.id }
-  );
   const drawerLeadId = selectedBooking?._isLead ? selectedBooking.id : null;
   // The enquiry's status as the server has it (the drawer flips its own copy
   // the moment you pick one, before the change has actually gone through).
@@ -1925,15 +1802,10 @@ export default function Dashboard() {
     void utils.bookings.invalidate();
     void utils.dashboard.invalidate();
   };
-  const addDrawerPaymentMutation = trpc.payments.add.useMutation({
-    onSuccess: async () => { toast.success('Payment recorded'); await refreshDrawerPayments(); setDrawerNewPayment({ amount: '', type: 'deposit', method: 'bank_transfer', paidAt: ymdInTz(Date.now()), notes: '' }); },
-    onError: () => toast.error('Failed to record payment'),
-  });
   const deleteDrawerPaymentMutation = trpc.payments.delete.useMutation({
     onSuccess: async () => { toast.success('Payment removed'); await refreshDrawerPayments(); },
     onError: () => toast.error('Failed to remove payment'),
   });
-  const [drawerNewPayment, setDrawerNewPayment] = React.useState({ amount: '', type: 'deposit', method: 'bank_transfer', paidAt: ymdInTz(Date.now()), notes: '' });
   const { data: venueSettings, refetch: refetchSettings, isFetched: venueSettingsFetched, isError: venueSettingsError, isFetching: venueSettingsFetching } = trpc.venue.get.useQuery(
     { ownerId: user?.id },
     { enabled: !!user?.id }
@@ -1947,19 +1819,17 @@ export default function Dashboard() {
     const TAB_TITLES: Record<DashTab, string> = {
       overview: "Dashboard",
       enquiries: "Enquiries",
-      pipeline: "Pipeline",
       calendar: "Calendar",
-      menu: "Menu",
       settings: "Settings",
       tasks: "Tasks",
       reports: "Reports",
       payments: "Payments",
     };
-    // Settings has 15 sections under one tab: name the section too, so a
+    // Settings has 14 sections under one tab: name the section too, so a
     // screen-reader user hears which one opened (the h1 changes silently).
     const SETTINGS_TITLES: Partial<Record<SettingsSubTab, string>> = {
       venue: "Venue", "brand-pack": "Brand Pack", "floor-plans": "Floor Plans", menu: "Menu & Catalogue",
-      taxes: "Taxes & Fees", "lead-form": "Contact Form", statuses: "Enquiry Statuses", waitlist: "Waitlist",
+      "lead-form": "Contact Form", statuses: "Enquiry Statuses", waitlist: "Waitlist",
       templates: "Templates", "follow-ups": "Follow-ups", "automated-tasks": "Automated Tasks", email: "Email",
       "staff-emails": "BEO Email Recipients", team: "Team", integrations: "Integrations",
     };
@@ -2126,44 +1996,7 @@ export default function Dashboard() {
   const editDayTitle = isStaff ? undefined : (dateStr: string) => setEditingDayTitle(dateStr);
 
 
-  // ── Widget layout preferences ──────────────────────────────────────────
-  const { data: userPrefs } = trpc.userPreferences.get.useQuery(undefined, {
-    enabled: !!user?.id,
-  });
-  // Load saved layout when prefs arrive
-  const prefsLoaded = useRef(false);
   const suppressStatusToast = useRef(false);
-  useEffect(() => {
-    if (userPrefs && !prefsLoaded.current) {
-      prefsLoaded.current = true;
-      const layout = userPrefs.dashboardLayout as any;
-      if (layout?.widgetOrder?.length) setWidgetOrder(layout.widgetOrder);
-      if (layout?.hiddenWidgets?.length) setHiddenWidgets(new Set(layout.hiddenWidgets));
-      if (layout?.widgetSizes) setWidgetSizes(layout.widgetSizes);
-    }
-  }, [userPrefs]);
-  const saveLayout = trpc.userPreferences.save.useMutation();
-
-  function handleWidgetOrderChange(newOrder: string[]) {
-    setWidgetOrder(newOrder);
-    saveLayout.mutate({ widgetOrder: newOrder, hiddenWidgets: Array.from(hiddenWidgets), widgetSizes });
-  }
-  function handleToggleHidden(id: string) {
-    setHiddenWidgets(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      saveLayout.mutate({ widgetOrder: widgetOrder, hiddenWidgets: Array.from(next), widgetSizes });
-      return next;
-    });
-  }
-  function handleToggleWidgetSize(id: string) {
-    setWidgetSizes(prev => {
-      const current = prev[id] ?? 'half';
-      const next = { ...prev, [id]: current === 'half' ? 'full' as const : 'half' as const };
-      saveLayout.mutate({ widgetOrder, hiddenWidgets: Array.from(hiddenWidgets), widgetSizes: next });
-      return next;
-    });
-  }
 
   // A guest change reaches the run sheet; offer to update its food too.
   const offerFoodRescale = useFoodRescaleOffer();
@@ -2835,8 +2668,11 @@ export default function Dashboard() {
   useDashboardHistory<DashTab>({
     tab,
     setTab,
-    normalizeTab: raw => !isDashTab(raw) ? null : raw === "pipeline" ? "enquiries" : isStaff && raw !== "calendar" && raw !== "tasks" ? "calendar" : raw,
-    isTabAllowed: t => t !== "pipeline" && (!isStaff || t === "calendar" || t === "tasks"),
+    normalizeTab: raw => {
+      const t = legacyTab(raw) ?? (isDashTab(raw) ? raw : null);
+      return t && isStaff && t !== "calendar" && t !== "tasks" ? "calendar" : t;
+    },
+    isTabAllowed: t => !isStaff || t === "calendar" || t === "tasks",
     drawer: selectedBooking
       ? { kind: selectedBooking._isLead ? "lead" : "booking", id: selectedBooking.id }
       : selectedLead ? { kind: "lead", id: selectedLead.id } : null,
@@ -2844,7 +2680,27 @@ export default function Dashboard() {
     openLead: openLeadFromUrlOrFinder,
     openBooking: openBookingFromUrl,
     leadsLoaded: !!allLeads,
-    tabParams: { tab: "enquiries", keys: LIST_PARAM_KEYS },
+    tabParams: [{ tab: "enquiries", keys: LIST_PARAM_KEYS }, { tab: "settings", keys: ["sub", "stab"] }],
+  });
+  // The Settings section is in the address too (?sub=, ?stab=), so Reload,
+  // Back and a copied link come back to it.
+  const settingsPartOf = (sub: string) => sub === "venue" ? venueSettingsSection : sub === "menu" ? menuSettingsSection : null;
+  useSettingsAddress({
+    active: tab === "settings",
+    place: settingsPlace(settingsSubTab, settingsPartOf(settingsSubTab)),
+    asked: settingsPlace(askedSettingsSubTab, settingsPartOf(askedSettingsSubTab)),
+    onRestore: (sub, stab) => {
+      const asked: SettingsSubTab = isSettingsSubTab(sub) ? sub : "venue";
+      setSettingsSubTab(asked);
+      // The same check as drawing: a section this login can't open shows Venue.
+      const s = shownSettingsSection(asked, SETTINGS_SUB_TABS, settingsWho, "venue");
+      const venuePart = s === "venue" && asked === "venue" && (["details", "profile", "spaces"] as const).includes(stab as any) ? stab as "details" | "profile" | "spaces" : "details";
+      // Menu & Catalogue is one page now (the packages are a card on it).
+      const menuPart = "catalogue" as const;
+      if (s === "venue") setVenueSettingsSection(venuePart);
+      if (s === "menu") setMenuSettingsSection(menuPart);
+      return settingsPlace(s, s === "venue" ? venuePart : s === "menu" ? menuPart : null);
+    },
   });
 
   const parseEnquiryMutation = trpc.leads.parseEnquiryText.useMutation({
@@ -2971,12 +2827,8 @@ export default function Dashboard() {
   });
   const getBeoTokenMutation = trpc.bookings.getOrCreateBeoToken.useMutation();
 
-  // Menu packages
-  const { data: menuPackages, refetch: refetchMenuPackages } = trpc.menu.listPackages.useQuery(undefined, { enabled: !!user?.id });
-  const [menuForm, setMenuForm] = useState({ name: "", type: "food" as "food"|"beverages"|"food_and_beverages", description: "", pricePerHead: "", customPriceLabel: "", chefNotes: "", pdfUrl: "", pdfName: "" });
-  const [menuPdfUploading, setMenuPdfUploading] = useState(false);
-  const [showMenuForm, setShowMenuForm] = useState(false);
-  const [editingPackageId, setEditingPackageId] = useState<number|null>(null);
+  // Menu packages (edited in Settings › Menu & Catalogue, MenuPackagesEditor)
+  const { data: menuPackages } = trpc.menu.listPackages.useQuery(undefined, { enabled: !!user?.id });
 
   // Email compose state
   const [showEmailModal, setShowEmailModal] = useState(false);
@@ -3329,18 +3181,24 @@ export default function Dashboard() {
     onError: (err) => toast.error(err.message || "Failed to send email"),
   });
 
-  const createMenuPackage = trpc.menu.createPackage.useMutation({
-    onSuccess: () => { refetchMenuPackages(); setShowMenuForm(false); setMenuForm({ name: "", type: "food", description: "", pricePerHead: "", customPriceLabel: "", chefNotes: "", pdfUrl: "", pdfName: "" }); toast.success("Menu package added!"); },
-    onError: () => toast.error("Failed to add menu package"),
+  // The quick reply under an enquiry row (EnquiryListC). Unlike the compose
+  // window it shows a failed send in the reply itself, with the text kept,
+  // so there's no error toast here.
+  const quickReplySend = trpc.email.send.useMutation({
+    onSuccess: (data, vars) => {
+      utils.followUps.leadStatus.invalidate();
+      if (data?.lead) {
+        const first = ((allLeads ?? []).find((l: any) => l?.id === data.lead!.id)?.firstName ?? vars.toName?.split(' ')[0] ?? '').trim();
+        afterReply(data.lead.id, data, first ? `Sent to ${first}.` : 'Email sent.');
+        return;
+      }
+      toast.success('Email sent.');
+      refetchLeads();
+    },
   });
-  const updateMenuPackage = trpc.menu.updatePackage.useMutation({
-    onSuccess: () => { refetchMenuPackages(); setEditingPackageId(null); setShowMenuForm(false); setMenuForm({ name: "", type: "food", description: "", pricePerHead: "", customPriceLabel: "", chefNotes: "", pdfUrl: "", pdfName: "" }); toast.success("Package updated!"); },
-    onError: () => toast.error("Failed to update package"),
-  });
-  const deleteMenuPackage = trpc.menu.deletePackage.useMutation({
-    onSuccess: () => { refetchMenuPackages(); toast.success("Package deleted"); },
-    onError: () => toast.error("Failed to delete package"),
-  });
+  // Email is set up (Settings › Email). Unknown while settings load: assume so,
+  // and the server says if not.
+  const venueEmailReady = !venueSettings || emailAccountReady(venueSettings as any);
 
   // Checklist templates
   const { data: checklistTemplates, refetch: refetchChecklistTemplates } = trpc.checklists.listTemplates.useQuery(undefined, { enabled: isAuthenticated });
@@ -3369,24 +3227,11 @@ export default function Dashboard() {
     onError: () => toast.error("Couldn't save the template — please try again."),
   });
 
-  // Menu Sections & Sales Categories (for Settings > Menu)
-  const { data: menuSectionsList, refetch: refetchMenuSections } = trpc.menuSections.list.useQuery(undefined, { enabled: !!user?.id && settingsSubTab === 'menu' && menuSettingsSection === 'packages' });
-  const { data: salesCategoriesList, refetch: refetchSalesCategories } = trpc.salesCategories.list.useQuery(undefined, { enabled: !!user?.id && settingsSubTab === 'menu' && menuSettingsSection === 'packages' });
-  const [menuSettingsTab, setMenuSettingsTab] = useState<'sections'|'categories'|'items'>('sections');
-  const [showSectionForm, setShowSectionForm] = useState(false);
-  const [sectionForm, setSectionForm] = useState({ name: '', salesCategory: '', hasSalesTax: true, hasAdminFee: true, hasGratuity: true, applyToMin: true });
-  const [showCategoryForm, setShowCategoryForm] = useState(false);
-  const [categoryForm, setCategoryForm] = useState({ name: '' });
-  const createMenuSection = trpc.menuSections.create.useMutation({ onSuccess: () => { refetchMenuSections(); setShowSectionForm(false); setSectionForm({ name: '', salesCategory: '', hasSalesTax: true, hasAdminFee: true, hasGratuity: true, applyToMin: true }); toast.success('Section added!'); } });
-  const deleteMenuSection = trpc.menuSections.delete.useMutation({ onSuccess: () => { refetchMenuSections(); toast.success('Section deleted'); } });
-  const createSalesCategory = trpc.salesCategories.create.useMutation({ onSuccess: () => { refetchSalesCategories(); setShowCategoryForm(false); setCategoryForm({ name: '' }); toast.success('Category added!'); } });
-  const deleteSalesCategory = trpc.salesCategories.delete.useMutation({ onSuccess: () => { refetchSalesCategories(); toast.success('Category deleted'); } });
-
   // Menu Catalogue state
   const { data: catalogCategories, refetch: refetchCatalogCategories } = trpc.menuCatalog.listCategories.useQuery({ type: 'all' }, { enabled: !!user?.id && settingsSubTab === 'menu' && menuSettingsSection === 'catalogue' });
   const [catalogActiveType, setCatalogActiveType] = useState<'food'|'drink'>('food');
   const [catalogActiveCategoryId, setCatalogActiveCategoryId] = useState<number|null>(null);
-  const { data: catalogItems, refetch: refetchCatalogItems } = trpc.menuCatalog.listItems.useQuery(
+  const { data: catalogItems } = trpc.menuCatalog.listItems.useQuery(
     { categoryId: catalogActiveCategoryId ?? undefined },
     { enabled: !!user?.id && settingsSubTab === 'menu' && menuSettingsSection === 'catalogue' && catalogActiveCategoryId !== null }
   );
@@ -3399,7 +3244,7 @@ export default function Dashboard() {
   const [showCatalogCsvImport, setShowCatalogCsvImport] = useState(false);
   const [catalogGuestCount, setCatalogGuestCount] = useState('');
   const duplicateCatalogItem = trpc.menuCatalog.createItem.useMutation({
-    onSuccess: () => { refetchCatalogItems(); toast.success('Item duplicated!'); }
+    onSuccess: () => { invalidateCatalogue(utils); toast.success('Item duplicated!'); }
   });
 
   // Automated task rules
@@ -3420,28 +3265,30 @@ export default function Dashboard() {
     onSuccess: () => { refetchCatalogCategories(); setShowCatalogCategoryForm(false); setCatalogCategoryForm({ name: '', type: 'food', description: '' }); toast.success('Category created!'); }
   });
   const deleteCatalogCategory = trpc.menuCatalog.deleteCategory.useMutation({
-    onSuccess: () => { refetchCatalogCategories(); setCatalogActiveCategoryId(null); toast.success('Category deleted'); }
+    onSuccess: () => { invalidateCatalogue(utils); setCatalogActiveCategoryId(null); toast.success('Category deleted'); }
+  });
+  // Rename a catalogue category in place (it used to mean delete and add again).
+  const [renamingCategory, setRenamingCategory] = useState<{ id: number; name: string } | null>(null);
+  const renameCatalogCategory = trpc.menuCatalog.updateCategory.useMutation({
+    onSuccess: () => { refetchCatalogCategories(); setRenamingCategory(null); toast.success('Category renamed'); },
+    onError: (e) => toast.error(e.message || "Couldn't rename the category — try again"),
   });
   const createCatalogItem = trpc.menuCatalog.createItem.useMutation({
-    onSuccess: () => { refetchCatalogItems(); utils.quickstart.setupStatus.invalidate(); setShowCatalogItemForm(false); setEditingCatalogItemId(null); setCatalogItemForm({ name: '', description: '', pricingType: 'per_person', price: '', unit: 'person', allergens: '' }); toast.success('Item added!'); }
+    onSuccess: () => { invalidateCatalogue(utils); utils.quickstart.setupStatus.invalidate(); setShowCatalogItemForm(false); setEditingCatalogItemId(null); setCatalogItemForm({ name: '', description: '', pricingType: 'per_person', price: '', unit: 'person', allergens: '' }); toast.success('Item added!'); }
   });
   // On/off the menu without deleting: past events keep showing what was sold.
   const toggleCatalogItemAvailable = trpc.menuCatalog.updateItem.useMutation({
-    onSuccess: () => refetchCatalogItems(),
+    onSuccess: () => invalidateCatalogue(utils),
     onError: () => toast.error("Couldn't update that item"),
   });
-  const togglePackageActive = trpc.menu.updatePackage.useMutation({
-    onSuccess: () => refetchMenuPackages(),
-    onError: () => toast.error("Couldn't update that package"),
-  });
   const updateCatalogItem = trpc.menuCatalog.updateItem.useMutation({
-    onSuccess: () => { refetchCatalogItems(); setShowCatalogItemForm(false); setEditingCatalogItemId(null); setCatalogItemForm({ name: '', description: '', pricingType: 'per_person', price: '', unit: 'person', allergens: '' }); toast.success('Item updated!'); }
+    onSuccess: () => { invalidateCatalogue(utils); setShowCatalogItemForm(false); setEditingCatalogItemId(null); setCatalogItemForm({ name: '', description: '', pricingType: 'per_person', price: '', unit: 'person', allergens: '' }); toast.success('Item updated!'); }
   });
   const deleteCatalogItem = trpc.menuCatalog.deleteItem.useMutation({
-    onSuccess: () => { refetchCatalogItems(); toast.success('Item deleted'); }
+    onSuccess: () => { invalidateCatalogue(utils); toast.success('Item deleted'); }
   });
   const bulkCreateCatalogItems = trpc.menuCatalog.bulkCreateItems.useMutation({
-    onSuccess: (data) => { refetchCatalogItems(); utils.quickstart.setupStatus.invalidate(); setShowCatalogCsvImport(false); setCatalogCsvText(''); toast.success(`Imported ${data.count} items!`); }
+    onSuccess: (data) => { invalidateCatalogue(utils); utils.quickstart.setupStatus.invalidate(); setShowCatalogCsvImport(false); setCatalogCsvText(''); toast.success(`Imported ${data.count} items!`); }
   });
   // Bulk select / edit / delete state for the catalogue items list. The set
   // is reset whenever the active category changes so selections never leak
@@ -3454,11 +3301,11 @@ export default function Dashboard() {
     return next;
   });
   const bulkDeleteCatalogItems = trpc.menuCatalog.bulkDeleteItems.useMutation({
-    onSuccess: (d) => { refetchCatalogItems(); setCatalogSelectedIds(new Set()); toast.success(`Deleted ${d.count} item${d.count !== 1 ? 's' : ''}`); },
+    onSuccess: (d) => { invalidateCatalogue(utils); setCatalogSelectedIds(new Set()); toast.success(`Deleted ${d.count} item${d.count !== 1 ? 's' : ''}`); },
     onError: () => toast.error('Bulk delete failed'),
   });
   const bulkUpdateCatalogItems = trpc.menuCatalog.bulkUpdateItems.useMutation({
-    onSuccess: (d) => { refetchCatalogItems(); setCatalogSelectedIds(new Set()); toast.success(`Updated ${d.count} item${d.count !== 1 ? 's' : ''}`); },
+    onSuccess: (d) => { invalidateCatalogue(utils); setCatalogSelectedIds(new Set()); toast.success(`Updated ${d.count} item${d.count !== 1 ? 's' : ''}`); },
     onError: () => toast.error('Bulk update failed'),
   });
 
@@ -3632,15 +3479,10 @@ export default function Dashboard() {
         walkthroughEnd: (vs as any)?.walkthroughEnd ?? "16:00",
         walkthroughSlotMinutes: (vs as any)?.walkthroughSlotMinutes ?? 30,
         walkthroughDaysAhead: (vs as any)?.walkthroughDaysAhead ?? 14,
-        operatingHours: vs?.operatingHours ?? JSON.stringify([
-          { day: "Sunday", enabled: true, start: "08:00", end: "22:00" },
-          { day: "Monday", enabled: true, start: "08:00", end: "22:00" },
-          { day: "Tuesday", enabled: true, start: "08:00", end: "22:00" },
-          { day: "Wednesday", enabled: true, start: "08:00", end: "22:00" },
-          { day: "Thursday", enabled: true, start: "08:00", end: "22:00" },
-          { day: "Friday", enabled: true, start: "08:00", end: "22:00" },
-          { day: "Saturday", enabled: true, start: "08:00", end: "22:00" },
-        ]),
+        // The venue's own hours, or the ones reply times use until it sets
+        // some (Mon–Sat 9–6). Only sent when edited (venueFormToSave), so
+        // saving an address never stores hours nobody chose.
+        operatingHours: openingHoursForForm(vs?.operatingHours),
         emailSignature: vs?.emailSignature ?? "",
         emailSignatureLogo: (vs as any)?.emailSignatureLogo ?? "",
         emailSignatures: Array.isArray((vs as any)?.emailSignatures) ? (vs as any).emailSignatures : [],
@@ -3662,11 +3504,15 @@ export default function Dashboard() {
     }
    }, [venueSettings, venueSettingsFetched]);
 
-  // Apply colour theme from venue settings
+  // The venue's colour scheme is the one colour setting (shared/themes.ts):
+  // put it in the theme context once the settings have loaded (the context
+  // keeps a copy for other pages). A key with no theme behind it reads as the
+  // default.
+  const { setColourTheme } = useAppTheme();
   useEffect(() => {
-    const themeKey = (venueSettings as any)?.themeKey ?? 'sage';
-    document.documentElement.setAttribute('data-theme', themeKey);
-  }, [venueSettings]);
+    if (venueSettings === undefined) return;
+    setColourTheme(normaliseThemeKey((venueSettings as any)?.themeKey));
+  }, [venueSettings]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Load kanban stage prefs from localStorage once user is known
   useEffect(() => {
@@ -3864,12 +3710,6 @@ export default function Dashboard() {
         <a href={getLoginUrl()} className="btn-forest w-full text-sm py-3 text-white inline-flex items-center justify-center">
           Sign In
         </a>
-        <div className="mt-6 border-t border-gray-100 pt-6">
-          <p className="font-inter text-xs text-gray-600 mb-3">Looking to enquire about an event?</p>
-          <Link href="/enquire" className="btn-terra-outline w-full text-xs py-2.5 inline-flex items-center justify-center">
-            Submit an Enquiry
-          </Link>
-        </div>
       </div>
     </div>
   );
@@ -4122,82 +3962,31 @@ export default function Dashboard() {
         <button onClick={() => setTab("overview" as any)} className="flex items-center pr-3 border-r border-border mr-2 flex-shrink-0 focus:outline-none">
           <img src="/logo-full.png" alt="VenueFlow" className="h-6 w-auto" />
         </button>
-        {/* Primary nav tabs — hidden on mobile (shown in bottom bar instead) */}
-        <div className="hidden md:flex items-center">
-          {[
-            { id: "overview", label: "Home" },
-            { id: "enquiries", label: "Enquiries" },
-            { id: "tasks", label: "Tasks" },
-            { id: "reports", label: "Reports" },
-          ].map(item => (
-            <button
-              key={item.id}
-              onClick={() => navTo(item.id)}
-              className={`h-14 px-4 font-inter text-sm transition-colors border-b-2 flex-shrink-0 relative ${
-                tab === item.id
-                  ? "text-primary border-primary font-semibold"
-                  : "text-muted-foreground border-transparent hover:text-foreground hover:border-input"
-              }`}
-            >
-              {item.label}
-              {item.id === "enquiries" && replyCount !== 0 && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 bg-red-700 text-white text-[11px] font-bold rounded-full flex items-center justify-center px-1 leading-none">
-                  {replyBadge(99)}
-                </span>
-              )}
-              {item.id === "tasks" && navOverdueTasks > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 bg-red-700 text-white text-[11px] font-bold rounded-full flex items-center justify-center px-1 leading-none">
-                  {tasksBadge(99)}
-                </span>
-              )}
-            </button>
-          ))}
-          {/* Settings */}
-          <button
-            onClick={() => setTab("settings" as any)}
-            className={`h-14 px-4 font-inter text-sm transition-colors border-b-2 flex-shrink-0 ${
-              tab === "settings"
-                ? "text-primary border-primary font-semibold"
-                : "text-muted-foreground border-transparent hover:text-foreground hover:border-input"
-            }`}
-          >
-            Settings
-          </button>
-        </div>
         {/* Mobile: current tab label */}
         {/* The name only shows where it fits whole (420px+); on narrower phones the
             bottom tab bar and the page title already say where you are, and a
             cut-off "Enquir…" helped no one. The empty box still pushes the
             buttons to the right edge. */}
-        <div className="md:hidden flex-1 min-w-0 text-center">
+        <div className="flex-1 min-w-0 text-center">
           <span className="hidden min-[420px]:block truncate font-inter text-sm font-semibold text-sage-dark">
             {tab === "overview" ? "Home" : tab === "enquiries" ? "Enquiries" : tab === "calendar" ? "Calendar" : tab === "payments" ? "Payments" : tab === "tasks" ? "Tasks" : tab === "reports" ? "Reports" : "Settings"}
           </span>
         </div>
-        {/* Spacer (desktop only) */}
-        <div className="hidden md:flex flex-1" />
-        {/* Right: venue name + avatar */}
-        <div className="flex items-center gap-1 md:gap-3 flex-shrink-0">
+        <div className="flex items-center gap-1 flex-shrink-0">
           {/* Alerts bell — one instance per viewport so browser alerts never double. Staff logins can't read alerts. */}
           <button onClick={() => setFinderOpen(true)} aria-label="Find an enquiry or event" title="Find"
-            className="md:hidden w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 transition-colors">
+            className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 transition-colors">
             <Search className="w-4 h-4 text-gray-500" aria-hidden="true" />
           </button>
-          {!isStaff && (
+          {canInvoice && (
             <button onClick={() => setInvoiceLauncherOpen(true)} aria-label="Send an invoice" title="Invoice"
-              className="md:hidden w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 transition-colors">
+              className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 transition-colors">
               <FileText className="w-4 h-4 text-gray-500" aria-hidden="true" />
             </button>
           )}
           {!isStaff && !isDesktop && <NotificationBell variant="light" onOpenLink={openAlertLink} side="bottom" align="end" />}
           {/* Hidden only on the very narrowest phones, where it would push Sign out off-screen. */}
           <div className="hidden min-[340px]:block"><ThemeSwitcher /></div>
-          <span className="font-inter text-stormy text-sm hidden md:block">{venueSettings?.name ?? "Your Venue"}</span>
-          {/* Initial badge: decoration only, so it is dropped on phones where the
-              six controls left no room and Sign out ended up off-screen. */}
-          <div className="hidden md:flex w-8 h-8 rounded-full bg-sage-green items-center justify-center font-inter text-white text-sm font-semibold">
-            {(user?.name ?? "U").charAt(0).toUpperCase()}
-          </div>
           <button onClick={() => { if (Date.now() - drawerClosedAt.current > 800) void handleSignOut(); }} aria-label="Sign out" title="Sign out"
             className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 transition-colors">
             <LogOut className="w-4 h-4 text-gray-500" aria-hidden="true" />
@@ -4235,15 +4024,6 @@ export default function Dashboard() {
           const indicator = isActive ? (
             <span className="absolute top-0 left-1/2 -translate-x-1/2 h-0.5 w-8 bg-primary rounded-full" aria-hidden="true" />
           ) : null;
-          if ((item as any).href) {
-            return (
-              <a key={item.id} href={(item as any).href} className={baseClass}>
-                {indicator}
-                {item.icon}
-                <span className="text-[12px] font-inter font-medium leading-none">{item.label}</span>
-              </a>
-            );
-          }
           return (
             <button
               key={item.id}
@@ -4271,8 +4051,12 @@ export default function Dashboard() {
         })}
       </nav>
 
-      {/* ── DESKTOP SIDEBAR (deep-blue editorial) ───────────────────────────── */}
-      <aside aria-label="Main sidebar" className="vf-sidebar hidden md:flex w-[236px] flex-shrink-0 flex-col h-full text-[#eef2f8]" style={{ background: '#2f5488' }}>
+      {/* ── DESKTOP SIDEBAR ─────────────────────────────────────────────────
+          The colour scheme's own sidebar colour (--sidebar): VenueFlow blue in
+          the default, a deep shade of the scheme in the others. It's dark in
+          every scheme, so the light text and white pill read on all of them
+          (server/themeClasses.test.ts). */}
+      <aside aria-label="Main sidebar" className="vf-sidebar hidden md:flex w-[236px] flex-shrink-0 flex-col h-full bg-sidebar text-sidebar-foreground">
         {/* Logo */}
         <div className="h-[62px] flex items-center px-[18px] border-b" style={{ borderColor: 'rgba(255,255,255,0.10)' }}>
           <button onClick={() => setTab("overview" as any)} aria-label="VenueFlow — go to dashboard" className="flex items-center focus:outline-none">
@@ -4280,17 +4064,17 @@ export default function Dashboard() {
           </button>
           <button onClick={() => setFinderOpen(true)} aria-label="Find an enquiry or event (Ctrl or Cmd + K)" title="Find (Ctrl/Cmd + K)"
             className="ml-auto w-8 h-8 flex items-center justify-center rounded-md hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white transition-colors">
-            <Search className="w-4 h-4" aria-hidden="true" style={{ color: '#d6deea' }} />
+            <Search className="w-4 h-4 text-sidebar-muted" aria-hidden="true" />
           </button>
         </div>
         {/* Nav */}
         <nav aria-label="Main" className="flex-1 p-3 flex flex-col gap-0.5 overflow-y-auto">
           {/* Always-there way to invoice: type a client's name and go straight
               to the send modal, or raise a one-off. Owners only. */}
-          {!isStaff && (
+          {canInvoice && (
             <button onClick={() => setInvoiceLauncherOpen(true)}
               aria-label="Send an invoice"
-              className="mb-2 flex items-center justify-center gap-2 px-3 py-2.5 rounded-md font-bebas tracking-widest text-sm text-[#2f5488] bg-white hover:bg-[#f3f6fb] transition-colors">
+              className="mb-2 flex items-center justify-center gap-2 px-3 py-2.5 rounded-md font-bebas tracking-widest text-sm text-sidebar bg-white hover:bg-[color-mix(in_oklab,var(--sidebar)_5%,white)] transition-colors">
               <FileText className="w-4 h-4" aria-hidden="true" /> INVOICE
             </button>
           )}
@@ -4313,7 +4097,7 @@ export default function Dashboard() {
             const active = tab === item.id;
             return (
               <button key={item.id} onClick={() => navTo(item.id)} aria-current={active ? "page" : undefined}
-                className={`flex items-center gap-2.5 px-3 py-2 rounded-md text-sm transition-colors ${active ? "font-bold text-white" : "font-medium text-[#d6deea] hover:text-white hover:bg-white/[0.08]"}`}
+                className={`flex items-center gap-2.5 px-3 py-2 rounded-md text-sm transition-colors ${active ? "font-bold text-white" : "font-medium text-sidebar-muted hover:text-white hover:bg-white/[0.08]"}`}
                 style={active ? { background: "rgba(255,255,255,0.14)" } : undefined}>
                 <span className="grid place-items-center" aria-hidden="true" style={{ opacity: active ? 1 : 0.85 }}>{item.icon}</span>
                 <span className="flex-1 text-left">{item.label}</span>
@@ -4340,13 +4124,13 @@ export default function Dashboard() {
             </span>
             <div className="min-w-0 flex-1">
               <div className="text-[13px] font-semibold text-white truncate">{user?.name ?? "User"}</div>
-              <div className="text-[12px] truncate" style={{ color: '#d6deea' }}>{venueSettings?.name ?? "Your Venue"}</div>
+              <div className="text-[12px] truncate text-sidebar-muted">{venueSettings?.name ?? "Your Venue"}</div>
             </div>
             <TwoStepButton iconColor="#d6deea"
               className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors flex-shrink-0" />
             <button onClick={handleSignOut} aria-label="Sign out" title="Sign out"
               className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors flex-shrink-0">
-              <LogOut className="w-4 h-4" aria-hidden="true" style={{ color: '#d6deea' }} />
+              <LogOut className="w-4 h-4 text-sidebar-muted" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -4517,27 +4301,6 @@ export default function Dashboard() {
                   {/* What changed since this user last loaded the dashboard (non-staff). */}
                   {!isStaff && <SinceLastVisit />}
                 </aside>
-              </div>
-
-              {/* ── Record Actual Spend — collapsible, bottom of overview ─────── */}
-              <div className="rounded-[8px] border-[1.5px] border-border bg-card overflow-hidden">
-                <button
-                  onClick={() => setSpendSectionOpen(v => !v)}
-                  aria-expanded={spendSectionOpen}
-                  aria-controls="record-actual-spend-content"
-                  className="w-full flex items-center justify-between gap-3 px-4 md:px-[18px] min-h-[48px] text-left hover:bg-accent/40 transition-colors"
-                >
-                  <span className="flex items-center gap-2">
-                    <DollarSign className="w-4 h-4 text-primary" aria-hidden />
-                    <span className="font-sans text-[12px] font-extrabold uppercase tracking-[0.2em] text-primary">Record actual spend</span>
-                  </span>
-                  <ChevronDown className={`w-4 h-4 text-muted-foreground transition-transform duration-200 ${spendSectionOpen ? 'rotate-180' : ''}`} aria-hidden />
-                </button>
-                {spendSectionOpen && (
-                  <div id="record-actual-spend-content" className="border-t-[1.5px] border-border">
-                    <PostEventSpendPrompt />
-                  </div>
-                )}
               </div>
             </div>
             );
@@ -4726,16 +4489,23 @@ export default function Dashboard() {
                       onFiltersChange={enquiryList.setFilters}
                       onSortChange={enquiryList.setSort}
                       venueName={(venueSettings as any)?.name ?? 'the venue'}
+                      venue={venueSettings as any}
+                      templates={isStaff ? null : (emailTemplates as any)}
                       isStaff={isStaff}
                       // getStatusInfo maps the retired 'booked'/'confirmed' keys to one label,
                       // so a confirmed enquiry reads "Confirmed", not raw "confirmed".
                       statusInfo={(st: any) => { const s = getStatusInfo(String(st ?? '')); return { label: s?.label ?? String(st ?? '').replace(/_/g, ' '), dot: s?.swatch ?? '#8a8073' }; }}
                       onOpen={(lead: any) => { if (lead && !lead.readAt) markRead.mutate({ id: lead.id }); openEventDrawer({ ...lead, _isLead: true }); }}
+                      // The quick reply waits for this: it closes only once the email
+                      // has gone, and shows the problem (keeping the text) if not.
                       onSend={({ lead, subject, body }: any) => {
-                        if (!lead.email) { toast.error('No email on file for this enquiry.'); return; }
-                        sendEmail.mutate({ to: lead.email, toName: `${lead.firstName ?? ''} ${lead.lastName ?? ''}`.trim() || undefined, subject, body, leadId: lead.id });
+                        if (!lead.email) return Promise.reject(new Error('There is no email address on this enquiry. Add one from the enquiry first.'));
+                        // quickReply: the server refuses it too if a [ … ] cue is left in.
+                        return quickReplySend.mutateAsync({ to: lead.email, toName: `${lead.firstName ?? ''} ${lead.lastName ?? ''}`.trim() || undefined, subject, body, leadId: lead.id, quickReply: true });
                       }}
-                      sending={sendEmail.isPending}
+                      sending={quickReplySend.isPending}
+                      emailReady={venueEmailReady}
+                      onSetUpEmail={isStaff ? undefined : () => { setTab("settings"); setSettingsSubTab("email"); }}
                       onMarkedReplied={isStaff ? undefined : (lead: any, res: MarkRepliedResult) => afterReply(lead.id, res, `Marked ${(lead.firstName ?? '').trim() || 'the enquiry'} as replied.`)}
                       onRowsChange={setEnquiryOrder}
                       layoutRef={enquiryLayoutRef}
@@ -4869,7 +4639,7 @@ export default function Dashboard() {
                                         <div className="mt-1 empty:hidden"><LeadRowBadges lead={lead} teamById={teamById} /></div>
                                       </div>
                                       {lead.status === 'booked' && (
-                                        <span className="font-sans text-[11px] font-extrabold uppercase tracking-[0.1em] px-2 py-[3px] rounded-[3px] flex-shrink-0" style={{ background: '#e8edf6', color: '#2f5488' }}>BEO</span>
+                                        <span className="font-sans text-[11px] font-extrabold uppercase tracking-[0.1em] px-2 py-[3px] rounded-[3px] flex-shrink-0 bg-sage-tint text-sage-dark">BEO</span>
                                       )}
                                     </div>
                                     {/* Meta — date + guests */}
@@ -6355,9 +6125,6 @@ export default function Dashboard() {
             </div>
           )}
 
-          {/* ── MENU tab: redirect to Settings > Menu & Catalogue ─────────── */}
-          {tab === "menu" && <MenuTabRedirect setTab={setTab} setSettingsSubTab={setSettingsSubTab} />}
-
           {/* ── TASKS ─────────────────────────────────────────────────────── */}
           {tab === "tasks" && (
             <div className="flex-1">
@@ -6384,7 +6151,7 @@ export default function Dashboard() {
           {tab === "settings" && (
             <div className="flex flex-col md:flex-row" style={{ minHeight: 'calc(100vh - 3.5rem)' }}>
               {/* Settings sidebar — like Perfect Venue */}
-              <SettingsSidebar settingsSubTab={settingsSubTab} setSettingsSubTab={setSettingsSubTab} venueName={venueSettings?.name ?? user?.name ?? 'Your Venue'} isAdmin={user?.role === 'admin'} canManageAccount={canManageAccount} />
+              <SettingsSidebar settingsSubTab={settingsSubTab} setSettingsSubTab={setSettingsSubTab} venueName={venueSettings?.name ?? user?.name ?? 'Your Venue'} showWaitlist={canSeeWaitlist} showOwnTools={isPlatformOwner} canManageAccount={canManageAccount} />
               <div className="flex-1 overflow-auto p-4 md:p-8">
 
               {/* ── VENUE (unified: Details + Profile + Spaces) ─────── */}
@@ -6415,7 +6182,7 @@ export default function Dashboard() {
                   const errors = venueDetailsErrors(settingsForm);
                   setVenueErrors(errors);
                   if (Object.keys(errors).length) { focusFirstError(errors, VENUE_DETAIL_FIELDS); return; }
-                  updateSettings.mutate(settingsForm);
+                  updateSettings.mutate(venueFormToSave(settingsForm, (venueSettings as any)?.operatingHours));
                 }} className="space-y-6">
 
                   {/* ── Venue Details ── */}
@@ -6456,27 +6223,27 @@ export default function Dashboard() {
                       <div className="md:col-span-2">
                         <label htmlFor="vs-address1" className="font-bebas text-xs tracking-widest text-sage block mb-1">ADDRESS LINE 1</label>
                         <Input id="vs-address1" autoComplete="address-line1" value={settingsForm.addressLine1} onChange={e => setSettingsForm((f: any) => ({ ...f, addressLine1: e.target.value }))}
-                          placeholder="166 Cashel Street" className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
+                          placeholder="e.g. 12 Queen Street" className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
                       </div>
                       <div className="md:col-span-2">
                         <label htmlFor="vs-address2" className="font-bebas text-xs tracking-widest text-sage block mb-1">ADDRESS LINE 2</label>
                         <Input id="vs-address2" autoComplete="address-line2" value={settingsForm.addressLine2} onChange={e => setSettingsForm((f: any) => ({ ...f, addressLine2: e.target.value }))}
-                          placeholder="Christchurch Central City" className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
+                          placeholder="Unit, floor or building (optional)" className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
                       </div>
                       <div>
                         <label htmlFor="vs-suburb" className="font-bebas text-xs tracking-widest text-sage block mb-1">SUBURB / CITY</label>
                         <Input id="vs-suburb" autoComplete="address-level2" value={settingsForm.suburb} onChange={e => setSettingsForm((f: any) => ({ ...f, suburb: e.target.value }))}
-                          placeholder="Christchurch" className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
+                          placeholder="e.g. Ponsonby" className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
                       </div>
                       <div>
                         <label htmlFor="vs-state" className="font-bebas text-xs tracking-widest text-sage block mb-1">STATE / REGION</label>
                         <Input id="vs-state" autoComplete="address-level1" value={settingsForm.state} onChange={e => setSettingsForm((f: any) => ({ ...f, state: e.target.value }))}
-                          placeholder="Canterbury" className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
+                          placeholder="e.g. Auckland" className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
                       </div>
                       <div>
                         <label htmlFor="vs-postcode" className="font-bebas text-xs tracking-widest text-sage block mb-1">POSTCODE</label>
                         <Input id="vs-postcode" inputMode="numeric" autoComplete="postal-code" value={settingsForm.postcode} onChange={e => setSettingsForm((f: any) => ({ ...f, postcode: e.target.value }))}
-                          placeholder="8011" className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
+                          placeholder="e.g. 1010" className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
                       </div>
                       <div>
                         <label htmlFor="vs-country" className="font-bebas text-xs tracking-widest text-sage block mb-1">COUNTRY</label>
@@ -6608,25 +6375,26 @@ export default function Dashboard() {
                     </div>
                   </div>
 
+                  {/* ── GST (this was the Taxes & Fees page; nothing to set) ── */}
+                  <div className="dante-card p-4 md:p-6">
+                    <h2 className="font-bebas text-xs tracking-widest text-sage mb-2">GST</h2>
+                    <p className="font-dm text-sm text-ink/70">{GST_SETTINGS_NOTE}</p>
+                  </div>
+
                   {/* ── Theme Colour Scheme ── */}
                   <div className="dante-card p-6">
                     <h2 className="font-bebas text-xs tracking-widest text-sage mb-4">COLOUR SCHEME</h2>
                     <p className="font-dm text-sm text-ink/60 mb-4">Choose a colour palette for your VenueFlowHQ workspace. This applies across the dashboard, runsheets, and public forms.</p>
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                      {[
-                        { key: 'sage', label: 'Sage Green', swatches: ['#2D4A3E','#C9A84C','#F5F0E8','#1a2e27'] },
-                        { key: 'forest', label: 'Deep Forest', swatches: ['#1B3A2D','#D4AF37','#FAF7F0','#0d1f18'] },
-                        { key: 'dusty-merlot', label: 'Dusty Merlot', swatches: ['#62202F','#C9DAA8','#FBF7E8','#3d1320'] },
-                        { key: 'brique', label: 'Brique', swatches: ['#741D28','#B9AC39','#FFD2D9','#4a1219'] },
-                        { key: 'charcoal', label: 'Charcoal', swatches: ['#1C1C1E','#C9A84C','#F5F0E8','#0a0a0b'] },
-                        { key: 'blush', label: 'Blush & Olive', swatches: ['#FF88BE','#B9AC39','#FFF5F8','#cc6699'] },
-                      ].map(theme => (
+                      {/* Every scheme the app has (shared/themes.ts), with the colours it really uses. */}
+                      {COLOUR_THEMES.map(t => ({ key: t.id, label: t.label, swatches: t.swatches })).map(theme => (
                         <button
                           key={theme.key}
                           type="button"
+                          aria-pressed={normaliseThemeKey(settingsForm.themeKey) === theme.key}
                           onClick={() => setSettingsForm((f: any) => ({ ...f, themeKey: theme.key }))}
-                          className={`p-3 border-2 transition-all text-left ${
-                            settingsForm.themeKey === theme.key
+                          className={`p-3 min-h-[44px] border-2 transition-all text-left ${
+                            normaliseThemeKey(settingsForm.themeKey) === theme.key
                               ? 'border-forest bg-forest/5'
                               : 'border-gold/20 hover:border-gold/50'
                           }`}
@@ -6637,7 +6405,7 @@ export default function Dashboard() {
                             ))}
                           </div>
                           <span className="font-bebas text-xs tracking-widest text-ink">{theme.label}</span>
-                          {settingsForm.themeKey === theme.key && (
+                          {normaliseThemeKey(settingsForm.themeKey) === theme.key && (
                             <span className="ml-2 font-bebas text-xs text-forest">✓ ACTIVE</span>
                           )}
                         </button>
@@ -6665,7 +6433,7 @@ export default function Dashboard() {
                     setTimeout(() => focusFirstError(errors, VENUE_DETAIL_FIELDS), 0);
                     return;
                   }
-                  updateSettings.mutate(settingsForm);
+                  updateSettings.mutate(venueFormToSave(settingsForm, (venueSettings as any)?.operatingHours));
                 }} className="space-y-6">
 
                   {/* ── Banner Image ── */}
@@ -6803,7 +6571,14 @@ export default function Dashboard() {
 
                   {/* ── Operating Hours ── */}
                   <div className="dante-card p-6">
-                    <h2 className="font-bebas text-xs tracking-widest text-sage mb-4">OPERATING HOURS</h2>
+                    <h2 className="font-bebas text-xs tracking-widest text-sage mb-2">OPERATING HOURS</h2>
+                    <p className="font-dm text-sm text-ink/70 mb-4">
+                      {{
+                        own: "Reply-time alerts count business hours within these hours.",
+                        closed: "Every day is marked closed. Reply-time alerts need some open hours to count in, so until you open a day they count Monday to Saturday, 9am–6pm.",
+                        unset: "You haven't set your hours yet. Until you do, reply-time alerts count Monday to Saturday, 9am–6pm, as shown. Change any day and save to use your own.",
+                      }[openingHoursState((venueSettings as any)?.operatingHours)]}
+                    </p>
                     <div className="space-y-3">
                       {(() => {
                         let hours: any[] = [];
@@ -6924,7 +6699,7 @@ export default function Dashboard() {
                   const missing = [];
                   if (!venueSettings?.smtpHost) missing.push('SMTP Host');
                   if (!venueSettings?.smtpUser) missing.push('Username');
-                  if (!venueSettings?.smtpPass) missing.push('Password');
+                  if (!(venueSettings as any)?.smtpPasswordSet) missing.push('Password');
                   if (!venueSettings?.notificationEmail) missing.push('Notification Email (in Venue tab)');
                   const allGood = missing.length === 0;
                   return (
@@ -6995,9 +6770,18 @@ export default function Dashboard() {
                       className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
                   </div>
                   <div>
-                    <label htmlFor="smtp-pass" className="font-bebas text-xs tracking-widest text-sage block mb-1">PASSWORD (Google App Password — 16 chars)</label>
-                    <Input id="smtp-pass" name="smtpPass" type="password" autoComplete="new-password" defaultValue={venueSettings?.smtpPass ?? ''} placeholder="xxxx xxxx xxxx xxxx"
+                    {/* The saved password never comes to the browser: only whether one is saved.
+                        Left blank, the saved one is kept. */}
+                    <label htmlFor="smtp-pass" className="font-bebas text-xs tracking-widest text-sage block mb-1">
+                      {(venueSettings as any)?.smtpPasswordSet ? 'CHANGE PASSWORD (Google App Password — 16 chars)' : 'PASSWORD (Google App Password — 16 chars)'}
+                    </label>
+                    <Input id="smtp-pass" name="smtpPass" type="password" autoComplete="new-password" defaultValue=""
+                      placeholder={(venueSettings as any)?.smtpPasswordSet ? 'Leave blank to keep the saved one' : 'xxxx xxxx xxxx xxxx'}
+                      aria-describedby={(venueSettings as any)?.smtpPasswordSet ? 'smtp-pass-saved' : undefined}
                       className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
+                    {(venueSettings as any)?.smtpPasswordSet && (
+                      <p id="smtp-pass-saved" className="font-dm text-xs text-green-800 mt-1">Password saved. Type a new one only to change it.</p>
+                    )}
                   </div>
                   <div>
                     <label htmlFor="smtp-from-name" className="font-bebas text-xs tracking-widest text-sage block mb-1">FROM NAME (shown in inbox)</label>
@@ -8118,12 +7902,13 @@ export default function Dashboard() {
               {/* ── MENU SUB-TAB (Menus & Floor Plans) ──────────── */}
               {settingsSubTab === "integrations" && canManageAccount && (
                 <div className="max-w-3xl mx-auto">
+                {/* Now Book It connects with a key: the button above says so, and goes once it's set up. */}
                 <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
                   <h1 className="font-cormorant text-3xl font-semibold text-ink">Integrations</h1>
-                  {!isTeamMember && (
+                  {!isTeamMember && !nbiConnection?.keySaved && !nbiConnection?.venueId && (
                     <button type="button" ref={newApiConnectionRef} onClick={() => setNewApiConnection(n => n + 1)}
                       className="btn-forest inline-flex items-center gap-1.5 min-h-[44px] px-4 font-bebas tracking-widest text-xs text-cream rounded">
-                      <Plus className="w-4 h-4" aria-hidden="true" />New API connection
+                      <Plus className="w-4 h-4" aria-hidden="true" />Connect Now Book It
                     </button>
                   )}
                 </div>
@@ -8138,56 +7923,8 @@ export default function Dashboard() {
 
                   {/* ── Xero (live) ── */}
                   <XeroSettingsCard />
-
-                  {/* ── Placeholder integrations ── */}
-                  {/* Hidden until built: these cards only fire toast.info('coming soon')
-                      and read as half-finished scaffolding. Gated behind `false`
-                      so they don't render; re-enable when the integrations ship. */}
-                  {false && [{name:'Google Calendar',desc:'Sync bookings to your Google Calendar automatically.',icon:'📅'},{name:'Xero',desc:'Export invoices and payments to Xero accounting.',icon:'💼'},{name:'Mailchimp',desc:'Add new contacts to your Mailchimp mailing list.',icon:'📧'},{name:'Zapier',desc:'Connect VenueFlowHQ to 5,000+ apps via Zapier webhooks.',icon:'⚡'}].map(i => (
-                    <div key={i.name} className="dante-card p-4 flex items-center justify-between">
-                      <div className="flex items-center gap-3">
-                        <span className="text-2xl">{i.icon}</span>
-                        <div>
-                          <div className="font-cormorant font-semibold text-base text-ink">{i.name}</div>
-                          <div className="font-dm text-xs text-ink/60">{i.desc}</div>
-                        </div>
-                      </div>
-                      <button onClick={() => toast.info('Integration coming soon')} className="font-bebas tracking-widest text-xs px-4 py-2 border border-gold/30 text-ink hover:bg-gold/10">COMING SOON</button>
-                    </div>
-                  ))}
                 </div>
                 </div>
-              )}
-
-              {/* ── TAXES & FEES SUB-TAB ───────────────────────── */}
-              {settingsSubTab === "taxes" && (
-              <div className="max-w-3xl mx-auto">
-              <h1 className="font-cormorant text-3xl font-semibold text-ink mb-6">Taxes & Fees</h1>
-              <div className="dante-card p-5">
-                <p className="font-dm text-sm text-ink/70 mb-4">Proposals, run sheets and Xero invoices use New Zealand GST at 15%. It's set for you and can't be changed here.</p>
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between py-3 border-b border-gold/10">
-                    <div>
-                      <div className="font-cormorant font-semibold text-ink">GST (New Zealand)</div>
-                      <div className="font-dm text-xs text-ink/60">15% applied to all taxable items</div>
-                    </div>
-                    <span className="font-bebas text-sm text-forest bg-forest/10 px-3 py-1">15%</span>
-                  </div>
-                  {/* Hidden until built: custom service fees only fire
-                      toast.info('coming soon'). Gated behind `false` so the row
-                      doesn't read as half-finished; re-enable when implemented. */}
-                  {false && (
-                  <div className="flex items-center justify-between py-3">
-                    <div>
-                      <div className="font-cormorant font-semibold text-ink">Service Fee</div>
-                      <div className="font-dm text-xs text-ink/60">Optional service charge added to proposals</div>
-                    </div>
-                    <button onClick={() => toast.info('Custom fees coming soon')} className="font-bebas tracking-widest text-xs px-3 py-1 border border-gold/30 text-ink hover:bg-gold/10">CONFIGURE</button>
-                  </div>
-                  )}
-                </div>
-              </div>
-              </div>
               )}
 
               {/* ── BEO EMAIL RECIPIENTS SUB-TAB ───────────────────────────── */}
@@ -8712,94 +8449,6 @@ export default function Dashboard() {
                 );
               })()}
 
-              {/* Group Settings tab removed — panel was non-functional placeholder UI */}
-              {false && settingsSubTab === ("group-settings" as any) && (
-              <div className="max-w-3xl mx-auto space-y-6">
-                <h1 className="font-cormorant text-3xl font-semibold text-ink">Group Settings</h1>
-                {/* Automated Reminder Emails */}
-                <div className="bg-white border border-gray-200 rounded">
-                  <div className="flex items-center justify-between p-4 border-b border-gray-200">
-                    <h2 className="font-semibold text-gray-800">Automated Reminder Emails</h2>
-                    <button className="btn-forest text-cream text-xs font-bebas tracking-widest px-4 py-2">Add</button>
-                  </div>
-                  <table className="w-full">
-                    <thead><tr className="border-b border-gray-100">
-                      <th className="text-left p-3 text-xs font-medium text-gray-500">Name</th>
-                      <th className="text-left p-3 text-xs font-medium text-gray-500">Send When</th>
-                      <th className="text-left p-3 text-xs font-medium text-gray-500">Event Types</th>
-                      <th className="p-3"></th>
-                    </tr></thead>
-                    <tbody>
-                      {[{name:'Final Guest Count Reminder',when:'Off',type:'All Events'},{name:'Post-Event Feedback and Thank You',when:'Off',type:'All Events'},{name:'Remaining Balance Reminder',when:'Off',type:'All Events'}].map((row,i) => (
-                        <tr key={i} className="border-b border-gray-50 hover:bg-gray-50">
-                          <td className="p-3 text-sm text-gray-700">{row.name}</td>
-                          <td className="p-3 text-sm text-gray-500">{row.when}</td>
-                          <td className="p-3 text-sm text-gray-500">{row.type}</td>
-                          <td className="p-3 text-right"><button aria-label="Delete" className="text-red-400 hover:text-red-600"><Trash2 className="w-4 h-4" /></button></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {/* Template Emails */}
-                <div className="bg-white border border-gray-200 rounded">
-                  <div className="flex items-center justify-between flex-wrap gap-y-2 p-4 border-b border-gray-200">
-                    <h2 className="font-semibold text-gray-800">Template Emails</h2>
-                    <button className="btn-forest text-cream text-xs font-bebas tracking-widest px-4 py-2">Add</button>
-                  </div>
-                  <div className="p-3 text-xs text-gray-600 border-b border-gray-100">Name</div>
-                  {['Available - Pay Deposit','Available - Select Menu Items','Lead Follow Up','New Event Software Email','Not Available','Proposal Sent Follow Up'].map((name,i) => (
-                    <div key={i} className="flex items-center justify-between flex-wrap gap-y-2 p-3 border-b border-gray-50 hover:bg-gray-50">
-                      <span className="text-sm text-gray-700">{name}</span>
-                      <button aria-label="Delete" className="text-red-400 hover:text-red-600"><Trash2 className="w-4 h-4" /></button>
-                    </div>
-                  ))}
-                </div>
-                {/* Attachment Library */}
-                <div className="bg-white border border-gray-200 rounded">
-                  <div className="flex items-center justify-between p-4 border-b border-gray-200">
-                    <h2 className="font-semibold text-gray-800">Attachment Library</h2>
-                    <button className="btn-forest text-cream text-xs font-bebas tracking-widest px-4 py-2">Add</button>
-                  </div>
-                  <table className="w-full">
-                    <thead><tr className="border-b border-gray-100">
-                      <th className="text-left p-3 text-xs font-medium text-gray-500">Name</th>
-                      <th className="text-left p-3 text-xs font-medium text-gray-500">Date Added</th>
-                      <th className="text-left p-3 text-xs font-medium text-gray-500">Size</th>
-                    </tr></thead>
-                    <tbody><tr><td colSpan={3} className="p-6 text-center text-sm text-gray-600">No attachments yet</td></tr></tbody>
-                  </table>
-                </div>
-                {/* Reporting Settings */}
-                <div className="bg-white border border-gray-200 rounded p-4">
-                  <h2 className="font-semibold text-gray-800 mb-4">Reporting Settings</h2>
-                  <label htmlFor="set-revenue-basis" className="block text-xs text-gray-500 mb-1">Revenue projections based on</label>
-                  <select id="set-revenue-basis" className="w-full border border-gray-200 rounded p-2 text-sm text-gray-700">
-                    <option>Grand Total</option>
-                    <option>Subtotal</option>
-                  </select>
-                  <p className="text-xs text-gray-600 mt-2">Choose whether to calculate revenue projections based on the grand total or subtotal.</p>
-                </div>
-                {/* Event Types */}
-                <div className="bg-white border border-gray-200 rounded">
-                  <div className="flex items-center justify-between flex-wrap gap-y-2 p-4 border-b border-gray-200">
-                    <h2 className="font-semibold text-gray-800">Event Types</h2>
-                    <button className="btn-forest text-cream text-xs font-bebas tracking-widest px-4 py-2">Add</button>
-                  </div>
-                  {['Anniversary','Birthday','Catering','Corporate','Engagement','Graduation','Happy Hour','Holiday Party','Large Group','Non Profit','Rehearsal Dinner','Wedding'].map((type,i) => (
-                    <div key={i} className="flex items-center justify-between p-3 border-b border-gray-50 hover:bg-gray-50">
-                      <span className="text-sm text-gray-700">{type}</span>
-                      <button aria-label="Delete" className="text-red-400 hover:text-red-600"><Trash2 className="w-4 h-4" /></button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-              )}
-
-
-
-              {/* ── GROUP CONTACT FORM ──────────────────────────── */}
-
               {/* ── FLOOR PLANS ─────────────────────────────────── */}
               {settingsSubTab === "floor-plans" && (
               <div className="h-full flex flex-col" style={{ minHeight: 0 }}>
@@ -9152,8 +8801,7 @@ export default function Dashboard() {
                   </div>
                 )}
 
-                {/* ── PACKAGES TAB ── */}
-                {/* ── CATALOGUE TAB ── */}
+                {/* ── CATALOGUE ── (menu packages follow it) */}
                 {menuSettingsSection === 'catalogue' && (<div>
                 <p className="font-dm text-sm text-ink/70 mb-6">Build your food and drink catalogue. Items can be selected when building proposals and runsheets. Prices exclude GST. Hide an item to take it off the menu without losing it from past events.</p>
 
@@ -9194,16 +8842,32 @@ export default function Dashboard() {
                         {(catalogCategories ?? []).filter((c: any) => c.type === catalogActiveType).length === 0 && !showCatalogCategoryForm && (
                           <p className="p-4 text-xs text-center text-ink/65">No categories yet</p>
                         )}
-                        {(catalogCategories ?? []).filter((c: any) => c.type === catalogActiveType).map((cat: any) => (
+                        {(catalogCategories ?? []).filter((c: any) => c.type === catalogActiveType).map((cat: any) => renamingCategory?.id === cat.id ? (
+                          <form key={cat.id} className="flex items-center gap-1.5 px-3 py-2 bg-linen/40"
+                            onSubmit={e => { e.preventDefault(); const name = (renamingCategory?.name ?? '').trim(); if (!name) return; if (name === cat.name) { setRenamingCategory(null); return; } renameCatalogCategory.mutate({ id: cat.id, name }); }}
+                            onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setRenamingCategory(null); } }}>
+                            <Input autoFocus required aria-label={`New name for ${cat.name}`} value={renamingCategory?.name ?? ''}
+                              onChange={e => setRenamingCategory(r => r ? { ...r, name: e.target.value } : r)}
+                              className="rounded-none border border-gold/30 text-sm h-8 flex-1 min-w-0" />
+                            <button type="submit" aria-label={`Save the name for ${cat.name}`} disabled={renameCatalogCategory.isPending || !(renamingCategory?.name ?? '').trim()}
+                              className="btn-forest text-cream font-bebas tracking-widest text-xs px-2 py-1 disabled:opacity-50">SAVE</button>
+                            <button type="button" onClick={() => setRenamingCategory(null)} className="border border-gray-300 text-gray-600 text-xs px-2 py-1">Cancel</button>
+                          </form>
+                        ) : (
                           <div key={cat.id}
                             className={`flex items-center justify-between px-3 py-2.5 cursor-pointer transition-colors group ${
                               catalogActiveCategoryId === cat.id ? 'bg-forest/8 border-l-2 border-forest' : 'hover:bg-linen/60'
                             }`}
                             onClick={() => setCatalogActiveCategoryId(cat.id)}>
                             <span className={`font-dm text-sm truncate ${ catalogActiveCategoryId === cat.id ? 'text-forest font-semibold' : 'text-ink/70' }`}>{cat.name}</span>
-                            <button aria-label="Delete category" onClick={e => { e.stopPropagation(); if (confirm(`Delete "${cat.name}" and all its items?`)) deleteCatalogCategory.mutate({ id: cat.id }); }}
-                              className="opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 md:[@media(hover:none)]:opacity-100 text-red-400 hover:text-red-600 transition-opacity">
-                              <Trash2 className="w-3.5 h-3.5" /></button>
+                            <span className="flex items-center gap-1.5 shrink-0">
+                              <button aria-label={`Rename ${cat.name}`} onClick={e => { e.stopPropagation(); setRenamingCategory({ id: cat.id, name: cat.name ?? '' }); }}
+                                className="opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 md:[@media(hover:none)]:opacity-100 text-ink/60 hover:text-forest transition-opacity">
+                                <Pencil className="w-3.5 h-3.5" /></button>
+                              <button aria-label={`Delete ${cat.name}`} onClick={e => { e.stopPropagation(); if (confirm(`Delete "${cat.name}" and all its items?`)) deleteCatalogCategory.mutate({ id: cat.id }); }}
+                                className="opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 md:[@media(hover:none)]:opacity-100 text-red-400 hover:text-red-600 transition-opacity">
+                                <Trash2 className="w-3.5 h-3.5" /></button>
+                            </span>
                           </div>
                         ))}
                       </div>
@@ -9643,6 +9307,9 @@ export default function Dashboard() {
                 </div>
                 </div>)}
 
+                {/* ── MENU PACKAGES ── */}
+                <MenuPackagesEditor scrollOnOpen={openMenuPackages} />
+
               </div>
               )}
 
@@ -9662,7 +9329,7 @@ export default function Dashboard() {
               )}
 
 
-              {settingsSubTab === "waitlist" && user?.role === 'admin' && <WaitlistPanel />}
+              {settingsSubTab === "waitlist" && canSeeWaitlist && <WaitlistPanel />}
               {settingsSubTab === "follow-ups" && (
                 <FollowUpSettings onOpenEmailSettings={() => setSettingsSubTab("email")} onOpenVenueSettings={() => setSettingsSubTab("venue")} />
               )}
@@ -9802,7 +9469,7 @@ export default function Dashboard() {
                     <RecordPaymentButton bookingId={selectedBooking.id}
                       className="flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-sm border border-forest text-forest hover:bg-blue-50 transition-colors font-bebas tracking-widest text-sm" />
                   )}
-                  {!isStaff && (
+                  {canInvoice && (
                     <button
                       onClick={() => openInvoiceFor({
                         bookingId: selectedBooking.id,
@@ -9868,7 +9535,7 @@ export default function Dashboard() {
                     <RecordPaymentButton bookingId={selectedBooking.id}
                       className="flex-auto whitespace-nowrap flex items-center justify-center gap-1.5 px-2 sm:px-3 py-2.5 rounded-sm border border-forest/40 text-forest hover:bg-forest/10 transition-colors font-bebas tracking-wide sm:tracking-widest text-xs" />
                   )}
-                  {!isStaff && (
+                  {canInvoice && (
                     <button
                       onClick={() => openInvoiceFor({
                         bookingId: selectedBooking.id,
@@ -10696,13 +10363,13 @@ export default function Dashboard() {
                       {!isStaff && (
                       <button onClick={() => { setSelectedBooking(null); setLocation(`/proposals/new?leadId=${selectedBooking.id}`); }}
                         className="flex items-center gap-2 px-3 py-2 bg-forest-dark text-cream hover:bg-forest transition-colors font-bebas tracking-widest text-xs">
-                        <FileText className="w-3 h-3 text-gold" /> CREATE PROPOSAL
+                        <FileText className="w-3 h-3 text-gold-bright" /> CREATE PROPOSAL
                       </button>
                       )}
                       {drawerLeadRunsheets && drawerLeadRunsheets.length > 0 ? (
                         <button onClick={() => { setSelectedBooking(null); setLocation(`/runsheet?id=${drawerLeadRunsheets[drawerLeadRunsheets.length - 1].id}&leadId=${selectedBooking.id}`); }}
                           className="flex items-center gap-2 px-3 py-2 bg-forest-dark text-cream hover:bg-forest transition-colors font-bebas tracking-widest text-xs">
-                          <Clock className="w-3 h-3 text-gold" /> {isStaff ? 'VIEW RUNSHEET' : 'EDIT RUNSHEET'}
+                          <Clock className="w-3 h-3 text-gold-bright" /> {isStaff ? 'VIEW RUNSHEET' : 'EDIT RUNSHEET'}
                         </button>
                       ) : !isStaff && ['booked','confirmed'].includes(selectedBooking.status) ? (
                         <button
@@ -10796,11 +10463,11 @@ export default function Dashboard() {
 
                       {/* Money */}
                       <div className={`col-span-2 font-bebas text-[11px] tracking-widest text-ink/70 mt-1 ${isStaff ? "hidden" : ""}`}>MONEY</div>
-                      <button onClick={() => { setSelectedBooking(null); setLocation(`/event/${selectedBooking.id}?tab=budget`); }}
+                      <button onClick={() => { setSelectedBooking(null); setLocation(`/event/${selectedBooking.id}?tab=spend`); }}
                         className={`flex items-center gap-2 px-3 py-2 rounded-sm border border-forest/30 text-forest hover:bg-forest/10 transition-colors font-bebas tracking-widest text-xs ${isStaff ? "hidden" : ""}`}>
                         <TrendingUp className="w-3 h-3" /> SPEND
                       </button>
-                      {!selectedBooking._isLead && (
+                      {!selectedBooking._isLead && canInvoice && (
                         <button onClick={() => setXeroInvoiceFor({
                             bookingId: selectedBooking.id,
                             name: `${selectedBooking.firstName ?? ''}${selectedBooking.lastName ? ' ' + selectedBooking.lastName : ''}`.trim() || 'Event',
@@ -10864,10 +10531,10 @@ export default function Dashboard() {
                 <div className="border border-gold/30 bg-linen/30 overflow-hidden">
                   <div className="bg-forest-dark px-4 py-2.5 flex items-center justify-between">
                     <div className="flex items-center gap-2">
-                      <DollarSign className="w-3.5 h-3.5 text-gold" />
+                      <DollarSign className="w-3.5 h-3.5 text-gold-bright" />
                       <span className="font-bebas tracking-widest text-sm text-cream">PAYMENTS</span>
                     </div>
-                    <button aria-label="Close payments panel" onClick={() => setDrawerPaymentsOpen(false)} className="text-cream/50 hover:text-cream"><X className="w-4 h-4" /></button>
+                    <button aria-label="Close payments panel" onClick={() => setDrawerPaymentsOpen(false)} className="text-cream hover:bg-white/10 rounded-sm w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0"><X className="w-4 h-4" /></button>
                   </div>
                   {drawerPaymentSummary && (() => {
                     // No total → nothing to be outstanding against; "$0.00"
@@ -10921,67 +10588,10 @@ export default function Dashboard() {
                   {(!drawerPayments || drawerPayments.length === 0) && (
                     <div className="px-4 py-4 text-center font-dm text-xs text-ink/60">No payments recorded yet</div>
                   )}
-                  {/* Add payment form */}
-                  <div className="border-t border-gold/20 bg-white/50 p-4 space-y-2">
+                  {/* Add payment: the shared form, as in the Record payment dialog */}
+                  <div className="border-t border-gold/20 bg-white/50 p-4">
                     <div className="font-bebas tracking-widest text-[11px] text-ink/70 mb-2">RECORD PAYMENT</div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <Input
-                        type="number" step="0.01" min="0"
-                        value={drawerNewPayment.amount}
-                        onChange={e => setDrawerNewPayment(p => ({ ...p, amount: e.target.value }))}
-                        placeholder="Amount (NZD)"
-                        aria-label="Amount (NZD)"
-                        className="text-xs rounded-sm border-gold/30 focus-visible:ring-0 focus-visible:border-forest h-8"
-                      />
-                      <Input
-                        type="date"
-                        value={drawerNewPayment.paidAt}
-                        onChange={e => setDrawerNewPayment(p => ({ ...p, paidAt: e.target.value }))}
-                        aria-label="Date received"
-                        className="text-xs rounded-sm border-gold/30 focus-visible:ring-0 focus-visible:border-forest h-8"
-                      />
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <select value={drawerNewPayment.type} onChange={e => setDrawerNewPayment(p => ({ ...p, type: e.target.value }))} aria-label="Payment type"
-                        className="border border-gold/30 bg-white text-xs px-2 py-1.5 h-8 focus:outline-none focus:border-forest">
-                        <option value="deposit">Deposit</option>
-                        <option value="partial">Partial</option>
-                        <option value="final">Final</option>
-                        <option value="refund">Refund</option>
-                        <option value="other">Other</option>
-                      </select>
-                      <select value={drawerNewPayment.method} onChange={e => setDrawerNewPayment(p => ({ ...p, method: e.target.value }))} aria-label="Payment method"
-                        className="border border-gold/30 bg-white text-xs px-2 py-1.5 h-8 focus:outline-none focus:border-forest">
-                        <option value="bank_transfer">Bank Transfer</option>
-                        <option value="eftpos">EFTPOS</option>
-                        <option value="cash">Cash</option>
-                        <option value="credit_card">Credit Card</option>
-                        <option value="other">Other</option>
-                      </select>
-                    </div>
-                    <Input
-                      value={drawerNewPayment.notes}
-                      onChange={e => setDrawerNewPayment(p => ({ ...p, notes: e.target.value }))}
-                      placeholder="Notes (optional)"
-                      aria-label="Payment notes"
-                      className="text-xs rounded-sm border-gold/30 focus-visible:ring-0 focus-visible:border-forest h-8"
-                    />
-                    <button
-                      disabled={!drawerNewPayment.amount || addDrawerPaymentMutation.isPending}
-                      onClick={() => {
-                        if (!drawerBookingId || !drawerNewPayment.amount) return;
-                        addDrawerPaymentMutation.mutate({
-                          bookingId: drawerBookingId,
-                          amount: parseFloat(drawerNewPayment.amount),
-                          type: drawerNewPayment.type as any,
-                          method: drawerNewPayment.method as any,
-                          paidAt: drawerNewPayment.paidAt,
-                          notes: drawerNewPayment.notes || undefined,
-                        });
-                      }}
-                      className="w-full bg-forest hover:bg-forest/90 text-cream font-bebas tracking-widest text-xs py-2 transition-colors disabled:opacity-40">
-                      {addDrawerPaymentMutation.isPending ? 'SAVING...' : '+ RECORD PAYMENT'}
-                    </button>
+                    <RecordPaymentForm bookingId={selectedBooking.id} idPrefix="drawer-pay" onRecorded={() => refreshDrawerPayments()} />
                   </div>
                 </div>
               )}
@@ -11105,8 +10715,8 @@ export default function Dashboard() {
                   <div className="font-dm text-sm text-ink/80 whitespace-pre-wrap">{selectedBooking.notes}</div>
                 </DrawerSection>
               )}
-              {/* Event Spend — bookings only */}
-              {!selectedBooking._isLead && (
+              {/* Event Spend — bookings only, not for staff logins (costs and profit) */}
+              {!selectedBooking._isLead && !isStaff && (
                 <DrawerSection id="spend" title="EVENT SPEND" icon={<TrendingUp />}
                   open={secOpen('spend')} onToggle={() => toggleDrawerSection('spend')}>
                   <EventSpendSection bookingId={selectedBooking.id} hideHeading />
@@ -11344,7 +10954,7 @@ export default function Dashboard() {
                 Add enquiry
               </DialogTitle>
               {quickCreateDate && (
-                <p className="font-inter text-sm text-white/80 mt-0.5">
+                <p className="font-inter text-sm text-white mt-0.5">
                   {new Date(quickCreateDate + 'T12:00:00').toLocaleDateString('en-NZ', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
                 </p>
               )}
@@ -11496,6 +11106,8 @@ export default function Dashboard() {
       {/* CSV Import Modal */}
       {showCsvImport && (
         <CsvImportModal
+          timeZone={(venueSettings as any)?.timezone}
+          statuses={customStatusDefs}
           onClose={() => setShowCsvImport(false)}
           onImported={() => { refetchLeads(); utils.bookings.invalidate(); utils.dashboard.invalidate(); utils.leads.invalidate(); }}
         />
@@ -11511,10 +11123,10 @@ export default function Dashboard() {
             <div className="bg-forest px-5 py-4 flex items-center justify-between flex-shrink-0">
               <div>
                 <div className="font-bebas tracking-widest text-cream text-base">EMAIL STAFF BRIEFING — WEEKLY</div>
-                <p className="font-dm text-cream/80 text-xs mt-0.5">Sends live runsheet links + BEO PDFs for the whole week</p>
+                <p className="font-dm text-cream text-xs mt-0.5">Sends live runsheet links + BEO PDFs for the whole week</p>
               </div>
               <button aria-label="Close" onClick={() => { setShowWeeklyModal(false); setWeeklyEventsData(null); setWeeklySubject(''); setWeeklyBody(''); setWeeklyExtraEmails(''); }}
-                className="text-cream/60 hover:text-cream transition-colors ml-4 flex-shrink-0">
+                className="text-cream hover:bg-black/15 rounded-sm transition-colors ml-2 w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -11722,12 +11334,13 @@ export default function Dashboard() {
           <DialogHeader>
             <div className="bg-forest-dark -mx-6 -mt-6 p-5 mb-4">
               <DialogTitle className="font-cormorant text-xl text-cream font-semibold">Add enquiry</DialogTitle>
-              <p className="font-dm text-white/75 text-xs mt-1">Paste an email or brief to auto-fill, or enter details manually.</p>
+              <p className="font-dm text-white/75 text-xs mt-1">{smartPasteAvailable ? 'Paste an email or brief to auto-fill, or enter details manually.' : "Enter the enquiry's details."}</p>
             </div>
           </DialogHeader>
 
           {/* Mode switch — makes the two ways to add explicit, instead of
               hiding "manual" behind a button inside the paste panel. */}
+          {smartPasteAvailable && (
           <div role="tablist" aria-label="How to add this enquiry" onKeyDown={onArrowChoose} className="flex bg-muted rounded-lg p-0.5 gap-0.5 mb-3">
             <button type="button" role="tab" aria-selected={enquiryPasteMode} onClick={() => chooseEnquiryMode(true)}
               id={`${addEnquiryFormId}-tab-paste`} aria-controls={enquiryPasteMode ? `${addEnquiryFormId}-panel-paste` : undefined} tabIndex={enquiryPasteMode ? 0 : -1}
@@ -11740,6 +11353,7 @@ export default function Dashboard() {
               ENTER MANUALLY
             </button>
           </div>
+          )}
 
           {/* ── Smart Paste panel ── */}
           {enquiryPasteMode ? (
@@ -11788,7 +11402,7 @@ export default function Dashboard() {
               </div>
             </div>
           ) : (
-            <form role="tabpanel" id={`${addEnquiryFormId}-panel-manual`} aria-labelledby={`${addEnquiryFormId}-tab-manual`} onSubmit={e => {
+            <form role={smartPasteAvailable ? "tabpanel" : undefined} id={`${addEnquiryFormId}-panel-manual`} aria-labelledby={smartPasteAvailable ? `${addEnquiryFormId}-tab-manual` : undefined} onSubmit={e => {
               e.preventDefault();
               if (createEnquiry.isPending) return;
               // A space is only needed once it's a live event (the server

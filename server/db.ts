@@ -5,13 +5,13 @@ import {
   InsertUser, users,
   venueSettings, VenueSettings,
   eventSpaces,
-  contacts, InsertContact,
   leads, InsertLead,
   proposals, InsertProposal,
   bookings, InsertBooking,
   leadActivity,
 } from "../drizzle/schema";
 import { ENV } from "./_core/env";
+import { withoutMailPasswords } from "./mailPasswords";
 import { PARTIAL_LEAD_NOTE } from "@shared/leadConstants";
 import { sameEnquiryName } from "@shared/enquiryRules";
 import { PARTIAL_PING_CAP_MS, PARTIAL_PING_MIN_GAP_MS } from "@shared/enquiryTiming";
@@ -99,9 +99,18 @@ export async function getVenueSettings(ownerId: number) {
   const result = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, ownerId)).limit(1);
   if (!result[0]) return null;
   // This row is returned to the browser (venue.get / getOwn / update): the
-  // inbox password never leaves the server. server/inbox.ts reads it directly.
-  const { imapPass: _imapPass, ...row } = result[0];
-  return row;
+  // mailbox passwords never leave the server, only whether each is saved.
+  // Mail is sent and polled with server/mailPasswords.ts mailPassword().
+  return withoutMailPasswords(result[0]);
+}
+
+/** The stored (sealed, or older plain) mailbox passwords, for re-sealing. Server only. */
+export async function getStoredMailPasswords(ownerId: number) {
+  const db = await getDb();
+  if (!db) return null;
+  const [row] = await db.select({ smtpPass: venueSettings.smtpPass, imapPass: venueSettings.imapPass })
+    .from(venueSettings).where(eq(venueSettings.ownerId, ownerId)).limit(1);
+  return row ?? null;
 }
 
 export async function upsertVenueSettings(ownerId: number, data: Partial<Omit<VenueSettings, "id" | "ownerId" | "createdAt" | "updatedAt">>) {
@@ -115,9 +124,25 @@ export async function upsertVenueSettings(ownerId: number, data: Partial<Omit<Ve
       await db.update(venueSettings).set(data).where(eq(venueSettings.ownerId, ownerId));
     }
   } else {
-    await db.insert(venueSettings).values({ ownerId, name: "My Venue", slug: "my-venue", ...data });
+    const slug = data.slug ?? await unusedVenueSlug(`venue-${ownerId}`, ownerId);
+    await db.insert(venueSettings).values({ ownerId, name: "My Venue", ...data, slug });
   }
   return getVenueSettings(ownerId);
+}
+
+/** `base`, or `base-2`, `base-3`… if another venue has it: a new settings row
+ *  must not share a slug (its /enquire/<slug> link) with another venue. */
+export async function unusedVenueSlug(base: string, ownerId: number): Promise<string> {
+  const db = await getDb();
+  if (!db) return base;
+  let slug = base;
+  for (let n = 2; n < 1000; n++) {
+    const [clash] = await db.select({ ownerId: venueSettings.ownerId }).from(venueSettings)
+      .where(and(eq(venueSettings.slug, slug), ne(venueSettings.ownerId, ownerId))).limit(1);
+    if (!clash) break;
+    slug = `${base}-${n}`;
+  }
+  return slug;
 }
 
 // ─── Event Spaces ─────────────────────────────────────────────────────────────
@@ -143,30 +168,6 @@ export async function createEventSpace(data: { ownerId: number; name: string; de
     color: data.color ?? null,
   });
   const result = await db.select().from(eventSpaces).where(eq(eventSpaces.ownerId, data.ownerId)).orderBy(desc(eventSpaces.id)).limit(1);
-  return result[0] ?? null;
-}
-
-// ─── Contacts ─────────────────────────────────────────────────────────────────
-export async function getContacts(ownerId: number) {
-  const db = await getDb();
-  if (!db) return [];
-  return db.select().from(contacts).where(eq(contacts.ownerId, ownerId)).orderBy(desc(contacts.createdAt));
-}
-
-export async function getContactById(id: number, ownerId: number) {
-  const db = await getDb();
-  if (!db) return null;
-  const result = await db.select().from(contacts)
-    .where(and(eq(contacts.id, id), eq(contacts.ownerId, ownerId)))
-    .limit(1);
-  return result[0] ?? null;
-}
-
-export async function createContact(data: InsertContact) {
-  const db = await getDb();
-  if (!db) return null;
-  await db.insert(contacts).values(data);
-  const result = await db.select().from(contacts).where(and(eq(contacts.ownerId, data.ownerId), eq(contacts.email, data.email))).limit(1);
   return result[0] ?? null;
 }
 
@@ -561,8 +562,8 @@ export async function restoreCancelledBooking(id: number, ownerId: number, statu
 // ─── Dashboard Stats ──────────────────────────────────────────────────────────
 export async function getDashboardStats(ownerId: number) {
   const db = await getDb();
-  if (!db) return { newLeads: 0, totalLeads: 0, proposalsSent: 0, bookingsThisMonth: 0, revenueThisMonth: 0, bookingsMissingTotal: 0, overdueFollowUps: 0, needsFollowUp: 0, upcomingEvents: 0, overdueTasks: 0, depositsDue: 0, conversionRate: 0, totalRevenueAllTime: 0, pendingPayments: 0 };
-  const { tasks, bookings: bookingsTable, payments } = await import('../drizzle/schema');
+  if (!db) return { proposalsSent: 0, revenueThisMonth: 0, bookingsMissingTotal: 0, upcomingEvents: 0, overdueTasks: 0, depositsDue: 0, conversionRate: 0 };
+  const { tasks, bookings: bookingsTable } = await import('../drizzle/schema');
   const allLeads = await db.select().from(leads).where(and(eq(leads.ownerId, ownerId), ne(leads.source, 'healthcheck')));
   // The pipeline's "won" statuses. 'booked' was renamed to 'confirmed' app-wide
   // (and 'finished' follows it), but these tiles still tested only the retired
@@ -570,22 +571,7 @@ export async function getDashboardStats(ownerId: number) {
   // conversion rate was pinned at 0% and confirmed leads never appeared in
   // "upcoming events". Keep 'booked' for any historical rows.
   const WON = ['booked', 'confirmed', 'finished'];
-  const CLOSED = [...WON, 'lost', 'cancelled'];
-  // OPEN enquiries (the "Open Enquiries" tile): any lead not yet won/lost/cancelled.
-  // NEW / OPEN / FOLLOW-UP are defined once in shared/needsToday.ts.
-  const newLeads = allLeads.filter(l => !CLOSED.includes(l.status ?? '')).length;
   const now = new Date();
-  const { leadDatePassed } = await import('../shared/followUp');
-  const overdueFollowUps = allLeads.filter(l =>
-    l.followUpDate &&
-    new Date(l.followUpDate) <= now &&
-    !CLOSED.includes(l.status ?? '') &&
-    !leadDatePassed(l, now.getTime())
-  ).length;
-  // Broader "needs a follow-up" count: overdue follow-ups PLUS active leads that
-  // have gone idle in their status (shared rule, so the list and this agree).
-  const { leadNeedsFollowUp } = await import('../shared/followUp');
-  const needsFollowUp = allLeads.filter(l => leadNeedsFollowUp(l, now.getTime())).length;
   const allProposals = await db.select().from(proposals).where(eq(proposals.ownerId, ownerId));
   const proposalsSent = allProposals.filter(p => ['sent', 'viewed', 'accepted'].includes(p.status)).length;
   const monthBookings = await getBookingsByMonth(ownerId, now.getFullYear(), now.getMonth() + 1);
@@ -620,42 +606,17 @@ export async function getDashboardStats(ownerId: number) {
   // many are won now — the shared definition Reports and the weekly email use.
   const { conversionHeadline } = await import('./conversionReport');
   const conversionRate = (await conversionHeadline(ownerId))?.rate ?? 0;
-  // Total revenue all time
-  const totalRevenueAllTime = allBookings.filter(b => b.status === 'confirmed' || b.status === 'finished').reduce((s, b) => s + Number(b.totalNzd ?? 0), 0);
-  // Pending payments (bookings with outstanding balance)
-  const allPayments = await db.select().from(payments).where(eq(payments.ownerId, ownerId));
-  const paidByBooking: Record<number, number> = {};
-  // Net paid = payments minus refunds, matches payments.summary route.
-  allPayments.forEach(p => {
-    const sign = p.type === 'refund' ? -1 : 1;
-    paidByBooking[p.bookingId] = (paidByBooking[p.bookingId] ?? 0) + sign * Number(p.amount);
-  });
-  const { covers } = await import('../shared/paymentMath');
-  // A booking is "pending" when it has a real total that the net paid doesn't
-  // yet cover (epsilon-tolerant so a float sum doesn't read as a 1-cent debt).
-  const pendingPayments = allBookings.filter(b => {
-    if (b.status !== 'confirmed' && b.status !== 'finished') return false;
-    const total = Number(b.totalNzd ?? 0);
-    return total > 0 && !covers(paidByBooking[b.id] ?? 0, total);
-  }).length;
   // Confirmed upcoming events whose deposit is required and unpaid: the same rule as
   // the Payments board and the Overview's "Needs you today" card (shared/needsToday.ts).
   const depositsDue = await (await import('./needsAttention')).countDepositsDue(ownerId, now);
   return {
-    newLeads,
-    totalLeads: allLeads.length,
     proposalsSent,
-    bookingsThisMonth: monthLive.length,
     revenueThisMonth,
     bookingsMissingTotal,
-    overdueFollowUps,
-    needsFollowUp,
     upcomingEvents,
     overdueTasks,
     depositsDue,
     conversionRate,
-    totalRevenueAllTime,
-    pendingPayments,
   };
 }
 

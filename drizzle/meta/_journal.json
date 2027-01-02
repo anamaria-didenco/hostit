@@ -786,10 +786,31 @@
       "breakpoints": true
     },
     {
-      "idx": 116,
+      "idx": 117,
       "version": "7",
-      "when": 1794100000000,
-      "tag": "0116_two_step_signin",
+      "when": 1794200000000,
+      "tag": "0117_venue_slug_unique",
+      "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1794300000000,
+      "tag": "0118_menu_package_editor",
+      "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1794400000000,
+      "tag": "0119_proposal_package_menus",
+      "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1794500000000,
+      "tag": "0120_two_step_signin",
       "breakpoints": true
     }
   ]

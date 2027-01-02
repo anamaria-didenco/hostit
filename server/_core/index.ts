@@ -23,8 +23,6 @@ import { ENV } from "./env";
 import { getSessionCookieOptions } from "./cookies";
 import { COOKIE_NAME, ONE_YEAR_MS } from "@shared/const";
 import { registerOldNbiWebhookGone } from "./oldNbiWebhook";
-import { startEnquiryReportScheduler } from "../enquiryReport";
-import { startXeroSyncScheduler } from "../xeroSync";
 // Custom migration runner. The stock drizzle migrator runs all journal
 // entries in one go and aborts the whole loop on the first error — even
 // a benign "object already exists" duplicate. That's catastrophic on a
@@ -208,8 +206,9 @@ async function startServer() {
   app.use(express.json({ limit: "10mb" }));
   app.use(express.urlencoded({ limit: "10mb", extended: true }));
 
-  // OAuth callback under /api/oauth/callback
-  registerOAuthRoutes(app);
+  // The old Manus OAuth callback (/api/oauth/callback) exists only when an
+  // OAuth server is configured; sign-in is the password login otherwise.
+  if (ENV.oAuthServerUrl) registerOAuthRoutes(app);
   // Two-step sign-in: the code after the password (server/auth/twoStepRoutes.ts).
   {
     const { registerTwoStepRoutes } = await import("../auth/twoStepRoutes");
@@ -401,7 +400,7 @@ async function startServer() {
   const signupLimit = expressRateLimit("auth:signup", 5, 60 * 60_000); // 5 / hour / IP
   app.post("/api/auth/signup", signupLimit, async (req, res) => {
     try {
-      const { email, password, name } = req.body ?? {};
+      const { email, password, name, venueName } = req.body ?? {};
       if (typeof email !== "string" || typeof password !== "string") {
         res.status(400).json({ error: "Email and password are required." });
         return;
@@ -409,7 +408,11 @@ async function startServer() {
       const { createVenueOwner, SignupError } = await import("../signup");
       let owner;
       try {
-        owner = await createVenueOwner({ email, password, name: typeof name === "string" ? name : undefined });
+        owner = await createVenueOwner({
+          email, password,
+          name: typeof name === "string" ? name : undefined,
+          venueName: typeof venueName === "string" ? venueName : undefined,
+        });
       } catch (err) {
         if (err instanceof SignupError) {
           res.status(err.code === "email_taken" ? 409 : err.code === "db_unavailable" ? 503 : 400).json({ error: err.message });
@@ -481,6 +484,10 @@ async function startServer() {
   // staff-facing document — used by the runsheet "BEO PDF" header
   // button, the staff briefing email attachment, and the booking
   // download. Don't reintroduce a second staff PDF.
+
+  // Bar Franco's own tools, for the platform owner's workspace only (server/toolPages.ts).
+  const { registerToolPages } = await import("../toolPages");
+  registerToolPages(app, { authenticate: req => sdk.authenticateWithAccess(req) });
 
   // Serve uploaded files statically
   const uploadsDir = path.join(process.cwd(), "public", "uploads");
@@ -595,19 +602,14 @@ async function startServer() {
 
   server.listen(port, () => {
     console.log(`Server running on http://localhost:${port}/`);
-    // Weekly enquiry/pipeline report email (Mon ~8am NZ by default).
-    startEnquiryReportScheduler();
-    startXeroSyncScheduler();
-    // Follow-ups, reply-overdue alerts, hold expiry, inbox polling… (server/backgroundJobs.ts)
+    // Follow-ups, reply-overdue alerts, hold expiry, inbox polling, the weekly
+    // report, the Xero sync… (server/backgroundJobs.ts; DISABLE_BACKGROUND_JOBS stops them all)
     void (async () => { const { startBackgroundJobs } = await import("../backgroundJobs"); await startBackgroundJobs(); })();
-    // Bar Franco's Event menus 2026 (once per venue), then the general backfill
-    // of missing beer / non-alcoholic categories — in that order, so the
-    // backfill sees the updated catalogue.
+    // Bar Franco's Event menus 2026 (once, Bar Franco only). There is no boot
+    // job that adds drinks to other venues' catalogues any more.
     void (async () => {
       const { runEventMenus2026Backfill } = await import("../eventMenus2026Backfill");
       await runEventMenus2026Backfill();
-      const { seedDrinksCatalog } = await import("../seedDrinksCatalog");
-      await seedDrinksCatalog();
     })();
   });
 }

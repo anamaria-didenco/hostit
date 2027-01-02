@@ -110,10 +110,14 @@ d("audit launch fixes (DB)", () => {
   it("keeps team links, API tokens, client portals and secrets away from staff", async () => {
     for (const p of ["team.list", "apiTokens.list", "portal.list", "accountLogins.list"]) expect(staffMayCall(p, "query")).toBe(false);
     expect(staffMayCall("bookings.byMonth", "query")).toBe(true);
+    // No login gets the mail password back, the owner included: only whether one is saved.
     const own = await owner.venue.getOwn();
-    expect((own as any)?.smtpPass).toBe("secret-test-value");
+    expect((own as any)?.smtpPass).toBeUndefined();
+    expect((own as any)?.smtpPasswordSet).toBe(true);
+    expect(JSON.stringify(own)).not.toContain("secret-test-value");
     const asStaff = await staff.venue.getOwn();
     expect((asStaff as any)?.smtpPass ?? null).toBeNull();
+    expect(JSON.stringify(asStaff)).not.toContain("secret-test-value");
   });
 
   it("a run sheet save only passes on the guests, type and space it changed", async () => {

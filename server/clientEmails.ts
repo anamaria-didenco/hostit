@@ -1,8 +1,8 @@
 /**
  * Wording of the client emails that are sent from routers.ts: the enquiry
- * auto-reply, the proposal email, the deposit request, payment receipts and
- * the one-tap follow-up. Pure (no DB, no SMTP), so the wording can be tested
- * and previewed; the procedures decide when each one is sent.
+ * auto-reply, the proposal email, the deposit request and payment receipts.
+ * Pure (no DB, no SMTP), so the wording can be tested and previewed; the
+ * procedures decide when each one is sent.
  *
  * Every value that comes from a person or the database goes through
  * escapeHtml in the HTML. The plain text says the same thing as the HTML.
@@ -184,37 +184,3 @@ export function buildPaymentReceiptEmail(i: {
   return { subject, html, text };
 }
 
-// ─── One-tap follow-up ───────────────────────────────────────────────────────
-
-export function buildOneTapFollowUpEmail(i: {
-  firstName: string | null; venueName: string; accent: string;
-  /** The lead's status: "proposal_sent" follows up the proposal, anything else the enquiry. */
-  status: string;
-  /** Staff's own message, used instead of the default wording. */
-  message?: string | null;
-}): ClientEmail {
-  const first = i.firstName ?? "there";
-  const quoted = i.status === "proposal_sent";
-  const custom = i.message?.trim();
-  // No event type here: a lead's type is free text ("Corporate"), which
-  // doesn't read as "your Corporate".
-  const body = custom
-    ? custom
-    : quoted
-      ? "We wanted to check in on the proposal we sent. If you'd like to change anything or have a question, just reply to this email and we'll talk it through."
-      : "We wanted to see how your plans are coming along. If there's anything we can help with, or anything you'd like to talk through, just reply to this email.";
-  const subject = quoted ? `Following up on your proposal — ${i.venueName}` : `Following up on your enquiry — ${i.venueName}`;
-  const html = `<div style="font-family:Georgia,'Times New Roman',serif;max-width:520px;margin:0 auto;color:#1f2430">
-  <div style="background:${i.accent};color:#fff;padding:22px 26px;border-radius:10px 10px 0 0">
-    <div style="font-size:11px;letter-spacing:2px;text-transform:uppercase;opacity:0.85;font-family:Arial,sans-serif">${esc(i.venueName)}</div>
-    <div style="font-size:22px;font-weight:bold;margin-top:4px">Here when you're ready</div>
-  </div>
-  <div style="background:#fffdf9;border:1px solid #ece3d2;border-top:none;padding:22px 26px;border-radius:0 0 10px 10px">
-    <p style="font-size:16px;margin:0 0 12px">Hi ${esc(first)},</p>
-    <p style="font-size:15px;line-height:1.6;margin:0 0 16px">${esc(body).replace(/\n/g, "<br>")}</p>
-    <p style="font-size:15px;margin:16px 0 0">Speak soon,<br/><strong>${esc(i.venueName)}</strong></p>
-  </div>
-</div>`;
-  const text = `Hi ${first},\n\n${body}\n\nSpeak soon,\n${i.venueName}`;
-  return { subject, html, text };
-}

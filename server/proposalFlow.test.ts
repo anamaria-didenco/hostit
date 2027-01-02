@@ -228,9 +228,12 @@ describe("proposal → accept/decline → contract (DB)", async () => {
     expect(Number(signed.signedAt)).toBeGreaterThan(Date.now() - 60_000);
     expect(await db!.select().from(venueNotifications).where(and(eq(venueNotifications.dedupeKey, `contract_signed:${c.id}`), eq(venueNotifications.ownerId, 1)))).toHaveLength(1);
 
-    // Signing twice, or with a token that matches nothing, fails loudly.
+    // Signing twice fails loudly. The old public contracts.sign (no portal
+    // checks) is gone: the portal is the only way to sign.
     await expect(client.portal.signContract({ token, contractId: c.id, signerName: "Flow Contract", agreed: true })).rejects.toThrow(/already been signed/);
-    await expect(client.contracts.sign({ token: "no-such-contract-token", signerName: "X", signatureData: "X" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    const procedures = (appRouter as any)._def.procedures;
+    expect(procedures["contracts.sign"]).toBeUndefined();
+    expect(procedures["contracts.getByToken"]).toBeUndefined();
     await db!.delete(venueNotifications).where(eq(venueNotifications.dedupeKey, `contract_signed:${c.id}`));
   });
 });

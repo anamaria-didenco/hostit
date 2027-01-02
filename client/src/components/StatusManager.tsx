@@ -3,7 +3,7 @@ import { trpc } from "@/lib/trpc";
 import { onArrowChoose, rovingTabIndex } from "@/lib/rovingKeys";
 import { toast } from "sonner";
 import { Plus, Trash2, ChevronUp, ChevronDown, Pencil, Check, X } from "lucide-react";
-import { DEFAULT_STATUSES, holdColourNote, keepHoldDistinct, parseCustomStatuses, statusEditorSeed, type StatusDef } from "@shared/enquiryStatuses";
+import { DEFAULT_STATUSES, holdColourNote, isCoreStatus, keepHoldDistinct, parseCustomStatuses, statusEditorSeed, type StatusDef } from "@shared/enquiryStatuses";
 
 // The status list and its rules live in shared/ so the server tests can check them.
 export { DEFAULT_STATUSES, parseCustomStatuses, type StatusDef };
@@ -225,6 +225,8 @@ function StatusEditor({ initialStatuses, onSaved, retried }: { initialStatuses: 
   }
 
   function deleteStatus(key: string) {
+    // Built in: the app moves enquiries into it, so it can only be renamed.
+    if (isCoreStatus(key)) return;
     if (statuses.length <= 1) { toast.error("You need at least one status."); return; }
     const idx = statuses.findIndex(s => s.key === key);
     const label = statuses[idx]?.label ?? key;
@@ -291,6 +293,9 @@ function StatusEditor({ initialStatuses, onSaved, retried }: { initialStatuses: 
         <p className="text-sm text-gray-500 mb-4">
           Customise the name and colour of each status. Changes apply immediately across the calendar, pipeline, and reports.
         </p>
+        <p className="text-sm text-gray-500 mb-4">
+          Statuses marked <span className="font-semibold text-gray-700">Built in</span> can be renamed and recoloured but not deleted: the app moves enquiries into them (a reply moves a new enquiry to Contacted, a hold to On Hold, and Confirmed creates the event).
+        </p>
 
         <ul ref={listRef} tabIndex={-1} aria-label="Statuses, in pipeline order" className="border border-gray-200 rounded-xl overflow-hidden">
           {statuses.map((s, idx) => {
@@ -353,11 +358,15 @@ function StatusEditor({ initialStatuses, onSaved, retried }: { initialStatuses: 
                         className="p-1.5 rounded-lg text-gray-500 hover:text-gray-700 hover:bg-gray-100 transition">
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
-                      <button type="button" aria-label={`Delete ${s.label}`} onClick={() => deleteStatus(s.key)}
-                        disabled={statuses.length <= 1}
-                        className="p-1.5 rounded-lg text-gray-500 hover:text-red-600 hover:bg-red-50 transition disabled:opacity-30 disabled:cursor-not-allowed">
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {isCoreStatus(s.key) ? (
+                        <span className="px-1.5 text-[11px] font-semibold text-gray-600 whitespace-nowrap">Built in</span>
+                      ) : (
+                        <button type="button" aria-label={`Delete ${s.label}`} onClick={() => deleteStatus(s.key)}
+                          disabled={statuses.length <= 1}
+                          className="p-1.5 rounded-lg text-gray-500 hover:text-red-600 hover:bg-red-50 transition disabled:opacity-30 disabled:cursor-not-allowed">
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </>
                 )}

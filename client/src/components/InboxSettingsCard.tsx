@@ -12,7 +12,7 @@ import { timeAgo } from "@/components/LeadConversation";
  * blank to keep it.
  */
 
-const FIELD = "rounded-none border border-gold bg-white font-dm text-sm focus-visible:ring-0 focus-visible:border-forest focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#2f5488]";
+const FIELD = "rounded-none border border-gold bg-white font-dm text-sm focus-visible:ring-0 focus-visible:border-forest focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary";
 const LABEL = "font-bebas text-xs tracking-widest text-sage block mb-1";
 
 type Form = { enabled: boolean; host: string; port: string; secure: boolean; user: string; pass: string; folder: string; useSmtpPassword: boolean };
@@ -105,7 +105,7 @@ export default function InboxSettingsCard() {
       {s.smtp && (
         <button type="button"
           onClick={() => set({ host: s.smtp!.host || form.host, port: "993", secure: true, user: s.smtp!.user, pass: "", useSmtpPassword: s.smtp!.hasPassword })}
-          className="mt-4 font-bebas tracking-widest text-xs px-4 py-2 border border-forest text-forest hover:bg-sage-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#2f5488]">
+          className="mt-4 font-bebas tracking-widest text-xs px-4 py-2 border border-forest text-forest hover:bg-sage-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary">
           USE THE SAME LOGIN AS OUTGOING EMAIL
         </button>
       )}
@@ -142,7 +142,7 @@ export default function InboxSettingsCard() {
         </div>
         <div className="flex items-end">
           <button type="button" aria-pressed={form.enabled} onClick={() => setForm(f => ({ ...f, enabled: !f.enabled }))}
-            className="flex items-center gap-3 font-dm text-sm text-ink py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2f5488] rounded">
+            className="flex items-center gap-3 font-dm text-sm text-ink py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary rounded">
             <span aria-hidden="true" className={`relative inline-block w-10 h-6 rounded-full transition-colors ${form.enabled ? "bg-forest" : "bg-stone-300"}`}>
               <span className={`absolute top-1 w-4 h-4 rounded-full bg-white shadow transition-all ${form.enabled ? "left-5" : "left-1"}`} />
             </span>

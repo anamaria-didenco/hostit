@@ -9,11 +9,11 @@
  * links. A missing or foreign parent reads as NOT_FOUND so ids can't be probed.
  */
 import { TRPCError } from "@trpc/server";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "./db";
 import {
   leads, bookings, runsheets, proposals, floorPlans, menuPackages,
-  menuSections, menuCategories, equipment, dailyChecklists,
+  menuCategories, dailyChecklists,
 } from "../drizzle/schema";
 
 const PARENTS = {
@@ -23,9 +23,7 @@ const PARENTS = {
   proposal: proposals,
   floorPlan: floorPlans,
   menuPackage: menuPackages,
-  menuSection: menuSections,
   menuCategory: menuCategories,
-  equipment,
   dailyChecklist: dailyChecklists,
 } as const;
 
@@ -33,8 +31,8 @@ export type ParentKind = keyof typeof PARENTS;
 
 const LABEL: Record<ParentKind, string> = {
   lead: "Enquiry", booking: "Event", runsheet: "Runsheet", proposal: "Proposal",
-  floorPlan: "Floor plan", menuPackage: "Menu package", menuSection: "Menu section",
-  menuCategory: "Menu category", equipment: "Equipment item", dailyChecklist: "Checklist",
+  floorPlan: "Floor plan", menuPackage: "Menu package",
+  menuCategory: "Menu category", dailyChecklist: "Checklist",
 };
 
 /** Throws NOT_FOUND unless `id` is a `kind` row owned by `ownerId`.
@@ -54,4 +52,18 @@ export async function assertAllOwned(ids: Partial<Record<ParentKind, number | nu
   for (const [kind, id] of Object.entries(ids) as [ParentKind, number | null | undefined][]) {
     await assertOwned(kind, id, ownerId);
   }
+}
+
+/** The ids in `ids` that are daily checklists owned by `ownerId`, in the order
+ *  given, without repeats. Another venue's (or a deleted) checklist is left
+ *  out, so a shift run sheet can only link the venue's own lists. */
+export async function ownDailyChecklistIds(ids: number[], ownerId: number): Promise<number[]> {
+  const unique = Array.from(new Set(ids.filter(id => Number.isInteger(id))));
+  if (unique.length === 0) return [];
+  const db = await getDb();
+  if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not available" });
+  const rows = await db.select({ id: dailyChecklists.id }).from(dailyChecklists)
+    .where(and(inArray(dailyChecklists.id, unique), eq(dailyChecklists.ownerId, ownerId)));
+  const own = new Set(rows.map(r => r.id));
+  return unique.filter(id => own.has(id));
 }

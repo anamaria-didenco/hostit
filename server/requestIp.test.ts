@@ -64,12 +64,4 @@ describe("public forms reject an unparseable event date cleanly", () => {
     expect(schema.safeParse({ ...base }).success).toBe(true);
     expect(schema.safeParse({ ...base, eventDate: "2026-12-25" }).success).toBe(true);
   });
-
-  it("expressBook.submit requires a real date", async () => {
-    const schema = await schemaFor("expressBook.submit");
-    const ok = { ...base, eventType: "Birthday", guestCount: 10 };
-    expect(schema.safeParse({ ...ok, eventDate: "nope" }).success).toBe(false);
-    expect(schema.safeParse({ ...ok, eventDate: "" }).success).toBe(false);
-    expect(schema.safeParse({ ...ok, eventDate: "2026-12-25" }).success).toBe(true);
-  });
 });

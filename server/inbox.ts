@@ -9,8 +9,7 @@
  * out-of-office replies and bounces are ignored. Nothing in the mailbox is
  * changed: messages are fetched with BODY.PEEK, so they stay unread.
  *
- * Outbound: the client-email senders (email.send, leads.sendFollowUp,
- * proposals.send) use leadMailHeaders() for a stable Message-ID and a Reply-To
+ * Outbound: the client-email senders (email.send, proposals.send) use leadMailHeaders() for a stable Message-ID and a Reply-To
  * that includes the polled inbox, and recordLeadMessage() to log what was sent.
  */
 import { and, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
@@ -19,6 +18,7 @@ import { leadActivity, leadMessages, leads, venueSettings } from "../drizzle/sch
 import { registerJob } from "./jobs";
 import { notifyVenue } from "./notify";
 import { smtpTls } from "./smtpTls";
+import { mailPassword } from "./mailPasswords";
 import { cleanRichHtml } from "./sanitizeHtml";
 import {
   classifyInbound, makeLeadMessageId, matchLead, parseRawEmail, snippet, stripQuotedReply,
@@ -172,7 +172,7 @@ export function venueInboxConfig(vs: Partial<Venue>): InboxConfig {
     port: Number(vs.imapPort ?? 993) || 993,
     secure: (vs.imapSecure ?? 1) === 1,
     user: String(vs.imapUser ?? "").trim(),
-    pass: String(vs.imapPass ?? ""),
+    pass: vs.ownerId ? mailPassword({ ownerId: vs.ownerId, imapPass: vs.imapPass }, "imap") ?? "" : "",
     folder: String(vs.imapFolder ?? "").trim() || "INBOX",
   };
 }

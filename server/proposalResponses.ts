@@ -320,6 +320,16 @@ export async function respondToProposal(input: {
   if (claimed.length === 0) throw new TRPCError({ code: "BAD_REQUEST", message: "This proposal has already been answered." });
   if (chosen) Object.assign(proposal, chosen);
 
+  // The menus the client accepted stay with the proposal (see
+  // proposalMenus.ts): a package line sent before copies were kept gets one
+  // now, and a menu they didn't choose loses its copy. Never blocks the accept.
+  try {
+    const { keepProposalMenus } = await import("./proposalMenus");
+    await db.transaction(async (tx) => keepProposalMenus(tx, proposal.ownerId, proposal.id));
+  } catch (err) {
+    console.error(`[proposals] saving the accepted menus for proposal ${proposal.id} failed (non-fatal):`, err);
+  }
+
   let bookingId: number;
   // The venue may already have confirmed this enquiry (or accepted an earlier
   // proposal), which makes a booking. Accepting must update THAT booking with

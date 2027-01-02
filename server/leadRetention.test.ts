@@ -23,8 +23,8 @@ vi.mock("./paymentsEmail", async (orig) => {
 });
 
 import { getDb, createLead, getLeadById, getLeadActivity, addLeadActivity, markLeadLost } from "./db";
-import { sendWinBack, mergeLeads, findContactIdFor, clientFlagsForOwner } from "./leadRetention";
-import { leads, leadActivity, contacts } from "../drizzle/schema";
+import { sendWinBack, mergeLeads, findContactIdFor, clientFlagsForOwner, resolveTemplateLinks, renderTemplateForLead, proposalStillOpen } from "./leadRetention";
+import { leads, leadActivity, contacts, proposals, venueSettings } from "../drizzle/schema";
 import { eq } from "drizzle-orm";
 
 const OWNER = 990_075;
@@ -34,13 +34,34 @@ async function cleanup() {
   const db = await getDb();
   if (!db) return;
   await db.delete(leadActivity).where(eq(leadActivity.ownerId, OWNER));
+  await db.delete(proposals).where(eq(proposals.ownerId, OWNER));
   await db.delete(leads).where(eq(leads.ownerId, OWNER));
   await db.delete(contacts).where(eq(contacts.ownerId, OWNER));
+  await db.delete(venueSettings).where(eq(venueSettings.ownerId, OWNER));
 }
 
+describe("proposalStillOpen", () => {
+  it("is a proposal sent or opened and not past its expiry", () => {
+    const now = Date.parse("2027-01-01T00:00:00Z");
+    expect(proposalStillOpen({ status: "sent" }, now)).toBe(true);
+    expect(proposalStillOpen({ status: "viewed", expiresAt: new Date("2027-02-01T00:00:00Z") }, now)).toBe(true);
+    expect(proposalStillOpen({ status: "viewed", expiresAt: new Date("2026-12-31T00:00:00Z") }, now)).toBe(false);
+    for (const status of ["draft", "declined", "accepted", "expired"]) expect(proposalStillOpen({ status }, now), status).toBe(false);
+  });
+});
+
 describe.skipIf(!hasDb)("win-back sending", () => {
-  beforeAll(cleanup);
+  beforeAll(async () => {
+    await cleanup();
+    await (await getDb())!.insert(venueSettings).values({ ownerId: OWNER, name: "Win-back Test Venue", slug: `winback-${OWNER}` });
+  });
   afterAll(cleanup);
+
+  it("never links bare /enquire (the platform owner's form) for a venue with no settings row", async () => {
+    const links = await resolveTemplateLinks(OWNER + 1, { id: 1 });
+    expect(links.enquiryFormLink).toBeNull();
+    expect((await resolveTemplateLinks(OWNER, { id: 1 })).enquiryFormLink).toMatch(new RegExp(`/enquire/winback-${OWNER}$`));
+  });
 
   it("sends a personalised email, logs it, and never repeats within 90 days", async () => {
     mail.on = true; mail.sent = [];
@@ -75,6 +96,38 @@ describe.skipIf(!hasDb)("win-back sending", () => {
     expect(r.skipped.find(s => s.id === noDate.id)).toMatchObject({ reason: "missing_details", detail: "{{eventDate}}" });
     expect(r.skipped.find(s => s.id === cancelled.id)?.reason).toBe("event_cancelled");
     expect(mail.sent).toHaveLength(0);
+  });
+
+  it("never sends a lost client their draft proposal: only one still open fills the link and deposit", async () => {
+    mail.on = true; mail.sent = [];
+    const db = (await getDb())!;
+    const drafted = (await createLead({ ownerId: OWNER, firstName: "Gina", email: "gina@example.test", status: "lost", lostReason: "price" }))!;
+    const declined = (await createLead({ ownerId: OWNER, firstName: "Hemi", email: "hemi@example.test", status: "lost", lostReason: "price" }))!;
+    const open = (await createLead({ ownerId: OWNER, firstName: "Iris", email: "iris@example.test", status: "lost", lostReason: "price" }))!;
+    await db.insert(proposals).values([
+      { ownerId: OWNER, leadId: drafted.id, title: "Draft", publicToken: `wb-draft-${OWNER}`, status: "draft", depositNzd: "750" },
+      { ownerId: OWNER, leadId: declined.id, title: "Said no", publicToken: `wb-declined-${OWNER}`, status: "declined", depositNzd: "600" },
+      { ownerId: OWNER, leadId: open.id, title: "Still open", publicToken: `wb-open-${OWNER}`, status: "sent", depositNzd: "500" },
+    ] as any);
+    const body = "Your proposal is still here: {{proposalLink}} Deposit {{depositAmount}}";
+
+    // The preview shows exactly what the send would do.
+    const preview = await renderTemplateForLead(OWNER, drafted, "Hi {{firstName}}", body);
+    expect(preview.body).not.toContain(`wb-draft-${OWNER}`);
+    expect(preview.body).not.toContain("$750");
+    expect(preview.blank).toEqual(expect.arrayContaining(["{{proposalLink}}", "{{depositAmount}}"]));
+
+    const r = await sendWinBack(OWNER, [drafted.id, declined.id, open.id], "Hi {{firstName}}", body);
+    expect(r.sentIds).toEqual([open.id]);
+    expect(r.skipped.find(s => s.id === drafted.id)).toMatchObject({ reason: "missing_details" });
+    expect(r.skipped.find(s => s.id === declined.id)).toMatchObject({ reason: "missing_details" });
+    expect(mail.sent).toHaveLength(1);
+    expect(mail.sent[0].text).toContain(`/proposal/wb-open-${OWNER}`);
+    expect(mail.sent[0].text).toContain("$500.00");
+    expect(JSON.stringify(mail.sent)).not.toMatch(/wb-draft|wb-declined/);
+
+    // The full composer, where the owner sees the text first, still falls back.
+    expect((await resolveTemplateLinks(OWNER, drafted)).proposalLink).toContain(`/proposal/wb-draft-${OWNER}`);
   });
 
   it("reports honestly when email isn't set up, and leaves the lead eligible", async () => {

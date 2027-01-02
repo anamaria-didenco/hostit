@@ -1,7 +1,7 @@
 /**
  * Client emails sent from VenueFlow carry a threadable Message-ID, a Reply-To
  * that includes the connected inbox, and are logged on the enquiry's
- * conversation — checked through email.send and leads.sendFollowUp with
+ * conversation — checked through email.send with
  * nodemailer swapped for an in-memory transport. Skipped without a database.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -102,16 +102,5 @@ describe.skipIf(!hasDb)("outbound client email threading", () => {
     await appRouter.createCaller(ctx()).email.send({ to: ["chef@barfranco.nz"], subject: "Briefing", body: "Run sheet", leadId });
     expect(sent[0]).not.toContain("inbox@barfranco.nz");
     expect((await db.select().from(leadMessages).where(eq(leadMessages.leadId, leadId))).length).toBe(before);
-  });
-
-  it("leads.sendFollowUp threads and logs too", async () => {
-    sent.length = 0;
-    const r = await appRouter.createCaller(ctx()).leads.sendFollowUp({ leadId });
-    expect(r.sent).toBe(true);
-    expect(sent[0]).toMatch(new RegExp(`Message-ID: <vf-lead-${leadId}-`));
-    expect(sent[0]).toContain("Reply-To: inbox@barfranco.nz, events@barfranco.nz");
-    const db = (await getDb())!;
-    const rows = await db.select().from(leadMessages).where(eq(leadMessages.leadId, leadId));
-    expect(rows.some(r => r.subject?.startsWith("Following up on your enquiry"))).toBe(true);
   });
 });

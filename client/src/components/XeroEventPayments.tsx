@@ -31,9 +31,10 @@ type Pay = {
   currency: string;
 };
 
-// Links and headers in the app's own blue, so this tab reads as part of
-// VenueFlow rather than an embedded Xero screen.
-const XERO_BLUE = "#2f5488";
+// Links and headers in the colour scheme's primary (4.5:1 or more on white in
+// every scheme), so this tab reads as part of VenueFlow rather than an
+// embedded Xero screen.
+const LINK_COLOUR = "var(--primary)";
 const XERO_GREEN = "#14783a";
 
 const money = (n: number) => n.toLocaleString("en-NZ", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -179,9 +180,9 @@ export default function XeroEventPayments({ q }: { q: string }) {
                 <thead className="border-b border-stone-200">
                   <tr>
                     {["Date", "Invoice", "To", "Reference", "Bank account", "Reconciled"].map(h => (
-                      <th key={h} scope="col" className="px-3 py-2.5 text-left font-semibold whitespace-nowrap" style={{ color: XERO_BLUE }}>{h}</th>
+                      <th key={h} scope="col" className="px-3 py-2.5 text-left font-semibold whitespace-nowrap" style={{ color: LINK_COLOUR }}>{h}</th>
                     ))}
-                    <th scope="col" className="px-3 py-2.5 text-right font-semibold whitespace-nowrap" style={{ color: XERO_BLUE }}>Amount</th>
+                    <th scope="col" className="px-3 py-2.5 text-right font-semibold whitespace-nowrap" style={{ color: LINK_COLOUR }}>Amount</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -189,13 +190,13 @@ export default function XeroEventPayments({ q }: { q: string }) {
                     <tr key={p.paymentId} className="border-b border-stone-200 last:border-b-0 hover:bg-[#f5f8fa] align-top">
                       <td className="px-3 py-3 whitespace-nowrap">{fmtDay(p.date)}</td>
                       <td className="px-3 py-3 whitespace-nowrap">
-                        <a href={xeroInvoiceUrl(p.invoiceId)} target="_blank" rel="noreferrer" className="hover:underline" style={{ color: XERO_BLUE }}
+                        <a href={xeroInvoiceUrl(p.invoiceId)} target="_blank" rel="noreferrer" className="hover:underline" style={{ color: LINK_COLOUR }}
                           aria-label={`Open ${p.invoiceNumber ?? "invoice"} in Xero`}>{p.invoiceNumber ?? "Invoice"}</a>
                       </td>
                       <td className="px-3 py-3 max-w-[260px]">
                         <div className="leading-snug">{p.contactName}</div>
                         {p.bookingId != null && (
-                          <button type="button" onClick={() => navigate(`/event/${p.bookingId}`)} className="mt-0.5 text-[12px] hover:underline" style={{ color: XERO_BLUE }}>View event</button>
+                          <button type="button" onClick={() => navigate(`/event/${p.bookingId}`)} className="mt-0.5 text-[12px] hover:underline" style={{ color: LINK_COLOUR }}>View event</button>
                         )}
                       </td>
                       <td className="px-3 py-3 max-w-[220px] leading-snug">{p.reference}</td>
@@ -223,8 +224,8 @@ export default function XeroEventPayments({ q }: { q: string }) {
                   </div>
                   {p.reference && <div className="text-[12px] text-stone-600 mt-1">{p.reference}</div>}
                   <div className="mt-1.5 flex items-center gap-4 text-[12px]">
-                    <a href={xeroInvoiceUrl(p.invoiceId)} target="_blank" rel="noreferrer" className="hover:underline" style={{ color: XERO_BLUE }}>{p.invoiceNumber ?? "Invoice"} in Xero</a>
-                    {p.bookingId != null && <button type="button" onClick={() => navigate(`/event/${p.bookingId}`)} className="hover:underline" style={{ color: XERO_BLUE }}>View event</button>}
+                    <a href={xeroInvoiceUrl(p.invoiceId)} target="_blank" rel="noreferrer" className="hover:underline" style={{ color: LINK_COLOUR }}>{p.invoiceNumber ?? "Invoice"} in Xero</a>
+                    {p.bookingId != null && <button type="button" onClick={() => navigate(`/event/${p.bookingId}`)} className="hover:underline" style={{ color: LINK_COLOUR }}>View event</button>}
                     <span className="ml-auto" style={p.reconciled ? { color: XERO_GREEN } : undefined}>{p.reconciled ? "Reconciled" : "Not reconciled"}</span>
                   </div>
                 </li>
@@ -246,7 +247,7 @@ export default function XeroEventPayments({ q }: { q: string }) {
             {vfOnly.map(r => (
               <li key={r.id} className="px-3 py-2.5 flex items-center gap-3 flex-wrap">
                 <span className="w-28 whitespace-nowrap">{fmtDay(r.paidAt as any)}</span>
-                <button type="button" onClick={() => navigate(`/event/${r.bookingId}`)} className="min-w-0 flex-1 text-left hover:underline truncate" style={{ color: XERO_BLUE }}>{r.client}</button>
+                <button type="button" onClick={() => navigate(`/event/${r.bookingId}`)} className="min-w-0 flex-1 text-left hover:underline truncate" style={{ color: LINK_COLOUR }}>{r.client}</button>
                 <span className="text-stone-600">{METHOD_LABEL[r.method] ?? r.method}</span>
                 <span className="w-24 text-right tabular-nums">{money(r.amount)}</span>
               </li>

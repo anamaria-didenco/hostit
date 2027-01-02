@@ -45,12 +45,11 @@ Your own two-step sign-in, signed in. Staff logins may use all but `people` and 
 - **get** `query` _(public)_ — input: `z.object({ ownerId: z.number().optional() })`
 - **update** `mutation` _(auth)_ — input: `z.object({ name: z.string().optional(), slug: z.string().optional(), tagline: z.string().optional(), description: z.string().optional(), address: z.string().optional(), city: z.string().optional(), phone: z.string().optional(), email: z.string().optional(), website: z.string().optional(), leadFormTitle: z.string().opti`
 - **getOwn** `?` _(auth)_
-- **upsert** `mutation` _(auth)_ — input: `z.object({ name: z.string().optional(), slug: z.string().optional(), tagline: z.string().optional(), description: z.string().optional(), address: z.string().optional(), city: z.string().optional(), phone: z.string().optional(), email: z.string().optional(), website: z.string().optional(), leadFormTitle: z.string().opti`
 - **getBySlug** `query` _(public)_ — input: `z.object({ slug: z.string() })`
 - **getDefault** `?` _(public)_
 - **testEmail** `mutation` _(auth)_ — input: `z.object({ toEmail: z.string().email() })`
 
-The older NowBookIt connection (booking widget + inbound webhook) is removed: `verifyNbi`, `listNbiServices`, `getNbiWebhookUrl` and `regenerateNbiWebhookSecret` are gone, `update`/`upsert` ignore its old `nbi*` settings, and no venue output includes them. `POST /api/webhook/nowbookit/<secret>` (not tRPC) answers `410 Gone` and imports nothing. Now Book It is the `nbi` router below.
+The older NowBookIt connection (booking widget + inbound webhook) is removed: `verifyNbi`, `listNbiServices`, `getNbiWebhookUrl` and `regenerateNbiWebhookSecret` are gone, `update` ignores its old `nbi*` settings, and no venue output includes them. `POST /api/webhook/nowbookit/<secret>` (not tRPC) answers `410 Gone` and imports nothing. Now Book It is the `nbi` router below.
 
 ## nbi
 
@@ -87,12 +86,6 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 - **create** `mutation` _(auth)_ — input: `z.object({ name: z.string().min(1), description: z.string().optional(), minCapacity: z.number().optional(), maxCapacity: z.number().optional(), minSpend: z.number().optional(), })`
 - **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), name: z.string().min(1).optional(), description: z.string().optional().nullable(), minCapacity: z.number().optional().nullable(), maxCapacity: z.number().optional().nullable(), minSpend: z.number().optional().nullable(), })`
 
-## contacts
-
-- **list** `?` _(auth)_
-- **get** `query` _(auth)_ — input: `z.object({ id: z.number() })`
-- **create** `mutation` _(auth)_ — input: `z.object({ firstName: z.string().min(1), lastName: z.string().optional(), email: z.string().email(), phone: z.string().optional(), company: z.string().optional(), notes: z.string().optional(), })`
-
 ## leads
 
 - **create** `mutation` _(auth)_ — input: `z.object({ firstName: z.string().min(1), lastName: z.string().optional(), email: z.string().email().optional().or(z.literal('')), phone: z.string().optional(), company: z.string().optional(), eventType: z.string().optional(), eventDate: z.string().optional(), guestCount: z.number().optional(), budget: z.number().option`
@@ -103,12 +96,9 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 - **addNote** `mutation` _(auth)_ — input: `z.object({ leadId: z.number(), content: z.string().min(1) })`
 - **getActivity** `query` _(auth)_ — input: `z.object({ leadId: z.number() })`
 - **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), internalNotes: z.string().optional(), followUpDate: z.string().optional(), assignedTo: z.number().optional(), source: z.string().optional(), firstName: z.string().optional(), lastName: z.string().nullable().optional(), phone: z.string().nullable().optional(), email: z.string().optional(), com`
-- **activity** `query` _(auth)_ — input: `z.object({ leadId: z.number() })`
 - **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **markRead** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **setFollowUpDate** `mutation` _(auth)_ — input: `z.object({ id: z.number(), followUpDate: z.string().nullable(), // ISO date string or null to clear })`
-- **overdue** `?` _(auth)_
-- **followUpsByMonth** `query` _(auth)_ — input: `z.object({ year: z.number(), month: z.number() })`
 - **eventsByMonth** `query` _(auth)_ — input: `z.object({ year: z.number(), month: z.number() })`
 - **bulkUpdateStatus** `mutation` _(auth)_ — input: `z.object({ ids: z.array(z.number()).min(1), status: z.string(), })`
 - **bulkCreate** `mutation` _(auth)_ — input: `z.array(z.object({ firstName: z.string().min(1), lastName: z.string().optional(), email: z.string().optional(), phone: z.string().optional(), company: z.string().optional(), eventType: z.string().optional(), eventDate: z.string().optional(), guestCount: z.number().optional(), budget: z.number().optional(), message: z.s`
@@ -120,23 +110,20 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 - **list** `?` _(auth)_
 - **get** `query` _(auth)_ — input: `z.object({ id: z.number() })`
 - **byLead** `query` _(auth)_ — input: `z.object({ leadId: z.number() })`
-- **getByToken** `query` _(public)_ — input: `z.object({ token: z.string() })`
+- **getByToken** `query` _(public)_ — input: `z.object({ token: z.string() })`. `menus` is each menu package on it (server/proposalMenus.ts): a proposal that has gone out shows the copy saved in `packageMenus`, a draft shows the package as it is now
 - **create** `mutation` _(auth)_ — input: `z.object({ leadId: z.number(), title: z.string().min(1), introMessage: z.string().optional(), eventDate: z.string().optional(), eventEndDate: z.string().optional(), guestCount: z.number().optional(), spaceName: z.string().optional(), lineItems: z.array(z.object({ description: z.string(), qty: z.number(), unitPrice: z.n`
-- **send** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-- **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), title: z.string().optional(), introMessage: z.string().optional(), lineItems: z.array(z.object({ description: z.string(), qty: z.number(), unitPrice: z.number(), total: z.number(), })).optional(), subtotalNzd: z.number().optional(), taxPercent: z.number().optional(), taxNzd: z.number().option`
+- **send** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`. Saves `packageMenus` as it goes out: each package line keeps the package it stands for and what it shows now. Sending again refreshes those copies from the same packages
+- **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), title: z.string().optional(), introMessage: z.string().optional(), lineItems: z.array(z.object({ description: z.string(), qty: z.number(), unitPrice: z.number(), total: z.number(), })).optional(), subtotalNzd: z.number().optional(), taxPercent: z.number().optional(), taxNzd: z.number().option`. Also `packagePicks?: { line, packageId }[]` (which package each package line was ticked for in the builder). On a proposal that has gone out, the saved `packageMenus` follow the lines: a new package line is saved as it shows now, one taken off loses its copy, and a line picked for a different package (one of this venue's that the line can mean) is saved with that package
 - **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **saveDrinks** `mutation` _(auth)_ — input: `z.object({ proposalId: z.number(), barOption: z.enum(["bar_tab", "cash_bar", "bar_tab_then_cash", "unlimited"]), tabAmount: z.number().optional(), selectedDrinks: z.array(z.string()), customDrinks: z.array(z.object({ name: z.string(), description: z.string().optional(), price: z.number().optional(), })), })`
 - **getDrinks** `query` _(auth)_ — input: `z.object({ proposalId: z.number() })`
 - **getDrinksByToken** `query` _(public)_ — input: `z.object({ token: z.string() })`
-- **respond** `mutation` _(public)_ — input: `z.object({ token: z.string(), action: z.enum(["accepted", "declined"]), clientMessage: z.string().optional(), })`
+- **respond** `mutation` _(public)_ — input: `z.object({ token: z.string(), action: z.enum(["accepted", "declined"]), clientMessage: z.string().optional(), })`. Accepting saves `packageMenus` for any package line that has no copy yet (a proposal sent before copies were kept)
 
 ## bookings
 
 - **list** `?` _(auth)_
 - **ensureForLead** `mutation` _(auth)_ — input: `z.object({ leadId: z.number() })`
-- **pendingSpend** `?` _(auth)_
-- **recordActualSpend** `mutation` _(auth)_ — input: `z.object({ id: z.number(), actualSpend: z.number().nullable(), actualSpendNotes: z.string().optional(), })`
-- **dismissSpendPrompt** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **getOrCreateBeoToken** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **revokeBeoToken** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **getById** `query` _(auth)_ — input: `z.object({ id: z.number() })`
@@ -147,21 +134,15 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 
 ## menu
 
-- **listPackages** `?` _(auth)_
-- **listItems** `query` _(auth)_ — input: `z.object({ packageId: z.number() })`
-- **createPackage** `mutation` _(auth)_ — input: `z.object({ name: z.string().min(1), description: z.string().optional(), type: z.enum(['food', 'beverages', 'food_and_beverages']), pricePerHead: z.number().optional(), })`
-- **updatePackage** `mutation` _(auth)_ — input: `z.object({ id: z.number(), name: z.string().min(1).optional(), description: z.string().optional(), type: z.enum(['food', 'beverages', 'food_and_beverages']).optional(), pricePerHead: z.number().nullable().optional(), isActive: z.boolean().optional(), })`
-- **deletePackage** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-- **addItem** `mutation` _(auth)_ — input: `z.object({ packageId: z.number(), name: z.string().min(1), description: z.string().optional(), dietaryNotes: z.string().optional(), category: z.string().optional(), portionSize: z.string().optional(), sortOrder: z.number().optional(), })`
-- **updateItem** `mutation` _(auth)_ — input: `z.object({ id: z.number(), name: z.string().min(1).optional(), description: z.string().optional(), dietaryNotes: z.string().optional(), category: z.string().optional(), portionSize: z.string().optional(), sortOrder: z.number().optional(), })`
-- **deleteItem** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
+Menu packages, edited in Settings › Menu & Catalogue. A package's items are `menu_items` rows copied from the catalogue; a proposal holds a package as a pricing line (`🍽 Food Package: <name>`). The BEO prints the packages sold on the event's proposal (server/beoMenuPackages.ts). That is the booking's `proposalId` (set when the client accepts online); an event the venue confirmed itself has none, so it uses the enquiry's accepted proposal, else the latest one sent, opened or expired (shared/eventProposal.ts; an expiry only closes online acceptance). Menus offered as a choice the client hasn't made online (`menuChoice` with two or more package lines) aren't printed as bought: the BEO names them as "to be confirmed", with no prices, dishes or attached PDFs, until the venue takes the others off the proposal. Once the proposal has gone out, the saved copy in `packageMenus` (the package, name, description, menu and price the client was sent); for a draft, the package as it is now. Matching run sheet dishes by name is kept only for items typed in before the editor (`catalogueItemId` null).
 
-## barMenu
+- **listPackages** `query` _(auth)_ — input: `z.object({ includeArchived: z.boolean().optional() }).optional()`. Deleted packages are left out unless `includeArchived` (the proposal builder uses it to recognise one already on an older proposal)
+- **getPackage** `query` _(auth)_ — input: `z.object({ id: z.number() })`. The package plus `catalogueItemIds` (its catalogue items still in the catalogue, in order), `items` (every picked item, in order, `{ catalogueItemId, name, inCatalogue }`; `inCatalogue: false` once deleted from the catalogue) and `proposalCount` (proposals with a line that stands for it: the package a sent proposal's line was saved with, otherwise `packageForLine`; see `packageForProposalLine` in shared/proposalPackages.ts)
+- **createPackage** `mutation` _(auth)_ — input: `z.object({ name, description?, type: z.enum(['food', 'beverages', 'food_and_beverages']), pricePerHead? (dollars, 2dp: a number, or the price as typed, like "$80" or "1,200", tidied as the payment form's amount; blank means no price), customPriceLabel?, chefNotes?, pdfUrl?, pdfName?, isActive?, catalogueItemIds?: number[] })`. Another venue's catalogue item is NOT_FOUND; a name and kind another live package already has is CONFLICT ("You already have a package called …")
+- **updatePackage** `mutation` _(auth)_ — input: `z.object({ id, …the same fields, all optional })`. A new name or kind is remembered in `previousLines`, so proposals sent under the old name still match the package. A change of name or kind to one another live package has is CONFLICT. `catalogueItemIds` replaces the picked items (rows from before the editor stay; an id deleted from the catalogue keeps its copy while it's still sent, and one that no longer exists is skipped)
+- **deletePackage** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`. Sets `archivedAt` and `isActive: false`; the row and its items are kept so proposals and BEOs that have the package still show it
 
-- **list** `?` _(auth)_
-- **add** `mutation` _(auth)_ — input: `z.object({ category: z.string().min(1).default('General'), name: z.string().min(1), description: z.string().optional(), pricePerUnit: z.number().optional(), unit: z.string().optional(), sortOrder: z.number().optional(), })`
-- **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), category: z.string().optional(), name: z.string().optional(), description: z.string().optional(), pricePerUnit: z.number().nullable().optional(), unit: z.string().optional(), isActive: z.boolean().optional(), sortOrder: z.number().optional(), })`
-- **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
+Before createPackage, updatePackage or deletePackage changes anything, every proposal of the venue that has gone out (not a draft) saves what its package lines show now in `proposals.packageMenus` where it has no copy yet (`keepSentProposalMenus`), so sent and accepted proposals keep the package, description, menu and price the client saw. A line no package stands for is saved as empty (`packageId: null`), so a package made later under that name never appears on it.
 
 ## email
 
@@ -178,7 +159,6 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 
 - **save** `mutation` _(auth)_ — input: `z.object({ proposalId: z.number(), minimumSpend: z.number().optional(), foodTotal: z.number().optional(), autoBarTab: z.boolean().default(true), notes: z.string().optional(), items: z.array(z.object({ id: z.number().optional(), type: z.string().default('custom'), name: z.string(), description: z.string().optional(), qt`
 - **get** `query` _(auth)_ — input: `z.object({ proposalId: z.number() })`
-- **getByToken** `query` _(public)_ — input: `z.object({ token: z.string(), proposalId: z.number() })`
 
 ## floorPlans
 
@@ -188,19 +168,6 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 - **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **generateShareLink** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **getByToken** `query` _(public)_ — input: `z.object({ token: z.string() })`
-
-## setupInstructions
-
-- **list** `?` _(auth)_
-- **create** `mutation` _(auth)_ — input: `z.object({ title: z.string().min(1), content: z.string().optional(), category: z.string().optional(), images: z.array(z.string()).optional() })`
-- **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), title: z.string().min(1).optional(), content: z.string().nullable().optional(), category: z.string().optional(), images: z.array(z.string()).optional() })`
-- **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-
-## tableSetups
-
-- **list** `?` _(auth)_
-- **save** `mutation` _(auth)_ — input: `z.object({ id: z.number().optional(), name: z.string().default('Table Setup'), description: z.string().optional(), canvasData: z.any().optional() })`
-- **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 
 ## waitlist
 
@@ -215,12 +182,9 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 - **deleteTemplate** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **assignToBooking** `mutation` _(auth)_ — input: `z.object({ templateId: z.number(), bookingId: z.number(), name: z.string().optional(), })`
 - **getForBooking** `query` _(auth)_ — input: `z.object({ bookingId: z.number() })`
-- **updateInstance** `mutation` _(auth)_ — input: `z.object({ id: z.number(), items: z.array(z.object({ id: z.string(), text: z.string(), category: z.string().optional(), required: z.boolean().optional(), checked: z.boolean(), checkedAt: z.string().optional(), notes: z.string().optional() })), completedAt: z.string().optional(), })`
-- **deleteInstance** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **getOrCreateForRunsheet** `mutation` _(auth)_ — input: `z.object({ runsheetId: z.number(), name: z.string().optional(), defaultItems: z.array(z.object({ id: z.string(), text: z.string(), category: z.string().optional(), checked: z.boolean() })).optional(), })`
 - **getByShareToken** `query` _(public)_ — input: `z.object({ token: z.string() })`
 - **toggleItemByToken** `mutation` _(public)_ — input: `z.object({ token: z.string(), itemId: z.string(), checked: z.boolean() })`
-- **saveItemsForRunsheet** `mutation` _(auth)_ — input: `z.object({ runsheetId: z.number(), items: z.array(z.object({ id: z.string(), text: z.string(), category: z.string().optional(), checked: z.boolean(), checkedAt: z.string().optional(), notes: z.string().optional() })), })`
 
 ## runsheets
 
@@ -254,11 +218,6 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 - **getGoals** `query` _(auth)_ — input: `z.object({ year: z.number().int() })`
 - **sourceBreakdown** `?` _(auth)_
 
-## expressBook
-
-- **checkAvailability** `query` _(public)_ — input: `z.object({ date: z.string(), ownerId: z.number() })`
-- **submit** `mutation` _(public)_ — input: `z.object({ ownerId: z.number(), firstName: z.string().min(1), lastName: z.string().optional(), email: z.string().email(), phone: z.string().optional(), eventType: z.string().min(1), eventDate: z.string(), guestCount: z.number().int().positive(), spaceName: z.string().optional(), selectedPackageIds: z.array(z.number()).`
-
 ## dashboard
 
 - **stats** `?` _(auth)_
@@ -271,42 +230,9 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 - **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), title: z.string().optional(), description: z.string().optional(), dueDate: z.number().nullable().optional(), priority: z.enum(['low', 'normal', 'high']).optional(), linkedLeadId: z.number().nullable().optional(), linkedBookingId: z.number().nullable().optional(), })`
 
-## taxesFees
-
-- **list** `?` _(auth)_
-- **create** `mutation` _(auth)_ — input: `z.object({ name: z.string().min(1), type: z.enum(['tax', 'fee']), rate: z.string(), rateType: z.enum(['percentage', 'flat']), appliesTo: z.enum(['all', 'food', 'beverage']), })`
-- **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), name: z.string().optional(), type: z.enum(['tax', 'fee']).optional(), rate: z.string().optional(), rateType: z.enum(['percentage', 'flat']).optional(), appliesTo: z.enum(['all', 'food', 'beverage']).optional(), isActive: z.boolean().optional(), })`
-- **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-
-## menuSections
-
-- **list** `?` _(auth)_
-- **create** `mutation` _(auth)_ — input: `z.object({ name: z.string(), salesCategory: z.string().optional(), hasSalesTax: z.boolean().optional(), hasAdminFee: z.boolean().optional(), hasGratuity: z.boolean().optional(), applyToMin: z.boolean().optional() })`
-- **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), name: z.string().optional(), salesCategory: z.string().optional(), hasSalesTax: z.boolean().optional(), hasAdminFee: z.boolean().optional(), hasGratuity: z.boolean().optional(), applyToMin: z.boolean().optional() })`
-- **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-
-## standaloneMenuItems
-
-- **listBySection** `query` _(auth)_ — input: `z.object({ sectionId: z.number() })`
-- **listAll** `?` _(auth)_
-- **create** `mutation` _(auth)_ — input: `z.object({ sectionId: z.number(), name: z.string(), description: z.string().optional(), pricePerPerson: z.string().optional(), priceFlat: z.string().optional(), pricingType: z.enum(['per_person','flat','per_hour']).optional(), imageUrl: z.string().optional(), hasSalesTax: z.boolean().optional(), hasAdminFee: z.boolean(`
-- **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-
-## salesCategories
-
-- **list** `?` _(auth)_
-- **create** `mutation` _(auth)_ — input: `z.object({ name: z.string() })`
-- **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-
 ## quickstart
 
-- **get** `?` _(auth)_
-- **markStep** `mutation` _(auth)_ — input: `z.object({ step: z.enum(['venueDetails','contactForm','bankAccount','menu','spaces','taxesFees']), value: z.boolean() })`
-
-## userPreferences
-
-- **get** `?` _(auth)_
-- **save** `mutation` _(auth)_ — input: `z.object({ widgetOrder: z.array(z.string()), hiddenWidgets: z.array(z.string()), widgetSizes: z.record(z.string(), z.enum(['half', 'full'])).optional(), })`
+- **setupStatus** `query` _(auth)_
 
 ## runsheetTemplates
 
@@ -333,11 +259,8 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 
 - **list** `query` _(auth)_ — input: `z.object({ bookingId: z.number().optional(), leadId: z.number().optional() })`
 - **get** `query` _(auth)_ — input: `z.object({ id: z.number() })`
-- **getByToken** `query` _(public)_ — input: `z.object({ token: z.string() })`
 - **create** `mutation` _(auth)_ — input: `z.object({ title: z.string(), body: z.string(), bookingId: z.number().optional(), leadId: z.number().optional(), clientName: z.string().optional(), clientEmail: z.string().optional(), expiresAt: z.number().optional(), })`
-- **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), title: z.string().optional(), body: z.string().optional(), status: z.enum(['draft','sent','signed','declined','expired']).optional(), clientName: z.string().optional(), clientEmail: z.string().optional(), expiresAt: z.number().optional(), })`
 - **send** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-- **sign** `mutation` _(public)_ — input: `z.object({ token: z.string(), signerName: z.string(), signatureData: z.string(), signerIp: z.string().optional() })`
 - **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 
 ## budgets
@@ -347,26 +270,7 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 - **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), name: z.string().optional(), category: z.string().optional(), type: z.enum(['income','expense']).optional(), estimatedAmount: z.number().optional(), actualAmount: z.number().optional(), notes: z.string().optional(), isPaid: z.boolean().optional(), })`
 - **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 
-## equipment
-
-- **listCatalog** `?` _(auth)_
-- **createCatalog** `mutation` _(auth)_ — input: `z.object({ name: z.string(), category: z.string().default('other'), description: z.string().optional(), quantity: z.number().default(1), unit: z.string().default('item'), notes: z.string().optional() })`
-- **deleteCatalog** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-- **listEvent** `query` _(auth)_ — input: `z.object({ bookingId: z.number().optional(), leadId: z.number().optional() })`
-- **addToEvent** `mutation` _(auth)_ — input: `z.object({ name: z.string(), category: z.string().default('other'), quantity: z.number().default(1), notes: z.string().optional(), providedBy: z.enum(['venue','client']).default('venue'), bookingId: z.number().optional(), leadId: z.number().optional(), equipmentId: z.number().optional() })`
-- **updateEvent** `mutation` _(auth)_ — input: `z.object({ id: z.number(), name: z.string().optional(), quantity: z.number().optional(), notes: z.string().optional(), providedBy: z.enum(['venue','client']).optional(), status: z.enum(['needed','confirmed','delivered','returned']).optional() })`
-- **deleteEvent** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-
-## comms
-
-- **list** `query` _(auth)_ — input: `z.object({ bookingId: z.number().optional(), leadId: z.number().optional() })`
-- **create** `mutation` _(auth)_ — input: `z.object({ type: z.enum(['note','email','call','sms','meeting']).default('note'), subject: z.string().optional(), body: z.string(), direction: z.enum(['inbound','outbound','internal']).default('internal'), contactName: z.string().optional(), contactEmail: z.string().optional(), bookingId: z.number().optional(), leadId:`
-- **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-
-## seating
-
-- **get** `query` _(auth)_ — input: `z.object({ bookingId: z.number().optional(), leadId: z.number().optional() })`
-- **save** `mutation` _(auth)_ — input: `z.object({ bookingId: z.number().optional(), leadId: z.number().optional(), canvasData: z.string(), guestCount: z.number().default(0), name: z.string().default('Seating Chart'), })`
+The event page's Equipment, Comms log and Seating tabs are removed, and so are the `equipment`, `comms` and `seating` routers and `bookings.pendingSpend` / `recordActualSpend` / `dismissSpendPrompt` (the Overview's "Record actual spend" prompt). Their saved rows stay in the database (`event_equipment`, `communications`, `seating_charts`, `bookings.actual_spend*`); MCP `list_bookings` / `get_booking` still return a booking's `actualSpend` fields.
 
 ## portal
 
@@ -423,4 +327,3 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 - **list** `?` _(auth)_
 - **create** `mutation` _(auth)_ — input: `z.object({ name: z.string().min(1), email: z.string().optional(), role: z.string().default('staff') })`
 - **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-- **getByToken** `query` _(public)_ — input: `z.object({ token: z.string() })`

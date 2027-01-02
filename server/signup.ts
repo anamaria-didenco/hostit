@@ -4,11 +4,22 @@
 //
 // Never logs the email or password: callers log SignupError.code at most.
 
-import { getDb } from "./db";
+import { getDb, unusedVenueSlug } from "./db";
 import { users as usersTable, venueSettings } from "../drizzle/schema";
 import { eq } from "drizzle-orm";
 
-export type SignupInput = { email: string; password: string; name?: string };
+export type SignupInput = { email: string; password: string; name?: string; venueName?: string };
+
+/** What a new venue is called until the owner names it ("Name your venue" on the checklist). */
+export const DEFAULT_VENUE_NAME = "My venue";
+
+/** The new venue's name and the start of its enquiry-form address (/enquire/<slug>). */
+export function newVenueNaming(venueName: string | null | undefined): { name: string; slugBase: string } {
+  const typed = String(venueName ?? "").replace(/\s+/g, " ").trim().slice(0, 120);
+  const name = typed || DEFAULT_VENUE_NAME;
+  const slugBase = (typed ? typed.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) : "") || "venue";
+  return { name, slugBase };
+}
 export type SignupResult = { id: number; openId: string; email: string; name: string };
 
 /** A sign-up that was refused for a reason worth telling the user about. */
@@ -68,13 +79,17 @@ export async function createVenueOwner(input: SignupInput): Promise<SignupResult
     .returning({ id: usersTable.id, openId: usersTable.openId, email: usersTable.email, name: usersTable.name });
 
   // Give the new owner a venue so the dashboard and the "Set up your venue"
-  // checklist have a row to render immediately. Slug carries the id to stay
-  // distinct from other fresh accounts' default "my-venue".
-  const slugBase = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "venue";
+  // checklist have a row to render immediately. It takes the venue name typed
+  // at sign-up; without one it is "My venue" (which the checklist still asks
+  // to name), never "<your name>'s Venue", which guests saw on the enquiry
+  // form. A named venue's form address is its own name; an unnamed one's
+  // carries the id to stay distinct.
+  const naming = newVenueNaming(input.venueName);
+  const slugWanted = input.venueName?.trim() ? naming.slugBase : `${naming.slugBase}-${created.id}`;
   await db.insert(venueSettings).values({
     ownerId: created.id,
-    name: `${name}'s Venue`,
-    slug: `${slugBase}-${created.id}`,
+    name: naming.name,
+    slug: await unusedVenueSlug(slugWanted, created.id),
   });
 
   return { id: created.id, openId: created.openId, email: created.email!, name: created.name ?? name };

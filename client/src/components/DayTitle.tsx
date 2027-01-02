@@ -75,10 +75,10 @@ export function DayTitleModal({ date, current, onClose }: { date: string | null;
         <div className="bg-forest px-5 py-4 flex items-center justify-between">
           <div>
             <div id="day-title-h" className="font-bebas tracking-widest text-cream text-base">TITLE FOR THIS DAY</div>
-            <p className="font-dm text-cream/70 text-xs mt-0.5">{label}</p>
+            <p className="font-dm text-cream text-xs mt-0.5">{label}</p>
           </div>
           <button aria-label="Close" onClick={onClose} disabled={save.isPending}
-            className="text-cream/70 hover:text-cream w-11 h-11 inline-flex items-center justify-center disabled:opacity-50">
+            className="text-cream hover:bg-black/15 rounded-sm w-11 h-11 inline-flex items-center justify-center disabled:opacity-50">
             <X className="w-5 h-5" />
           </button>
         </div>

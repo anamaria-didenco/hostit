@@ -37,7 +37,7 @@ function dropConnectParam() {
 }
 
 type Props = {
-  /** Goes up by one each time the page's "New API connection" button is pressed. */
+  /** Goes up by one each time the page's "Connect Now Book It" button is pressed. */
   openSignal?: number;
   /** That button: focus goes back to it when the form closes or the connection is deleted. */
   returnFocusRef?: React.RefObject<HTMLButtonElement | null>;
@@ -59,13 +59,13 @@ export default function NowBookItConnection({ openSignal = 0, returnFocusRef }: 
   const venueRef = useRef<HTMLInputElement>(null);
   const replaceRef = useRef<HTMLButtonElement>(null);
   // Where focus goes once the key field / Replace button / key choice /
-  // the page's "New API connection" button is back on screen.
+  // the page's "Connect Now Book It" button is back on screen.
   const focusNext = useRef<"key" | "replace" | "setup" | "connect" | null>(null);
   const testing = useRef(false);
   // The Areas card below has unsaved changes (a change of venue clears them).
   const [areasDirty, setAreasDirty] = useState(false);
-  // With nothing connected the card stays off the page. The page's "New API
-  // connection" button opens the set-up form, and so does
+  // With nothing connected the card stays off the page. The page's "Connect
+  // Now Book It" button opens the set-up form, and so does
   // /dashboard?tab=settings&sub=integrations&connect=nowbookit.
   const [setupWanted, setSetupWanted] = useState(
     () => new URLSearchParams(window.location.search).get("connect") === "nowbookit");
@@ -86,7 +86,7 @@ export default function NowBookItConnection({ openSignal = 0, returnFocusRef }: 
     else if (focusNext.current === "setup" && venueRef.current) { focusNext.current = null; venueRef.current.focus(); }
     else if (focusNext.current === "connect") { focusNext.current = null; returnFocusRef?.current?.focus(); }
   });
-  // The page's "New API connection" button: open the set-up form and put the
+  // The page's "Connect Now Book It" button: open the set-up form and put the
   // cursor on its first choice. Already connected: go to the card that's there.
   useEffect(() => {
     if (!openSignal) return;
@@ -143,7 +143,7 @@ export default function NowBookItConnection({ openSignal = 0, returnFocusRef }: 
       setResult(null);
       setReplacing(false);
       // Deleted means gone: the card leaves the page, and focus goes back to
-      // the page's "New API connection" button.
+      // the page's "Connect Now Book It" button.
       setSetupWanted(false);
       dropConnectParam();
       focusNext.current = "connect";
@@ -223,8 +223,8 @@ export default function NowBookItConnection({ openSignal = 0, returnFocusRef }: 
       ? <div className="dante-card p-4 font-dm text-sm text-red-700">Couldn't load the Now Book It connection. Reload the page to try again.</div>
       : null;
   }
-  // Not connected and not being set up: no card. The page's "New API
-  // connection" button opens the set-up form.
+  // Not connected and not being set up: no card. The page's "Connect Now Book
+  // It" button opens the set-up form.
   if (!conn.keySaved && !conn.venueId && !setupWanted) return null;
   // Being set up, nothing saved yet: Cancel closes the form again.
   const canCancelSetup = !conn.keySaved && !conn.venueId;
@@ -290,8 +290,8 @@ export default function NowBookItConnection({ openSignal = 0, returnFocusRef }: 
     <section aria-labelledby={`${uid}-title`} className="dante-card overflow-hidden">
       <div className="p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0 flex-1 basis-64">
-          <div className="w-10 h-10 rounded bg-[#e8f0fb] flex items-center justify-center flex-shrink-0" aria-hidden="true">
-            <span className="font-bebas text-[#2f5488] text-sm tracking-wider">NBI</span>
+          <div className="w-10 h-10 rounded bg-sage-tint flex items-center justify-center flex-shrink-0" aria-hidden="true">
+            <span className="font-bebas text-sage-dark text-sm tracking-wider">NBI</span>
           </div>
           <div className="min-w-0">
             <h2 id={`${uid}-title`} className="font-cormorant font-semibold text-base text-ink">Now Book It</h2>
@@ -381,7 +381,7 @@ export default function NowBookItConnection({ openSignal = 0, returnFocusRef }: 
 
           <label htmlFor={`${uid}-uat`} className="flex items-start gap-3 cursor-pointer min-h-[44px] py-1">
             <input id={`${uid}-uat`} type="checkbox" checked={uat} onChange={e => setUat(e.target.checked)}
-              aria-labelledby={`${uid}-uat-name`} aria-describedby={`${uid}-uat-help`} className="w-5 h-5 mt-0.5 accent-[#2f5488] flex-shrink-0" />
+              aria-labelledby={`${uid}-uat-name`} aria-describedby={`${uid}-uat-help`} className="w-5 h-5 mt-0.5 accent-primary flex-shrink-0" />
             <span>
               <span id={`${uid}-uat-name`} className="font-dm text-sm text-ink">Use Now Book It's test system</span>
               <span id={`${uid}-uat-help`} className={`${HELP} block`}>For trying things out without touching your real diary. Test-system keys come from Now Book It separately.</span>
@@ -394,7 +394,7 @@ export default function NowBookItConnection({ openSignal = 0, returnFocusRef }: 
               {saveKey.isPending ? "Saving…" : "Save"}
             </button>
             <button type="button" onClick={runTest} disabled={busy || !conn.keySaved}
-              className={`${BTN} border border-[#2f5488] text-[#2f5488] hover:bg-[#2f5488]/10`}>
+              className={`${BTN} border border-primary text-primary hover:bg-primary/10 hover:text-primary-dark`}>
               {test.isPending ? "Testing…" : "Test connection"}
             </button>
             {canCancelSetup && (
@@ -521,7 +521,7 @@ export default function NowBookItConnection({ openSignal = 0, returnFocusRef }: 
                   onChange={() => chooseMode(value)}
                   aria-labelledby={`${uid}-mode-${value}-name`}
                   aria-describedby={`${uid}-mode-${value}-help${value === "preview" && previewStuck ? ` ${uid}-mode-warn` : ""}`}
-                  className="w-5 h-5 mt-0.5 accent-[#2f5488] flex-shrink-0" />
+                  className="w-5 h-5 mt-0.5 accent-primary flex-shrink-0" />
                 <span className="min-w-0">
                   <span id={`${uid}-mode-${value}-name`} className="font-dm text-sm font-semibold text-ink">{label}</span>
                   <span id={`${uid}-mode-${value}-help`} className={`${HELP} block`}>{help}</span>

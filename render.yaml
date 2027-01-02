@@ -43,9 +43,9 @@ services:
         value: /opt/render/project/.cache/puppeteer
       - key: PUBLIC_BASE_URL      # used in email links etc.
         value: https://venueflowhq.com
-      - key: REPORT_EMAIL         # weekly pipeline report recipient
+      - key: REPORT_EMAIL         # weekly report recipient, Bar Franco's venue only
         value: anamaria@barfranco.nz
-      - key: DEPOSIT_PROMPT_EMAIL # "send the deposit" reminder recipient
+      - key: DEPOSIT_PROMPT_EMAIL # deposit reminder recipient, Bar Franco's venue only
         value: anamaria@barfranco.nz
       # ── Set these yourself in the Render dashboard (sync:false = kept out of git) ──
       - key: ADMIN_PASSWORD       # REQUIRED — your login password for the app
@@ -55,7 +55,7 @@ services:
         sync: false
       - key: AI_INTEGRATIONS_OPENAI_BASE_URL
         sync: false
-      # Optional — encrypts saved integration keys (the NowBookIt API key).
+      # Optional — encrypts saved integration keys (the NowBookIt API key) and mailbox passwords.
       # Base64 of 32 random bytes (openssl rand -base64 32), set once by hand.
       # Never generateValue: a new value would make every saved key unreadable
       # and the owner would have to paste them again. Unset = derived from JWT_SECRET.
