@@ -15,7 +15,7 @@ const PAYMENT_STATUS: Record<string, { label: string; cls: string }> = {
 };
 const PAYMENT_TYPE_LABELS: Record<string, string> = { deposit: "Deposit", partial: "Partial payment", final: "Final payment", refund: "Refund", other: "Payment" };
 const PAYMENT_METHOD_LABELS: Record<string, string> = { bank_transfer: "Bank transfer", eftpos: "EFTPOS", cash: "Cash", credit_card: "Credit card", other: "Other" };
-const PROPOSAL_STATUS_LABELS: Record<string, string> = { sent: "Awaiting your reply", viewed: "Awaiting your reply", accepted: "Accepted", declined: "Declined", expired: "Expired" };
+const PROPOSAL_STATUS_LABELS: Record<string, string> = { draft: "Being prepared", sent: "Awaiting your reply", viewed: "Awaiting your reply", accepted: "Accepted", declined: "Declined", expired: "Expired" };
 
 const nzd = (n: number) => `$${Number(n ?? 0).toLocaleString("en-NZ", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const fmtDay = (d: Date | string | number) => new Date(d).toLocaleDateString("en-NZ", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
@@ -80,11 +80,11 @@ export default function ClientPortal() {
   const statusInfo = paymentSummary && !hasTotal && paymentSummary.status === "partial"
     ? { label: "Payment Received", cls: "bg-blue-100 text-blue-700" }
     : (PAYMENT_STATUS[paymentSummary?.status ?? "unpaid"] ?? PAYMENT_STATUS.unpaid);
-  const lineItems = proposal?.lineItems ? (() => { try { return JSON.parse(proposal.lineItems); } catch { return []; } })() : [];
 
   const canSubmitDetails = !!booking && permissions.submitDetails !== false;
   const canUpload = permissions.uploadFiles !== false;
-  const hasDocs = (permissions.viewProposal && proposal?.publicToken) || eventPackUrl;
+  // The proposal has its own card (with its one "View proposal" button).
+  const hasDocs = !!eventPackUrl;
 
   const SectionTitle = ({ children }: { children: React.ReactNode }) => (
     <div className="px-6 py-4 border-b" style={{ borderColor: T.border }}>
@@ -146,41 +146,23 @@ export default function ClientPortal() {
                 {PROPOSAL_STATUS_LABELS[proposal.status] ?? proposal.status}
               </span>
             </div>
-            {proposal.publicToken && (
-              <div className="px-6 py-3 border-b flex flex-wrap items-center justify-between gap-2 text-sm" style={{ borderColor: T.border }}>
-                <span style={{ color: T.stone }}>
-                  {["sent", "viewed"].includes(proposal.status) && permissions.approveProposal ? "Have a look and let us know if you'd like to go ahead." : "The full proposal, with menus and terms."}
-                </span>
-                <a href={`/proposal/${proposal.publicToken}`} className="font-semibold underline underline-offset-2" style={{ color: T.accent }}>
-                  {["sent", "viewed"].includes(proposal.status) && permissions.approveProposal ? "Review and respond" : "View full proposal"}
-                </a>
-              </div>
-            )}
             {proposal.introMessage && <div className="px-6 py-4 text-sm leading-relaxed border-b" style={{ color: T.stone, borderColor: T.border }}>{proposal.introMessage}</div>}
-            {lineItems.length > 0 && (
-              <div className="px-6 py-4">
-                <table className="w-full text-sm">
-                  <thead><tr className="border-b" style={{ borderColor: T.border }}>
-                    <th className="text-left py-2 font-medium" style={{ color: T.stone }}>Item</th>
-                    <th className="text-center py-2 font-medium" style={{ color: T.stone }}>Qty</th>
-                    <th className="text-right py-2 font-medium" style={{ color: T.stone }}>Unit</th>
-                    <th className="text-right py-2 font-medium" style={{ color: T.stone }}>Total</th>
-                  </tr></thead>
-                  <tbody>{lineItems.map((item: any, i: number) => (
-                    <tr key={i} className="border-b" style={{ borderColor: T.border }}>
-                      <td className="py-2">{item.description}</td>
-                      <td className="py-2 text-center" style={{ color: T.stone }}>{item.qty}</td>
-                      <td className="py-2 text-right" style={{ color: T.stone }}>${Number(item.unitPrice ?? 0).toFixed(2)}</td>
-                      <td className="py-2 text-right font-medium">${Number(item.total ?? 0).toFixed(2)}</td>
-                    </tr>
-                  ))}</tbody>
-                </table>
-                <div className="mt-4 pt-4 border-t space-y-1 text-sm" style={{ borderColor: T.border }}>
-                  <div className="flex justify-between" style={{ color: T.stone }}><span>Subtotal</span><span>${Number(proposal.subtotalNzd ?? 0).toFixed(2)}</span></div>
-                  <div className="flex justify-between" style={{ color: T.stone }}><span>GST ({proposal.taxPercent ?? 15}%)</span><span>${Number(proposal.taxNzd ?? 0).toFixed(2)}</span></div>
-                  <div className="flex justify-between font-bold text-base pt-1"><span>Total</span><span>${Number(proposal.totalNzd ?? 0).toFixed(2)} NZD</span></div>
-                  {proposal.depositNzd && <div className="flex justify-between font-medium" style={{ color: T.accent }}><span>Deposit ({proposal.depositPercent ?? 25}%)</span><span>${Number(proposal.depositNzd).toFixed(2)} NZD</span></div>}
-                </div>
+            {/* Its status and one way in. The price table used to be copied
+                here, and for a "choose one menu" proposal it listed every
+                menu with the total of only one: the proposal page itself
+                shows the prices properly. */}
+            {proposal.publicToken && (
+              <div className="px-6 py-4 flex flex-wrap items-center justify-between gap-3 text-sm">
+                <span style={{ color: T.stone }}>
+                  {["sent", "viewed"].includes(proposal.status) && permissions.approveProposal
+                    ? "Have a look at the menus, prices and terms, and let us know if you'd like to go ahead."
+                    : "The full proposal, with menus, prices and terms."}
+                </span>
+                <a href={`/proposal/${proposal.publicToken}`}
+                  className="inline-flex items-center justify-center min-h-[44px] px-5 rounded-lg font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+                  style={{ background: T.accent, color: T.onAccent }}>
+                  {["sent", "viewed"].includes(proposal.status) && permissions.approveProposal ? "View proposal and reply" : "View proposal"}
+                </a>
               </div>
             )}
           </Card>
@@ -274,9 +256,6 @@ export default function ClientPortal() {
           <Card>
             <SectionTitle>Your documents</SectionTitle>
             <div className="p-4 space-y-2">
-              {permissions.viewProposal && proposal?.publicToken && (
-                <DocRow T={T} icon="📄" title="Event proposal" subtitle="Menus, pricing and terms" href={`/proposal/${proposal.publicToken}`} />
-              )}
               {eventPackUrl && (
                 <DocRow T={T} icon="📋" title="Event pack" subtitle="Your menu and run-of-day" href={eventPackUrl} />
               )}

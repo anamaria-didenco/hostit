@@ -13,6 +13,7 @@ import { and, desc, eq, inArray, max, ne, sql } from "drizzle-orm";
 import { getDb } from "./db";
 import { leadActivity, leadSequenceSends, leads, proposals, venueSettings } from "../drizzle/schema";
 import { PARTIAL_LEAD_NOTE } from "@shared/leadConstants";
+import { leadDatePassed } from "@shared/followUp";
 import { isPartialSuperseded } from "@shared/enquiryTiming";
 import { buildVenueMailer } from "./paymentsEmail";
 import { escapeHtml } from "./sanitizeHtml";
@@ -137,7 +138,7 @@ async function supersededPartials(ownerId: number, rows: Array<{ id: number; sta
 const toPlanLead = (l: any, lastActivityAt: Date | null, superseded = false): PlanLead => ({
   id: l.id, status: l.status, email: l.email, source: l.source, internalNotes: l.internalNotes,
   createdAt: l.createdAt, firstResponseAt: l.firstResponseAt, lastInboundAt: l.lastInboundAt,
-  lastStaffEmailAt: l.lastStaffEmailAt, followUpsPaused: l.followUpsPaused, lastActivityAt,
+  lastStaffEmailAt: l.lastStaffEmailAt, followUpsPaused: l.followUpsPaused, eventDate: l.eventDate ?? null, lastActivityAt,
   partialSeenAt: l.partialSeenAt ?? null, superseded,
 });
 
@@ -158,6 +159,8 @@ export async function leadFollowUpOutlook(ownerId: number, leadId: number, now: 
     lead,
     anyEnabled: SEQUENCES.some(s => settings[s.key].enabled),
     paused: !!lead.followUpsPaused,
+    /** Its event date has passed, so nothing is sent (planLeadSteps). */
+    datePassed: leadDatePassed(lead, now.getTime()),
     sentCount: leadSends.length,
     next: next ? { key: next.key, step: next.step, label: SEQUENCE_BY_KEY[next.key].shortLabel, dueAt: next.dueAt } : null,
   };

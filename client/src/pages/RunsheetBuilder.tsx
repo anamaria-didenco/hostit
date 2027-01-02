@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback, useId } from "react";
 import { safeHtml, textToHtml } from "@/lib/safeHtml";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
@@ -13,6 +13,7 @@ import { RichTextarea } from "@/components/ui/RichTextarea";
 import { beoUrl, downloadBeo } from "@/lib/beoUrl";
 import { DRINK_GROUPS, DRINK_GROUP_LABEL, drinkGroupOf, groupDrinks } from "@shared/drinkGroups";
 import { eventBalance, isFoodBeverageCost } from "@shared/eventBilling";
+import { weddingAnswerSections } from "@shared/weddingAnswers";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import {
   Plus, Trash2, ArrowLeft, Printer, Clock, ChevronDown, ChevronUp, ChevronRight,
@@ -3146,7 +3147,7 @@ export default function RunsheetBuilder() {
       <div className="min-h-screen bg-cream">
         <div className="bg-forest border-b border-white/10 px-6 py-4 flex items-center justify-between sticky top-0 z-20">
           <div className="flex items-center gap-4">
-            <button aria-label="Back to dashboard" onClick={() => navigate("/dashboard")} className="text-white/50 hover:text-white transition-colors p-2.5 -m-2.5 inline-flex items-center justify-center">
+            <button aria-label="Back to dashboard" onClick={() => navigate("/dashboard")} className="text-white hover:bg-black/15 rounded-sm transition-colors w-11 h-11 -m-3 inline-flex items-center justify-center">
               <ArrowLeft className="w-5 h-5" />
             </button>
             <span className="font-bebas tracking-widest text-white text-sm">RUNSHEET BUILDER</span>
@@ -3485,7 +3486,7 @@ export default function RunsheetBuilder() {
             <Button
               onClick={handleSave}
               title="Save every section now"
-              className="font-dm text-xs font-semibold rounded-sm px-4 min-h-[44px] flex items-center gap-1.5 transition-colors bg-forest hover:bg-[#264469] text-cream shadow-sm"
+              className="font-dm text-xs font-semibold rounded-sm px-4 min-h-[44px] flex items-center gap-1.5 transition-colors bg-forest hover:bg-primary-dark text-cream shadow-sm"
             >
               <Save className="w-3.5 h-3.5" aria-hidden />
               Save now
@@ -3564,7 +3565,7 @@ export default function RunsheetBuilder() {
             <div className="flex items-start gap-6">
               {/* Save current as template */}
               <div className="flex-1">
-                <div className="font-bebas tracking-widest text-gold text-sm mb-3">SAVE CURRENT TIMELINE AS TEMPLATE</div>
+                <div className="font-bebas tracking-widest text-cream text-sm mb-3">SAVE CURRENT TIMELINE AS TEMPLATE</div>
                 <div className="flex gap-2">
                   <input
                     value={saveTemplateName}
@@ -3582,23 +3583,23 @@ export default function RunsheetBuilder() {
                   </button>
                 </div>
                 {items.length === 0 && (
-                  <p className="text-white/30 text-xs font-dm mt-2">Add timeline items first before saving as a template.</p>
+                  <p className="text-white text-xs font-dm mt-2">Add timeline items first before saving as a template.</p>
                 )}
               </div>
               {/* Divider */}
               <div className="w-px bg-white/10 self-stretch" />
               {/* Saved templates */}
               <div className="flex-1">
-                <div className="font-bebas tracking-widest text-gold text-sm mb-3">LOAD A SAVED TEMPLATE</div>
+                <div className="font-bebas tracking-widest text-cream text-sm mb-3">LOAD A SAVED TEMPLATE</div>
                 {!templates || templates.length === 0 ? (
-                  <p className="text-white/30 text-sm font-dm">No templates saved yet. Save your first timeline above.</p>
+                  <p className="text-white text-sm font-dm">No templates saved yet. Save your first timeline above.</p>
                 ) : (
                   <div className="space-y-2 max-h-48 overflow-y-auto">
                     {templates.map((tpl: any) => (
                       <div key={tpl.id} className="flex items-center gap-2 bg-[#2a2a2a] border border-white/10 px-3 py-2">
                         <div className="flex-1 min-w-0">
                           <div className="font-dm text-sm text-white truncate">{tpl.name}</div>
-                          <div className="font-dm text-xs text-white/40">
+                          <div className="font-dm text-xs text-white/70">
                             {(tpl.items as any[]).length} items{tpl.eventType ? ` · ${tpl.eventType}` : ''}
                           </div>
                         </div>
@@ -3611,7 +3612,7 @@ export default function RunsheetBuilder() {
                         <button
                           onClick={() => { if (confirm(`Delete template "${tpl.name}"?`)) deleteTemplateMutation.mutate({ id: tpl.id }); }}
                           aria-label="Delete template"
-                          className="text-white/30 hover:text-red-400 transition-colors flex-shrink-0 p-1"
+                          className="text-white/70 hover:text-red-400 transition-colors flex-shrink-0 p-1"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -3640,21 +3641,21 @@ export default function RunsheetBuilder() {
       )}
       {viewMode === 'edit' && (smartPasteOpen || (items.length === 0 && fnbItems.length === 0)) && (
         <div className="no-print max-w-6xl mx-auto px-4 sm:px-6 pt-5">
-          <div className="rounded-lg bg-[#2f5488] text-white overflow-hidden shadow-sm">
+          <div className="rounded-lg bg-primary text-white overflow-hidden shadow-sm">
             <button
               onClick={() => setSmartPasteOpen(v => !v)}
-              className="w-full flex items-center gap-4 px-4 sm:px-5 py-4 text-left hover:bg-[#264469] transition-colors"
+              className="w-full flex items-center gap-4 px-4 sm:px-5 py-4 text-left hover:bg-primary-dark transition-colors"
             >
-              <span className="flex-none w-10 h-10 rounded-lg bg-white/15 grid place-items-center text-[#bcd2f2]">
+              <span className="flex-none w-10 h-10 rounded-lg bg-black/15 grid place-items-center text-white">
                 <Sparkles className="w-5 h-5" />
               </span>
               <div className="flex-1 min-w-0">
                 <div className="font-dm text-sm sm:text-[15px] font-bold text-white">Smart Paste Import</div>
-                <div className="font-dm text-xs sm:text-[13px] text-[#bcd2f2] mt-0.5 hidden xs:block sm:block">
+                <div className="font-dm text-xs sm:text-[13px] text-white mt-0.5 hidden xs:block sm:block">
                   Paste a brief, email or BEO and AI fills the timeline, food, drinks and dietary in seconds.
                 </div>
               </div>
-              <span className="flex-none inline-flex items-center gap-2 bg-white text-[#2f5488] rounded-md px-3 sm:px-4 py-2 font-bebas tracking-widest text-xs">
+              <span className="flex-none inline-flex items-center gap-2 bg-white text-primary rounded-md px-3 sm:px-4 py-2 font-bebas tracking-widest text-xs">
                 <Clipboard className="w-4 h-4" /> {smartPasteOpen ? 'CLOSE' : 'PASTE & FILL'}
               </span>
             </button>
@@ -3681,7 +3682,7 @@ export default function RunsheetBuilder() {
                   <button
                     onClick={() => { if (pasteText.trim()) { setShowPasteImport(true); setParsedData(null); setEditedParsedTimeline([]); } }}
                     disabled={!pasteText.trim()}
-                    className="font-bebas tracking-widest text-sm bg-white text-[#2f5488] px-5 py-3 sm:py-0 flex sm:flex-col items-center justify-center gap-1.5 rounded-md hover:bg-cream active:scale-[0.98] transition-all disabled:opacity-50 disabled:cursor-not-allowed flex-shrink-0 sm:self-stretch"
+                    className="font-bebas tracking-widest text-sm bg-white text-primary px-5 py-3 sm:py-0 flex sm:flex-col items-center justify-center gap-1.5 rounded-md hover:bg-cream active:scale-[0.98] transition-all disabled:opacity-50 disabled:cursor-not-allowed flex-shrink-0 sm:self-stretch"
                   >
                     <Sparkles className="w-4 h-4" />
                     IMPORT
@@ -3745,7 +3746,7 @@ export default function RunsheetBuilder() {
               key={s.id}
               onClick={() => scrollToSection(s.id)}
               className={`flex shrink-0 items-center gap-1.5 px-3 min-h-[40px] rounded-full font-bebas tracking-widest text-[11px] transition-colors ${
-                activeSection === s.id ? 'bg-[#2f5488] text-white' : 'bg-forest/5 text-ink/75'
+                activeSection === s.id ? 'bg-primary text-white' : 'bg-forest/5 text-ink/75'
               }`}
             >
               {s.icon} {s.label}
@@ -3767,12 +3768,12 @@ export default function RunsheetBuilder() {
                       key={s.id}
                       onClick={() => scrollToSection(s.id)}
                       className={`flex items-center gap-2.5 px-3 py-2 rounded-sm text-left transition-colors ${
-                        on ? 'bg-forest/10 text-[#2f5488]' : 'text-ink/75 hover:text-ink hover:bg-forest/5'
+                        on ? 'bg-forest/10 text-primary-dark' : 'text-ink/75 hover:text-ink hover:bg-forest/5'
                       }`}
                     >
-                      <span className={on ? 'text-[#2f5488]' : 'text-ink/75'}>{s.icon}</span>
+                      <span className={on ? 'text-primary-dark' : 'text-ink/75'}>{s.icon}</span>
                       <span className={`flex-1 font-dm text-sm ${on ? 'font-semibold' : 'font-medium'}`}>{s.label}</span>
-                      <span className={`w-1.5 h-1.5 rounded-full ${ready ? 'bg-[#2f5488]' : 'bg-gold/30'}`} />
+                      <span className={`w-1.5 h-1.5 rounded-full ${ready ? 'bg-primary' : 'bg-gold/30'}`} />
                     </button>
                   );
                 })}
@@ -3785,7 +3786,7 @@ export default function RunsheetBuilder() {
                 <span className="font-dm text-xs font-semibold text-ink/80">{readyCount}/{RUNSHEET_SECTIONS.length}</span>
               </div>
               <div className="h-1.5 rounded-full bg-gold/15 overflow-hidden">
-                <div className="h-full bg-[#2f5488] transition-all" style={{ width: `${(readyCount / RUNSHEET_SECTIONS.length) * 100}%` }} />
+                <div className="h-full bg-primary transition-all" style={{ width: `${(readyCount / RUNSHEET_SECTIONS.length) * 100}%` }} />
               </div>
               {readyCount < RUNSHEET_SECTIONS.length ? (
                 <div className="mt-3 flex flex-col gap-2">
@@ -5401,9 +5402,9 @@ export default function RunsheetBuilder() {
                     )}
                     {(bal.contractTotal > 0 || contra) && (
                       <div className="bg-forest text-cream border border-forest px-3 py-2">
-                        <div className="font-bebas tracking-widest text-[11px] text-cream/85">BALANCE TO COLLECT</div>
+                        <div className="font-bebas tracking-widest text-[11px] text-cream">BALANCE TO COLLECT</div>
                         <div className="font-serif text-lg font-semibold [font-variant-numeric:tabular-nums_lining-nums] tracking-[-0.01em]">{currency(bal.balance)}</div>
-                        <div className="font-dm text-xs text-cream/85">
+                        <div className="font-dm text-xs text-cream">
                           {contra ? 'Contra — food not charged'
                             : `of ${currency(bal.contractTotal)}${bal.basis ? ` · ${bal.basis}` : ''}${bal.depositOffThisBill ? ' · less deposit' : ''}${bal.paidToDate > 0 ? ' · less payments' : ''}`}
                         </div>
@@ -6301,7 +6302,7 @@ export default function RunsheetBuilder() {
             </div>
             <div className="px-5 pb-5 pt-2 space-y-3">
               <p className="text-xs font-dm text-ink/80">
-                Send a link the couple can fill in themselves — ceremony details, music, seating, dietary requirements and a day-of contact. Saves automatically as they go.
+                Send a link the couple can fill in themselves: ceremony details, music, seating, dietary requirements and a day-of contact. It saves as they go, their answers show here, and you get an alert when they send it.
               </p>
               {weddingChecklist ? (
                 <>
@@ -6318,15 +6319,6 @@ export default function RunsheetBuilder() {
                     >
                       <Clipboard className="w-3.5 h-3.5" />
                     </button>
-                    <a
-                      href={`/wedding-checklist/${weddingChecklist.shareToken}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="p-1 hover:text-forest transition-colors text-ink/75"
-                      title="Open link"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
                     <button
                       onClick={() => { if (confirm('Delete this link? The couple will no longer be able to access or update it.')) deleteWeddingChecklistMutation.mutate({ id: weddingChecklist.id }); }}
                       className="p-1 hover:text-red-500 transition-colors text-ink/75"
@@ -6335,6 +6327,9 @@ export default function RunsheetBuilder() {
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
+                  {/* The couple's answers, read-only. Opening their own page to
+                      read them meant any change there saved over theirs. */}
+                  <WeddingAnswersView answers={weddingChecklist.answers} submittedAt={weddingChecklist.submittedAt} />
                   {(weddingChecklist.answers?.dietaries?.length ?? 0) > 0 && (
                     <div className="flex items-center justify-between gap-3 bg-amber-50 border border-amber-200 px-3 py-2">
                       <span className="font-dm text-xs text-amber-800">
@@ -6985,13 +6980,13 @@ export default function RunsheetBuilder() {
           {/* Header */}
           <div className="flex items-center justify-between px-5 py-3 bg-forest text-cream shadow-lg shrink-0">
             <div className="flex items-center gap-2.5">
-              <Eye className="w-5 h-5 text-gold shrink-0" />
+              <Eye className="w-5 h-5 text-cream shrink-0" />
               <div>
                 <RsDialogTitle asChild><div className="font-bebas tracking-widest text-sm leading-none">PREVIEW &amp; PRINT BEO</div></RsDialogTitle>
-                <RsDialogDescription asChild><div className="font-dm text-xs text-cream/85 mt-0.5">This is exactly what will print. Choose what to include on the left.</div></RsDialogDescription>
+                <RsDialogDescription asChild><div className="font-dm text-xs text-cream mt-0.5">This is exactly what will print. Choose what to include on the left.</div></RsDialogDescription>
               </div>
             </div>
-            <button onClick={() => setBeoPreviewOpen(false)} className="text-cream/85 hover:text-gold p-1.5 transition-colors" title="Close" aria-label="Close">
+            <button onClick={() => setBeoPreviewOpen(false)} className="text-cream hover:bg-black/15 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0" title="Close" aria-label="Close">
               <X className="w-5 h-5" />
             </button>
           </div>
@@ -7079,10 +7074,10 @@ export default function RunsheetBuilder() {
             {/* Header */}
             <div className="flex items-center justify-between px-6 py-4 border-b border-gold/50 bg-forest shrink-0">
               <div>
-                <RsDialogTitle asChild><div className="font-bebas tracking-widest text-gold text-lg">SMART PASTE — IMPORT FROM TEXT</div></RsDialogTitle>
-                <RsDialogDescription asChild><div className="font-dm text-white/85 text-xs mt-0.5">Paste an email, booking notes, or Word doc — AI extracts everything relevant</div></RsDialogDescription>
+                <RsDialogTitle asChild><div className="font-bebas tracking-widest text-cream text-lg">SMART PASTE — IMPORT FROM TEXT</div></RsDialogTitle>
+                <RsDialogDescription asChild><div className="font-dm text-white text-xs mt-0.5">Paste an email, booking notes, or Word doc — AI extracts everything relevant</div></RsDialogDescription>
               </div>
-              <button onClick={() => { setShowPasteImport(false); setParsedData(null); setEditedParsedTimeline([]); setPasteText(''); }} className="text-white/50 hover:text-white transition-colors" aria-label="Close">
+              <button onClick={() => { setShowPasteImport(false); setParsedData(null); setEditedParsedTimeline([]); setPasteText(''); }} className="text-white hover:bg-black/15 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0" aria-label="Close">
                 <span className="text-2xl leading-none" aria-hidden>&times;</span>
               </button>
             </div>
@@ -7321,7 +7316,7 @@ export default function RunsheetBuilder() {
                 <Leaf className="w-4 h-4 text-cream" />
                 <RsDialogTitle asChild><span className="font-bebas tracking-widest text-cream">MANAGE DIETARY OPTIONS</span></RsDialogTitle>
               </div>
-              <button aria-label="Close" onClick={() => setShowDietaryManager(false)} className="text-cream/85 hover:text-cream transition-colors">
+              <button aria-label="Close" onClick={() => setShowDietaryManager(false)} className="text-cream hover:bg-black/15 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -7377,7 +7372,7 @@ export default function RunsheetBuilder() {
                 <Building2 className="w-4 h-4 text-cream" />
                 <RsDialogTitle asChild><span className="font-bebas tracking-widest text-cream">MANAGE SETUP TEMPLATES</span></RsDialogTitle>
               </div>
-              <button aria-label="Close" onClick={() => setShowSetupManager(false)} className="text-cream/85 hover:text-cream transition-colors">
+              <button aria-label="Close" onClick={() => setShowSetupManager(false)} className="text-cream hover:bg-black/15 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -7443,13 +7438,13 @@ export default function RunsheetBuilder() {
             {/* Modal header */}
             <div className="flex items-center justify-between px-6 py-4 border-b border-gold/50 bg-forest">
               <div>
-                <RsDialogTitle asChild><div className="font-bebas tracking-widest text-gold text-lg">ADD FROM MENU CATALOGUE</div></RsDialogTitle>
-                <RsDialogDescription asChild><div className="font-dm text-white/85 text-xs mt-0.5">Pick across categories — your selection is kept until you add. Prices exclude GST.</div></RsDialogDescription>
+                <RsDialogTitle asChild><div className="font-bebas tracking-widest text-cream text-lg">ADD FROM MENU CATALOGUE</div></RsDialogTitle>
+                <RsDialogDescription asChild><div className="font-dm text-white text-xs mt-0.5">Pick across categories — your selection is kept until you add. Prices exclude GST.</div></RsDialogDescription>
                 {gstInclusive && (
-                  <div className="font-dm text-gold text-xs mt-1">This runsheet is set to &ldquo;prices include GST&rdquo; — catalogue prices don&rsquo;t, so check the Costs tab.</div>
+                  <div className="font-dm font-semibold text-cream text-xs mt-1 flex items-start gap-1.5"><AlertTriangle className="w-3.5 h-3.5 flex-none mt-px" aria-hidden /><span>This runsheet is set to &ldquo;prices include GST&rdquo; — catalogue prices don&rsquo;t, so check the Costs tab.</span></div>
                 )}
               </div>
-              <button onClick={() => setShowCatalogSelector(false)} className="text-white/50 hover:text-white transition-colors" aria-label="Close">
+              <button onClick={() => setShowCatalogSelector(false)} className="text-white hover:bg-black/15 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0" aria-label="Close">
                 <span className="text-2xl leading-none" aria-hidden>&times;</span>
               </button>
             </div>
@@ -7485,7 +7480,7 @@ export default function RunsheetBuilder() {
                       }`}
                     >
                       {cat.name}
-                      {cat.description && <div className={`text-xs mt-0.5 truncate ${catalogSelectorCategoryId === cat.id ? 'text-white/85' : 'text-ink/75'}`}>{cat.description}</div>}
+                      {cat.description && <div className={`text-xs mt-0.5 truncate ${catalogSelectorCategoryId === cat.id ? 'text-white' : 'text-ink/75'}`}>{cat.description}</div>}
                     </button>
                   ))
                 )}
@@ -7627,12 +7622,12 @@ export default function RunsheetBuilder() {
             {/* Header */}
             <div className="flex items-center justify-between px-6 py-4 border-b border-gold/50 bg-forest">
               <div>
-                <RsDialogTitle asChild><div className="font-bebas tracking-widest text-gold text-lg flex items-center gap-2">
+                <RsDialogTitle asChild><div className="font-bebas tracking-widest text-cream text-lg flex items-center gap-2">
                   <Sparkles className="w-5 h-5" aria-hidden /> AI F&B PASTE
                 </div></RsDialogTitle>
-                <RsDialogDescription asChild><div className="font-dm text-white/85 text-xs mt-0.5">Paste a catering brief, menu notes, or email — AI will extract the F&B items</div></RsDialogDescription>
+                <RsDialogDescription asChild><div className="font-dm text-white text-xs mt-0.5">Paste a catering brief, menu notes, or email — AI will extract the F&B items</div></RsDialogDescription>
               </div>
-              <button aria-label="Close" onClick={() => setShowFnbPaste(false)} className="text-white/50 hover:text-white transition-colors">
+              <button aria-label="Close" onClick={() => setShowFnbPaste(false)} className="text-white hover:bg-black/15 rounded-sm transition-colors w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -8106,5 +8101,36 @@ export default function RunsheetBuilder() {
         }
       `}</style>
     </div>
+  );
+}
+
+/** The couple's wedding checklist answers, read-only (shared/weddingAnswers.ts). */
+function WeddingAnswersView({ answers, submittedAt }: { answers: unknown; submittedAt?: Date | string | null }) {
+  const sections = weddingAnswerSections(answers);
+  const headingId = useId();
+  if (sections.length === 0) {
+    return <p className="font-dm text-xs text-ink/75">The couple hasn't filled anything in yet. Their answers will show here as they go.</p>;
+  }
+  return (
+    <section aria-labelledby={headingId} className="border border-gold/20 bg-white">
+      <h3 id={headingId} className="px-3 py-2 border-b border-gold/20 font-bebas tracking-widest text-xs text-forest">
+        THE COUPLE'S ANSWERS{submittedAt ? "" : " (NOT SENT YET)"}
+      </h3>
+      <div className="px-3 py-2 space-y-3">
+        {sections.map(sec => (
+          <div key={sec.heading}>
+            <h4 className="font-dm text-xs font-semibold text-ink">{sec.heading}</h4>
+            <dl className="mt-1 space-y-1">
+              {sec.rows.map((r, i) => (
+                <div key={`${r.label}-${i}`} className="grid grid-cols-1 sm:grid-cols-[12rem_1fr] gap-x-3">
+                  <dt className="font-dm text-xs text-ink/75">{r.label}</dt>
+                  <dd className="font-dm text-sm text-ink whitespace-pre-wrap break-words">{r.value}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }

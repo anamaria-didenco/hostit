@@ -155,7 +155,7 @@ export default function NbiAreaHolds() {
             <fieldset key={a.sectionId} className="border border-gold/30 rounded bg-white/60 p-3 min-w-0">
               <legend className="font-dm text-sm font-semibold text-ink px-1">{a.name}</legend>
               <label className="inline-flex items-center gap-2 min-h-[44px] font-dm text-sm text-ink cursor-pointer">
-                <input type="checkbox" checked={c.on} onChange={e => set(a.sectionId, { on: e.target.checked })} className="w-5 h-5 accent-[#2f5488]" />
+                <input type="checkbox" checked={c.on} onChange={e => set(a.sectionId, { on: e.target.checked })} className="w-5 h-5 accent-primary" />
                 Hold the whole area
               </label>
               {c.on && (

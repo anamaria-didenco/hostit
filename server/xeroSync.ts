@@ -9,6 +9,7 @@
  * Idempotent: every imported row carries Xero's PaymentID, so re-syncing can
  * never double-count. Manual entries are never touched.
  */
+import { registerJob } from "./jobs";
 import { getDb } from "./db";
 import { bookings, payments, xeroInvoices } from "../drizzle/schema";
 import { eq, and, inArray } from "drizzle-orm";
@@ -232,12 +233,14 @@ export async function syncXeroInvoicesForOwner(ownerId: number, bookingId?: numb
  * venue per run, far inside Xero's 60 req/min tenant limit. Real-time would
  * need Xero webhooks, which require per-app portal setup; the hourly pass is
  * the reliable floor under it.
+ *
+ * Run through server/jobs.ts ("xero-sync"), so DISABLE_BACKGROUND_JOBS stops
+ * it like every other job, and a pass still running is never started twice.
  */
-export function startXeroSyncScheduler(): void {
+export async function runXeroSyncAll(): Promise<void> {
   // The hourly pass can afford to wait out Xero's rate limit (nobody is
   // watching); interactive calls fail fast instead — see xeroPatience.
-  const runAll = () => xeroPatience.run({ maxWaitMs: 65_000, attempts: 4 }, runAllPatiently);
-  const runAllPatiently = async () => {
+  await xeroPatience.run({ maxWaitMs: 65_000, attempts: 4 }, async () => {
     try {
       const db = await getDb();
       if (!db) return;
@@ -250,15 +253,16 @@ export function startXeroSyncScheduler(): void {
           await syncXeroInvoicesForOwner(c.ownerId);
         } catch (err: any) {
           // One venue's dead connection must not stop the others syncing.
-          console.warn(`[XeroSync scheduler] owner ${c.ownerId}:`, err?.message ?? err);
+          console.warn(`[XeroSync] owner ${c.ownerId}:`, err?.message ?? err);
         }
       }
     } catch (err: any) {
-      console.error("[XeroSync scheduler] error:", err?.message ?? err);
+      console.error("[XeroSync] error:", err?.message ?? err);
     }
-  };
-  // First pass shortly after boot (migrations settle first), then hourly.
-  setTimeout(() => { void runAll(); }, 60 * 1000);
-  setInterval(() => { void runAll(); }, 60 * 60 * 1000);
-  console.log("[XeroSync] hourly scheduler started");
+  });
+}
+
+/** First pass a minute after start (migrations settle first), then hourly. */
+export function registerXeroSyncJob(): void {
+  registerJob("xero-sync", 60 * 60_000, runXeroSyncAll, 60_000);
 }

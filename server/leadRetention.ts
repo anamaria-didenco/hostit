@@ -28,11 +28,32 @@ const DAY_MS = 86_400_000;
 // ─── Template links ─────────────────────────────────────────────────────────
 
 /**
+ * A proposal the client can still act on: sent or opened, and not past its
+ * expiry. Not a draft (unfinished), nor one declined, accepted or expired.
+ */
+export function proposalStillOpen(p: { status: string; expiresAt?: Date | string | null }, nowMs = Date.now()): boolean {
+  if (p.status !== "sent" && p.status !== "viewed") return false;
+  return !p.expiresAt || new Date(p.expiresAt).getTime() > nowMs;
+}
+
+/**
  * The values behind {{proposalLink}}, {{portalLink}}, {{enquiryFormLink}} and
  * {{depositAmount}} for one lead. Links use the public base URL, never the
  * request host. Missing pieces come back null (the template shows them blank).
+ *
+ * `openProposalOnly`, for the paths that fill and send in one go (the quick
+ * reply, Win back): the link and the deposit come only from the latest
+ * proposal still open (proposalStillOpen), so a client is never sent an
+ * unfinished draft, nor a proposal they declined or that has expired. With
+ * none open, both are blank. The full email composer still takes the latest
+ * proposal that has gone out, else a draft: the owner sees and edits the
+ * filled text there before sending.
  */
-export async function resolveTemplateLinks(ownerId: number, lead: Pick<Lead, "id">): Promise<TemplateLinkVars & { holdUntil: Date | null }> {
+export async function resolveTemplateLinks(
+  ownerId: number,
+  lead: Pick<Lead, "id">,
+  opts: { openProposalOnly?: boolean } = {},
+): Promise<TemplateLinkVars & { holdUntil: Date | null }> {
   const db = await getDb();
   const base = publicBaseUrl();
   const out: TemplateLinkVars & { holdUntil: Date | null } = {
@@ -45,11 +66,16 @@ export async function resolveTemplateLinks(ownerId: number, lead: Pick<Lead, "id
   // Never bare /enquire: that opens the platform owner's form, not this venue's.
   out.enquiryFormLink = vs?.slug ? `${base}/enquire/${encodeURIComponent(vs.slug)}` : null;
 
-  // Latest proposal — preferring one that has actually gone out over a draft.
-  const props = await db.select({ publicToken: proposals.publicToken, status: proposals.status, depositNzd: proposals.depositNzd })
-    .from(proposals).where(and(eq(proposals.ownerId, ownerId), eq(proposals.leadId, lead.id)))
-    .orderBy(desc(proposals.createdAt)).limit(10);
-  const prop = props.find(p => p.status !== "draft") ?? props[0];
+  // Latest proposal: the latest still open (openProposalOnly), or else
+  // preferring one that has actually gone out over a draft.
+  const nowMs = Date.now();
+  const props = await db.select({
+    publicToken: proposals.publicToken, status: proposals.status, depositNzd: proposals.depositNzd, expiresAt: proposals.expiresAt,
+  }).from(proposals).where(and(eq(proposals.ownerId, ownerId), eq(proposals.leadId, lead.id)))
+    .orderBy(desc(proposals.createdAt), desc(proposals.id)).limit(20);
+  const prop = opts.openProposalOnly
+    ? props.find(p => proposalStillOpen(p, nowMs))
+    : props.find(p => p.status !== "draft") ?? props[0];
   if (prop?.publicToken) out.proposalLink = `${base}/proposal/${prop.publicToken}`;
 
   const leadBookings = await db.select({ id: bookings.id, depositNzd: bookings.depositNzd, status: bookings.status })
@@ -58,7 +84,6 @@ export async function resolveTemplateLinks(ownerId: number, lead: Pick<Lead, "id
   const bookingIds = leadBookings.map(b => b.id);
 
   // Latest live portal link, for the lead itself or any of its bookings.
-  const nowMs = Date.now();
   const portalRows = await db.select({ token: clientPortalTokens.token, expiresAt: clientPortalTokens.expiresAt })
     .from(clientPortalTokens)
     .where(and(
@@ -71,6 +96,8 @@ export async function resolveTemplateLinks(ownerId: number, lead: Pick<Lead, "id
   const portal = portalRows.find(p => !p.expiresAt || p.expiresAt > nowMs);
   if (portal?.token) out.portalLink = `${base}/portal/${portal.token}`;
 
+  // The event's own deposit when it has one; else the proposal's above (so
+  // never a declined or draft proposal's with openProposalOnly).
   const liveBooking = leadBookings.find(b => b.status !== "cancelled");
   const deposit = Number(liveBooking?.depositNzd ?? prop?.depositNzd ?? 0);
   if (deposit > 0) out.depositAmount = fmtNzd(deposit);
@@ -87,9 +114,15 @@ function venueVars(vs: Partial<VenueRow> | null | undefined) {
   return { name: vs?.name ?? null, phone: vs?.phone ?? null, email: vs?.email ?? null, address: vs?.address ?? null, city: vs?.city ?? null };
 }
 
-/** Fill a template's subject and body for one lead, server-side. */
+/**
+ * Fill a template's subject and body for one lead, server-side: Win back's
+ * bulk send, and its preview, which shows the email exactly as that lead
+ * would get it. The send has no per-lead check by a person, so only a
+ * proposal still open fills {{proposalLink}} and {{depositAmount}}; with none
+ * they come out blank and the lead is skipped, never sent a draft.
+ */
 export async function renderTemplateForLead(ownerId: number, lead: Lead, subject: string, body: string, venue?: Partial<VenueRow> | null) {
-  const links = await resolveTemplateLinks(ownerId, lead);
+  const links = await resolveTemplateLinks(ownerId, lead, { openProposalOnly: true });
   const leadVars = { ...lead, holdUntil: links.holdUntil } as any;
   const v = venueVars(venue);
   return {

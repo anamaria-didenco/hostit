@@ -210,6 +210,11 @@ const normalizeToolChoice = (
   return toolChoice;
 };
 
+/** Is an AI key set on this server? (The paste-to-parse helpers need one.) */
+export function aiConfigured(): boolean {
+  return !!ENV.forgeApiKey;
+}
+
 const getOpenAIClient = () => {
   if (!ENV.forgeApiKey) {
     // User-facing: this bubbles to the "paste-to-parse" toasts. Make it

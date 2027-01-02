@@ -39,7 +39,7 @@ export function timeAgo(date: Date | string, now = Date.now()): string {
 const NO_BROWSER_ALERT_KINDS = new Set(["new_enquiry"]);
 
 export function NotificationBell({ variant, onOpenLink, side = "bottom", align = "end" }: {
-  /** "sidebar" = light icon on the blue desktop sidebar; "light" = on white. */
+  /** "sidebar" = light icon on the desktop sidebar (dark in every colour scheme); "light" = on white. */
   variant: "sidebar" | "light";
   onOpenLink: (link: string) => void;
   side?: "top" | "bottom" | "left" | "right";
@@ -117,7 +117,6 @@ export function NotificationBell({ variant, onOpenLink, side = "bottom", align =
 
   const label = unread > 0 ? `Alerts, ${unread} unread` : "Alerts, none unread";
   const badge = unread > 99 ? "99+" : String(unread);
-  const iconColour = variant === "sidebar" ? (unread > 0 ? "#ffffff" : "#bcc8db") : undefined;
 
   return (
     <>
@@ -132,7 +131,7 @@ export function NotificationBell({ variant, onOpenLink, side = "bottom", align =
             variant === "sidebar" ? "hover:bg-white/10 focus-visible:ring-white" : "hover:bg-gray-100 focus-visible:ring-primary"
           }`}
         >
-          <Bell aria-hidden="true" className={`w-4 h-4 ${variant === "light" ? (unread > 0 ? "text-sage-dark" : "text-gray-500") : ""}`} style={iconColour ? { color: iconColour } : undefined} />
+          <Bell aria-hidden="true" className={`w-4 h-4 ${variant === "light" ? (unread > 0 ? "text-sage-dark" : "text-gray-500") : (unread > 0 ? "text-white" : "text-sidebar-muted")}`} />
           {unread > 0 && (
             <span aria-hidden="true" className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 text-white text-[11px] font-bold rounded-full flex items-center justify-center px-1 leading-none" style={{ background: "#c0392b" }}>
               {badge}
@@ -178,7 +177,7 @@ export function NotificationBell({ variant, onOpenLink, side = "bottom", align =
                     onClick={() => openAlert(a)}
                     className={`w-full text-left px-4 py-3 flex gap-3 hover:bg-stone-100 focus:outline-none focus-visible:bg-stone-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${isUnread ? "bg-sage-tint" : ""}`}
                   >
-                    <span aria-hidden="true" className="mt-1.5 w-2 h-2 rounded-full flex-shrink-0" style={{ background: isUnread ? "#2f5488" : "transparent" }} />
+                    <span aria-hidden="true" className="mt-1.5 w-2 h-2 rounded-full flex-shrink-0" style={{ background: isUnread ? "var(--primary)" : "transparent" }} />
                     <span className="min-w-0 flex-1">
                       <span className={`block font-dm text-sm text-ink leading-snug ${isUnread ? "font-semibold" : ""}`}>
                         {isUnread && <span className="sr-only">Unread: </span>}{a.title}

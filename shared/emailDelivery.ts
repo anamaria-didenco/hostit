@@ -31,6 +31,9 @@ export const EMAIL_DELIVERY_STATUSES: readonly EmailDeliveryStatus[] = ["pending
  */
 export const SMTP_TIMEOUTS = { connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 20_000 } as const;
 
+/** What email.send says (PRECONDITION_FAILED) when the venue hasn't set up its email account. */
+export const EMAIL_NOT_SET_UP = "Your email isn't set up yet, so this can't be sent. Add your email account in Settings › Email, then send it again.";
+
 export type EmailRetryPolicy = {
   /** Tries in all, the first included. */
   maxAttempts: number;

@@ -278,7 +278,7 @@ export default function NbiAreaMappings({ keySaved, onDirtyChange }: { keySaved:
           </p>
         </div>
         <button type="button" onClick={getAreas} disabled={!keySaved || refresh.isPending}
-          className={`${BTN} border border-[#2f5488] text-[#2f5488] hover:bg-[#2f5488]/10`}>
+          className={`${BTN} border border-primary text-primary hover:bg-primary/10 hover:text-primary-dark`}>
           <RefreshCw className={`w-3.5 h-3.5 ${refresh.isPending ? "animate-spin" : ""}`} aria-hidden="true" />
           {refresh.isPending ? "Getting areas…" : "Get areas from Now Book It"}
         </button>
@@ -420,7 +420,7 @@ export default function NbiAreaMappings({ keySaved, onDirtyChange }: { keySaved:
                 <div className="min-w-0 sm:pt-6">
                   <label htmlFor={id("clear")} className="inline-flex items-center gap-2 min-h-[44px] font-dm text-sm text-ink cursor-pointer">
                     <input id={id("clear")} type="checkbox" checked={r.keepClear} disabled={!sectionId}
-                      onChange={e => setKeepClear(r, e.target.checked)} className="w-5 h-5 accent-[#2f5488]" />
+                      onChange={e => setKeepClear(r, e.target.checked)} className="w-5 h-5 accent-primary" />
                     Keep clear
                   </label>
                 </div>
@@ -447,7 +447,7 @@ export default function NbiAreaMappings({ keySaved, onDirtyChange }: { keySaved:
                   <div className="flex flex-wrap gap-x-4">
                     {sections.filter(s => s.sectionId !== sectionId).map(s => (
                       <label key={s.sectionId} className="inline-flex items-center gap-2 min-h-[44px] font-dm text-sm text-ink cursor-pointer">
-                        <input type="checkbox" checked={r.also.includes(s.sectionId)} className="w-5 h-5 accent-[#2f5488]"
+                        <input type="checkbox" checked={r.also.includes(s.sectionId)} className="w-5 h-5 accent-primary"
                           onChange={e => update(r.spaceId, { also: e.target.checked ? [...r.also, s.sectionId] : r.also.filter(a => a !== s.sectionId) })} />
                         {s.sectionName}
                       </label>

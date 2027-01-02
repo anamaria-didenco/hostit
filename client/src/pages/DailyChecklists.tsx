@@ -6,6 +6,8 @@ import { useState, useRef, useEffect, useId } from "react";
 import { trpc } from "../lib/trpc";
 import { toast } from "sonner";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
+import { useAuth } from "@/_core/hooks/useAuth";
+import { logoSettingsLink } from "@/lib/settingsSections";
 import { moveAnnouncement, moveInList } from "@shared/listOrder";
 import { Plus, Trash2, ExternalLink, Copy, ChevronDown, ChevronRight, Camera, X, Edit2, Check, CopyPlus, Save, Pencil, Settings, ArrowUp, ArrowDown, Image, Sparkles } from "lucide-react";
 
@@ -31,7 +33,7 @@ const CATEGORIES = [
 ];
 
 // Small icon buttons: at least 26px with a mouse, 44px on a touch screen.
-const ICON_BTN = "inline-flex items-center justify-center p-1.5 min-w-[26px] min-h-[26px] pointer-coarse:min-w-[44px] pointer-coarse:min-h-[44px] rounded focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#2f5488]";
+const ICON_BTN = "inline-flex items-center justify-center p-1.5 min-w-[26px] min-h-[26px] pointer-coarse:min-w-[44px] pointer-coarse:min-h-[44px] rounded focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary";
 
 function catInfo(cat: string) {
   return CATEGORIES.find(c => c.value === cat) ?? CATEGORIES[0];
@@ -300,17 +302,17 @@ export default function DailyChecklists() {
   return (
     <div className="min-h-screen bg-[#f9f5ef]">
       {/* Header */}
-      <header className="bg-[#2f5488] text-white px-4 md:px-6 py-4 md:py-5">
+      <header className="bg-primary text-white px-4 md:px-6 py-4 md:py-5">
         <div className="max-w-4xl mx-auto flex flex-col md:flex-row md:items-center md:justify-between gap-3">
           <div className="min-w-0">
-            <a href="/dashboard" className="text-white/80 text-xs font-dm hover:text-white transition-colors mb-1 block">← Back to Dashboard</a>
+            <a href="/dashboard" className="text-white text-xs font-dm hover:underline mb-1 block">← Back to Dashboard</a>
             <h1 className="font-bebas text-2xl md:text-3xl tracking-wider text-white">Daily Operations</h1>
-            <p className="font-dm text-xs md:text-sm text-white/70 mt-1">Checklists and shift runsheets for your team.</p>
+            <p className="font-dm text-xs md:text-sm text-white mt-1">Checklists and shift runsheets for your team.</p>
           </div>
           <div className="flex items-center gap-2 flex-shrink-0">
             <button
               onClick={() => setShowSettings(true)}
-              className="flex items-center gap-1.5 bg-white/10 hover:bg-white/20 active:bg-white/30 transition-colors text-white font-bebas tracking-wider text-sm px-3 py-2.5 rounded min-h-[44px]"
+              className="flex items-center gap-1.5 bg-black/15 hover:bg-black/25 active:bg-black/30 transition-colors text-white font-bebas tracking-wider text-sm px-3 py-2.5 rounded min-h-[44px]"
               title="Customise sections & logo"
               aria-label="Settings"
             >
@@ -319,7 +321,7 @@ export default function DailyChecklists() {
             {activeTab === "checklists" && (
               <button
                 onClick={() => { setShowAiPaste(true); setAiParsed(null); setAiPasteText(""); }}
-                className="flex items-center justify-center gap-1.5 bg-white/20 hover:bg-white/30 active:bg-white/40 transition-colors text-white font-bebas tracking-wider text-sm px-3 md:px-4 py-2.5 rounded min-h-[44px]"
+                className="flex items-center justify-center gap-1.5 bg-black/15 hover:bg-black/25 active:bg-black/30 transition-colors text-white font-bebas tracking-wider text-sm px-3 md:px-4 py-2.5 rounded min-h-[44px]"
                 title="Paste a to-do list and AI builds a checklist"
                 aria-label="AI paste: paste a to-do list and AI builds a checklist"
               >
@@ -329,7 +331,7 @@ export default function DailyChecklists() {
             )}
             <button
               onClick={() => activeTab === "checklists" ? setShowCreate(true) : setShowShiftCreate(true)}
-              className="flex-1 md:flex-initial flex items-center justify-center gap-2 bg-white/20 hover:bg-white/30 active:bg-white/40 transition-colors text-white font-bebas tracking-wider text-sm px-4 md:px-5 py-2.5 rounded min-h-[44px]"
+              className="flex-1 md:flex-initial flex items-center justify-center gap-2 bg-black/15 hover:bg-black/25 active:bg-black/30 transition-colors text-white font-bebas tracking-wider text-sm px-4 md:px-5 py-2.5 rounded min-h-[44px]"
             >
               <Plus className="w-4 h-4" />
               <span className="md:hidden">{activeTab === "checklists" ? "NEW" : "NEW SHIFT"}</span>
@@ -363,7 +365,7 @@ export default function DailyChecklists() {
               aria-selected={activeTab === t.key}
               aria-controls={`vf-tabpanel-${t.key}`}
               onClick={() => setActiveTab(t.key as any)}
-              className={`font-bebas tracking-widest text-xs md:text-sm px-3 md:px-5 py-3 border-b-2 transition-colors min-h-[44px] ${activeTab === t.key ? 'border-[#2f5488] text-[#2f5488]' : 'border-transparent text-[#83745b] hover:text-[#1a1209]'}`}
+              className={`font-bebas tracking-widest text-xs md:text-sm px-3 md:px-5 py-3 border-b-2 transition-colors min-h-[44px] ${activeTab === t.key ? 'border-primary text-primary' : 'border-transparent text-[#83745b] hover:text-[#1a1209]'}`}
             >
               {t.label}
             </button>
@@ -386,30 +388,30 @@ export default function DailyChecklists() {
                     <input id="vf-create-name" autoFocus value={createForm.name} onChange={e => setCreateForm(f => ({ ...f, name: e.target.value }))}
                       onKeyDown={e => { if (e.key === 'Enter' && createForm.name.trim() && !createMut.isPending) createMut.mutate(createForm); }}
                       placeholder="e.g. Bar Opening Checklist"
-                      className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-[#2f5488]" />
+                      className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-primary" />
                   </div>
                   <div>
                     <label htmlFor="vf-create-category" className="font-bebas text-xs tracking-widest text-[#83745b] block mb-1">CATEGORY</label>
                     <select id="vf-create-category" value={createForm.category} onChange={e => setCreateForm(f => ({ ...f, category: e.target.value }))}
-                      className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-[#2f5488] bg-white">
+                      className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-primary bg-white">
                       {CATEGORIES.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
                     </select>
                   </div>
                   <div>
                     <label htmlFor="vf-create-date" className="font-bebas text-xs tracking-widest text-[#83745b] block mb-1">DATE (optional)</label>
                     <input id="vf-create-date" type="date" value={createForm.assignedDate} onChange={e => setCreateForm(f => ({ ...f, assignedDate: e.target.value }))}
-                      className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-[#2f5488] bg-white" />
+                      className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-primary bg-white" />
                   </div>
                   <div className="sm:col-span-2">
                     <label htmlFor="vf-create-desc" className="font-bebas text-xs tracking-widest text-[#83745b] block mb-1">DESCRIPTION (optional)</label>
                     <input id="vf-create-desc" value={createForm.description} onChange={e => setCreateForm(f => ({ ...f, description: e.target.value }))}
                       placeholder="Brief description..."
-                      className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-[#2f5488]" />
+                      className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-primary" />
                   </div>
                 </div>
                 <div className="flex gap-2">
                   <button onClick={() => createMut.mutate(createForm)} disabled={!createForm.name || createMut.isPending}
-                    className="font-bebas tracking-widest text-sm px-6 py-2 bg-[#2f5488] text-white rounded hover:bg-[#25426c] disabled:opacity-50">CREATE</button>
+                    className="font-bebas tracking-widest text-sm px-6 py-2 bg-primary text-white rounded hover:bg-primary-dark disabled:opacity-50">CREATE</button>
                   <button onClick={() => setShowCreate(false)} className="font-bebas tracking-widest text-sm px-6 py-2 border border-[#c9a84c]/30 text-[#83745b] rounded hover:bg-[#f9f5ef]">CANCEL</button>
                 </div>
               </div>
@@ -419,7 +421,7 @@ export default function DailyChecklists() {
                 <div className="text-4xl mb-3">✅</div>
                 <h2 className="font-bebas text-2xl tracking-wider text-[#1a1209] mb-2">No Checklists Yet</h2>
                 <p className="font-dm text-sm text-[#83745b] mb-6">Create your first checklist — bar setup, opening procedures, cleaning rounds.</p>
-                <button onClick={() => setShowCreate(true)} className="font-bebas tracking-widest text-sm px-8 py-3 bg-[#2f5488] text-white rounded hover:bg-[#25426c]">CREATE FIRST CHECKLIST</button>
+                <button onClick={() => setShowCreate(true)} className="font-bebas tracking-widest text-sm px-8 py-3 bg-primary text-white rounded hover:bg-primary-dark">CREATE FIRST CHECKLIST</button>
               </div>
             )}
             <div className="space-y-3">
@@ -450,12 +452,12 @@ export default function DailyChecklists() {
                           type="button"
                           aria-expanded={isExpanded}
                           aria-label={`${cl.name} — ${isExpanded ? "collapse" : "expand"} checklist`}
-                          className="flex items-center gap-3 min-w-[12rem] flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2f5488]"
+                          className="flex items-center gap-3 min-w-[12rem] flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
                         >
                           <span className={`font-bebas text-xs tracking-widest px-2 py-0.5 rounded flex-shrink-0 ${cat.color}`}>{cat.label}</span>
                           <div className="min-w-0">
                             <div className="font-bebas text-lg tracking-wider text-[#1a1209] break-words sm:truncate">{cl.name}</div>
-                            {cl.assignedDate && <div className="font-dm text-xs text-[#2f5488] font-medium truncate">{new Date(cl.assignedDate + 'T00:00:00').toLocaleDateString("en-NZ", { weekday: "short", day: "numeric", month: "short", year: "numeric" })}</div>}
+                            {cl.assignedDate && <div className="font-dm text-xs text-primary font-medium truncate">{new Date(cl.assignedDate + 'T00:00:00').toLocaleDateString("en-NZ", { weekday: "short", day: "numeric", month: "short", year: "numeric" })}</div>}
                             {cl.description && <div className="font-dm text-xs text-[#83745b] truncate">{cl.description}</div>}
                           </div>
                         </button>
@@ -464,13 +466,13 @@ export default function DailyChecklists() {
                             <div className="text-right">
                               <div className="font-dm text-xs text-[#83745b]">{cl.checkedCount}/{cl.itemCount}</div>
                               <div className="w-16 h-1.5 bg-[#f9f5ef] rounded-full mt-1 overflow-hidden">
-                                <div className="h-full bg-[#2f5488] rounded-full transition-all" style={{ width: `${pct}%` }} />
+                                <div className="h-full bg-primary rounded-full transition-all" style={{ width: `${pct}%` }} />
                               </div>
                             </div>
                           )}
-                          <button ref={keepRef(`list-edit-${cl.id}`)} aria-label={`Edit checklist: ${cl.name}`} onClick={e => { e.stopPropagation(); setEditingList(cl.id); }} className={`${ICON_BTN} text-[#2f5488] hover:bg-[#2f5488]/10`} title="Edit name, category, date and description"><Pencil className="w-3.5 h-3.5" aria-hidden="true" /></button>
-                          <button aria-label={`Copy live link for ${cl.name}`} onClick={e => { e.stopPropagation(); copyLink(cl.token); }} className={`${ICON_BTN} text-[#2f5488] hover:bg-[#2f5488]/10`} title="Copy live link"><Copy className="w-3.5 h-3.5" aria-hidden="true" /></button>
-                          <a aria-label={`Open live view for ${cl.name} in a new tab`} href={getLiveLink(cl.token)} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} className={`${ICON_BTN} text-[#2f5488] hover:bg-[#2f5488]/10`} title="Open live view"><ExternalLink className="w-3.5 h-3.5" aria-hidden="true" /></a>
+                          <button ref={keepRef(`list-edit-${cl.id}`)} aria-label={`Edit checklist: ${cl.name}`} onClick={e => { e.stopPropagation(); setEditingList(cl.id); }} className={`${ICON_BTN} text-primary hover:bg-primary/10`} title="Edit name, category, date and description"><Pencil className="w-3.5 h-3.5" aria-hidden="true" /></button>
+                          <button aria-label={`Copy live link for ${cl.name}`} onClick={e => { e.stopPropagation(); copyLink(cl.token); }} className={`${ICON_BTN} text-primary hover:bg-primary/10`} title="Copy live link"><Copy className="w-3.5 h-3.5" aria-hidden="true" /></button>
+                          <a aria-label={`Open live view for ${cl.name} in a new tab`} href={getLiveLink(cl.token)} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} className={`${ICON_BTN} text-primary hover:bg-primary/10`} title="Open live view"><ExternalLink className="w-3.5 h-3.5" aria-hidden="true" /></a>
                           <button aria-label={`Duplicate ${cl.name}`} onClick={e => { e.stopPropagation(); duplicateMut.mutate({ id: cl.id }); }} disabled={duplicateMut.isPending} className={`${ICON_BTN} text-[#83745b] hover:bg-[#83745b]/10 disabled:opacity-50`} title="Duplicate"><CopyPlus className="w-3.5 h-3.5" aria-hidden="true" /></button>
                           <button aria-label={`Delete ${cl.name}`} onClick={e => { e.stopPropagation(); if (confirm(`Delete "${cl.name}"?`)) deleteMut.mutate({ id: cl.id }); }} className={`${ICON_BTN} text-red-700 hover:bg-red-50`} title="Delete"><Trash2 className="w-3.5 h-3.5" aria-hidden="true" /></button>
                           {isExpanded ? <ChevronDown className="w-4 h-4 text-[#83745b]" aria-hidden="true" /> : <ChevronRight className="w-4 h-4 text-[#83745b]" aria-hidden="true" />}
@@ -480,12 +482,12 @@ export default function DailyChecklists() {
                     )}
                     {isExpanded && (
                       <div className="border-t border-[#c9a84c]/20">
-                        <div className="bg-[#2f5488]/8 border-b border-[#2f5488]/20 px-4 py-2 flex items-center justify-between flex-wrap gap-y-2 gap-2">
-                          <span className="font-dm text-xs text-[#2f5488]">Live staff link:</span>
+                        <div className="bg-primary/8 border-b border-primary/20 px-4 py-2 flex items-center justify-between flex-wrap gap-y-2 gap-2">
+                          <span className="font-dm text-xs text-primary-dark">Live staff link:</span>
                           <div className="flex items-center gap-1 min-w-0">
-                            <span className="font-dm text-xs text-[#2f5488] truncate">{getLiveLink(cl.token)}</span>
-                            <button aria-label="Copy checklist link" onClick={() => copyLink(cl.token)} className="flex-shrink-0 text-[#2f5488] hover:text-[#25426c]"><Copy className="w-3 h-3" aria-hidden="true" /></button>
-                            <a aria-label="Open checklist live view in a new tab" href={getLiveLink(cl.token)} target="_blank" rel="noopener noreferrer" className="flex-shrink-0 text-[#2f5488] hover:text-[#25426c]"><ExternalLink className="w-3 h-3" aria-hidden="true" /></a>
+                            <span className="font-dm text-xs text-primary-dark truncate">{getLiveLink(cl.token)}</span>
+                            <button aria-label="Copy checklist link" onClick={() => copyLink(cl.token)} className="flex-shrink-0 text-primary-dark hover:text-primary-dark/80"><Copy className="w-3 h-3" aria-hidden="true" /></button>
+                            <a aria-label="Open checklist live view in a new tab" href={getLiveLink(cl.token)} target="_blank" rel="noopener noreferrer" className="flex-shrink-0 text-primary-dark hover:text-primary-dark/80"><ExternalLink className="w-3 h-3" aria-hidden="true" /></a>
                           </div>
                         </div>
                         {(expandedChecklist?.items ?? []).length === 0 && <div className="px-5 py-4 text-center font-dm text-sm text-[#83745b]">No items yet — add your first task below.</div>}
@@ -500,16 +502,16 @@ export default function DailyChecklists() {
                                   if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT" && editItemText.trim() && !updateItemMut.isPending) { e.preventDefault(); updateItemMut.mutate({ id: item.id, text: editItemText.trim(), note: editItemNote.trim() }); }
                                 }}
                               >
-                                <input autoFocus value={editItemText} onChange={e => setEditItemText(e.target.value)} aria-label="Task text" className="w-full bg-white border border-[#c9a84c]/30 rounded px-3 py-1.5 pointer-coarse:py-2.5 font-dm text-sm focus:outline-none focus:border-[#2f5488]" />
-                                <input value={editItemNote} onChange={e => setEditItemNote(e.target.value)} placeholder="Note (optional)" aria-label="Task note (optional)" className="w-full bg-white border border-[#c9a84c]/30 rounded px-3 py-1.5 pointer-coarse:py-2.5 font-dm text-xs text-[#83745b] focus:outline-none focus:border-[#2f5488]" />
+                                <input autoFocus value={editItemText} onChange={e => setEditItemText(e.target.value)} aria-label="Task text" className="w-full bg-white border border-[#c9a84c]/30 rounded px-3 py-1.5 pointer-coarse:py-2.5 font-dm text-sm focus:outline-none focus:border-primary" />
+                                <input value={editItemNote} onChange={e => setEditItemNote(e.target.value)} placeholder="Note (optional)" aria-label="Task note (optional)" className="w-full bg-white border border-[#c9a84c]/30 rounded px-3 py-1.5 pointer-coarse:py-2.5 font-dm text-xs text-[#83745b] focus:outline-none focus:border-primary" />
                                 <div className="flex gap-2">
-                                  <button onClick={() => { if (editItemText.trim()) updateItemMut.mutate({ id: item.id, text: editItemText.trim(), note: editItemNote.trim() }); }} disabled={!editItemText.trim() || updateItemMut.isPending} className="font-bebas tracking-widest text-xs px-4 py-1.5 min-h-[32px] pointer-coarse:min-h-[44px] bg-[#2f5488] text-white rounded disabled:opacity-50">SAVE</button>
+                                  <button onClick={() => { if (editItemText.trim()) updateItemMut.mutate({ id: item.id, text: editItemText.trim(), note: editItemNote.trim() }); }} disabled={!editItemText.trim() || updateItemMut.isPending} className="font-bebas tracking-widest text-xs px-4 py-1.5 min-h-[32px] pointer-coarse:min-h-[44px] bg-primary text-white rounded disabled:opacity-50">SAVE</button>
                                   <button onClick={() => closeItemEdit(item.id)} className="font-bebas tracking-widest text-xs px-4 py-1.5 min-h-[32px] pointer-coarse:min-h-[44px] border border-[#c9a84c]/30 text-[#75674f] rounded">CANCEL</button>
                                 </div>
                               </div>
                             ) : (
                               <div className="flex flex-wrap items-start gap-x-3 gap-y-1 px-5 py-3 group hover:bg-[#f9f5ef]/50 transition-colors">
-                                <div className={`w-4 h-4 rounded border flex-shrink-0 mt-0.5 flex items-center justify-center ${item.checked ? 'bg-[#2f5488] border-[#2f5488]' : 'border-[#c9a84c]/40'}`}>{item.checked ? <Check className="w-3 h-3 text-white" /> : null}</div>
+                                <div className={`w-4 h-4 rounded border flex-shrink-0 mt-0.5 flex items-center justify-center ${item.checked ? 'bg-primary border-primary' : 'border-[#c9a84c]/40'}`}>{item.checked ? <Check className="w-3 h-3 text-white" /> : null}</div>
                                 <div className="flex-1 min-w-[10rem]">
                                   <div className={`font-dm text-sm ${item.checked ? 'line-through text-[#83745b]' : 'text-[#1a1209]'}`}>{item.text}</div>
                                   {item.note && <div className="font-dm text-xs text-[#83745b] mt-0.5">{item.note}</div>}
@@ -517,11 +519,11 @@ export default function DailyChecklists() {
                                 </div>
                                 <div className="flex items-center gap-1 ml-auto opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 md:[@media(hover:none)]:opacity-100 transition-opacity flex-shrink-0">
                                   {/* aria-disabled, not disabled: the first item's Up keeps focus if it's on it. */}
-                                  <button ref={keepRef(`item-up-${item.id}`)} aria-label={`Move up: ${item.text}`} aria-disabled={itemIndex === 0 || undefined} onClick={() => { if (itemIndex > 0) moveItem(cl.id, item.id, -1); }} className={`${ICON_BTN} text-[#83745b] hover:text-[#2f5488] aria-disabled:opacity-40 aria-disabled:cursor-default`} title="Move up"><ArrowUp className="w-3.5 h-3.5" aria-hidden="true" /></button>
-                                  <button ref={keepRef(`item-down-${item.id}`)} aria-label={`Move down: ${item.text}`} aria-disabled={itemIndex === itemCount - 1 || undefined} onClick={() => { if (itemIndex < itemCount - 1) moveItem(cl.id, item.id, 1); }} className={`${ICON_BTN} text-[#83745b] hover:text-[#2f5488] aria-disabled:opacity-40 aria-disabled:cursor-default`} title="Move down"><ArrowDown className="w-3.5 h-3.5" aria-hidden="true" /></button>
-                                  <button aria-label={item.photoUrl ? `Replace photo: ${item.text}` : `Add photo: ${item.text}`} onClick={() => { setPendingPhotoItemId(item.id); fileInputRef.current?.click(); }} className={`${ICON_BTN} text-[#83745b] hover:text-[#2f5488]`} title={item.photoUrl ? "Replace photo" : "Add photo"}><Camera className="w-3.5 h-3.5" aria-hidden="true" /></button>
+                                  <button ref={keepRef(`item-up-${item.id}`)} aria-label={`Move up: ${item.text}`} aria-disabled={itemIndex === 0 || undefined} onClick={() => { if (itemIndex > 0) moveItem(cl.id, item.id, -1); }} className={`${ICON_BTN} text-[#83745b] hover:text-primary aria-disabled:opacity-40 aria-disabled:cursor-default`} title="Move up"><ArrowUp className="w-3.5 h-3.5" aria-hidden="true" /></button>
+                                  <button ref={keepRef(`item-down-${item.id}`)} aria-label={`Move down: ${item.text}`} aria-disabled={itemIndex === itemCount - 1 || undefined} onClick={() => { if (itemIndex < itemCount - 1) moveItem(cl.id, item.id, 1); }} className={`${ICON_BTN} text-[#83745b] hover:text-primary aria-disabled:opacity-40 aria-disabled:cursor-default`} title="Move down"><ArrowDown className="w-3.5 h-3.5" aria-hidden="true" /></button>
+                                  <button aria-label={item.photoUrl ? `Replace photo: ${item.text}` : `Add photo: ${item.text}`} onClick={() => { setPendingPhotoItemId(item.id); fileInputRef.current?.click(); }} className={`${ICON_BTN} text-[#83745b] hover:text-primary`} title={item.photoUrl ? "Replace photo" : "Add photo"}><Camera className="w-3.5 h-3.5" aria-hidden="true" /></button>
                                   {item.photoUrl && <button aria-label={`Remove photo: ${item.text}`} onClick={() => updateItemMut.mutate({ id: item.id, photoUrl: "" })} className={`${ICON_BTN} text-[#83745b] hover:text-red-700`} title="Remove photo"><X className="w-3 h-3" aria-hidden="true" /></button>}
-                                  <button ref={keepRef(`item-edit-${item.id}`)} aria-label={`Edit item: ${item.text}`} onClick={() => { setEditingItem(item.id); setEditItemText(item.text); setEditItemNote(item.note ?? ""); }} className={`${ICON_BTN} text-[#83745b] hover:text-[#2f5488]`} title="Edit item"><Edit2 className="w-3.5 h-3.5" aria-hidden="true" /></button>
+                                  <button ref={keepRef(`item-edit-${item.id}`)} aria-label={`Edit item: ${item.text}`} onClick={() => { setEditingItem(item.id); setEditItemText(item.text); setEditItemNote(item.note ?? ""); }} className={`${ICON_BTN} text-[#83745b] hover:text-primary`} title="Edit item"><Edit2 className="w-3.5 h-3.5" aria-hidden="true" /></button>
                                   <button aria-label={`Delete item: ${item.text}`} onClick={() => { if (confirm('Delete this item?')) deleteItemMut.mutate({ id: item.id }); }} className={`${ICON_BTN} text-[#83745b] hover:text-red-700`} title="Delete item"><Trash2 className="w-3.5 h-3.5" aria-hidden="true" /></button>
                                 </div>
                               </div>
@@ -532,10 +534,10 @@ export default function DailyChecklists() {
                         <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={e => { if (pendingPhotoItemId !== null) handlePhotoUpload(pendingPhotoItemId, e); }} />
                         <div className="px-5 py-3 bg-[#f9f5ef]/40 border-t border-[#c9a84c]/10">
                           <div className="flex gap-2 mb-2">
-                            <input value={newItemText[cl.id] ?? ""} onChange={e => setNewItemText(p => ({ ...p, [cl.id]: e.target.value }))} onKeyDown={e => e.key === 'Enter' && handleAddItem(cl.id)} placeholder="Add a task..." aria-label="New task" className="flex-1 border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-[#2f5488]" />
-                            <button onClick={() => handleAddItem(cl.id)} disabled={!newItemText[cl.id]?.trim() || addItemMut.isPending} className="font-bebas tracking-widest text-xs px-4 py-2 bg-[#2f5488] text-white rounded hover:bg-[#25426c] disabled:opacity-50">ADD</button>
+                            <input value={newItemText[cl.id] ?? ""} onChange={e => setNewItemText(p => ({ ...p, [cl.id]: e.target.value }))} onKeyDown={e => e.key === 'Enter' && handleAddItem(cl.id)} placeholder="Add a task..." aria-label="New task" className="flex-1 border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-primary" />
+                            <button onClick={() => handleAddItem(cl.id)} disabled={!newItemText[cl.id]?.trim() || addItemMut.isPending} className="font-bebas tracking-widest text-xs px-4 py-2 bg-primary text-white rounded hover:bg-primary-dark disabled:opacity-50">ADD</button>
                           </div>
-                          <input value={newItemNote[cl.id] ?? ""} onChange={e => setNewItemNote(p => ({ ...p, [cl.id]: e.target.value }))} placeholder="Optional note for this task..." aria-label="Optional note for new task" className="w-full border border-[#c9a84c]/20 rounded px-3 py-1.5 font-dm text-xs text-[#83745b] focus:outline-none focus:border-[#2f5488]" />
+                          <input value={newItemNote[cl.id] ?? ""} onChange={e => setNewItemNote(p => ({ ...p, [cl.id]: e.target.value }))} placeholder="Optional note for this task..." aria-label="Optional note for new task" className="w-full border border-[#c9a84c]/20 rounded px-3 py-1.5 font-dm text-xs text-[#83745b] focus:outline-none focus:border-primary" />
                         </div>
                       </div>
                     )}
@@ -568,7 +570,7 @@ export default function DailyChecklists() {
                 <div className="text-4xl mb-3">📋</div>
                 <h2 className="font-bebas text-2xl tracking-wider text-[#1a1209] mb-2">No Shift Runsheets Yet</h2>
                 <p className="font-dm text-sm text-[#83745b] mb-6">Create a daily briefing for your team — who's on where, specials, budget, VIP notes and more.</p>
-                <button onClick={() => setShowShiftCreate(true)} className="font-bebas tracking-widest text-sm px-8 py-3 bg-[#2f5488] text-white rounded hover:bg-[#25426c]">CREATE FIRST SHIFT RUNSHEET</button>
+                <button onClick={() => setShowShiftCreate(true)} className="font-bebas tracking-widest text-sm px-8 py-3 bg-primary text-white rounded hover:bg-primary-dark">CREATE FIRST SHIFT RUNSHEET</button>
               </div>
             )}
 
@@ -613,14 +615,14 @@ export default function DailyChecklists() {
       {showAiPaste && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => setShowAiPaste(false)}>
           <div role="dialog" aria-modal="true" aria-labelledby="vf-aipaste-title" onClick={e => e.stopPropagation()} className="bg-white w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl rounded">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-[#c9a84c]/30 bg-[#2f5488]">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[#c9a84c]/30 bg-primary">
               <div>
                 <h2 id="vf-aipaste-title" className="font-bebas tracking-widest text-white text-lg flex items-center gap-2">
                   <Sparkles className="w-5 h-5" aria-hidden="true" /> AI SMART PASTE
                 </h2>
-                <p className="font-dm text-white/70 text-xs mt-0.5">Paste a to-do list and AI turns it into a new checklist</p>
+                <p className="font-dm text-white text-xs mt-0.5">Paste a to-do list and AI turns it into a new checklist</p>
               </div>
-              <button aria-label="Close" onClick={() => setShowAiPaste(false)} className="text-white/70 hover:text-white">
+              <button aria-label="Close" onClick={() => setShowAiPaste(false)} className="text-white hover:bg-black/15 w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0 rounded-sm">
                 <X className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
@@ -636,7 +638,7 @@ export default function DailyChecklists() {
                     onChange={e => setAiPasteText(e.target.value)}
                     placeholder={"e.g.\n- Wipe down bar tops\n- Restock garnish trays\n- Polish wine glasses\n- Check ice machine\n- Set float to $200"}
                     rows={12}
-                    className="w-full border border-[#c9a84c]/30 rounded font-dm text-sm focus:outline-none focus:border-[#2f5488] p-3 resize-none"
+                    className="w-full border border-[#c9a84c]/30 rounded font-dm text-sm focus:outline-none focus:border-primary p-3 resize-none"
                   />
                   <p className="font-dm text-xs text-[#83745b]">Bullet points, numbered lists, or just plain lines all work.</p>
                 </div>
@@ -649,7 +651,7 @@ export default function DailyChecklists() {
                         id="vf-aiparsed-name"
                         value={aiParsed.name}
                         onChange={e => setAiParsed(p => p ? { ...p, name: e.target.value } : p)}
-                        className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-[#2f5488]"
+                        className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-primary"
                       />
                     </div>
                     <div>
@@ -658,7 +660,7 @@ export default function DailyChecklists() {
                         id="vf-aiparsed-category"
                         value={aiParsed.category}
                         onChange={e => setAiParsed(p => p ? { ...p, category: e.target.value } : p)}
-                        className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-[#2f5488] bg-white"
+                        className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-primary bg-white"
                       >
                         {CATEGORIES.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
                       </select>
@@ -672,7 +674,7 @@ export default function DailyChecklists() {
                     <div className="flex gap-2">
                       <button
                         onClick={() => setAiParsed(p => p ? { ...p, items: p.items.map(i => ({ ...i, _selected: true })) } : p)}
-                        className="font-bebas tracking-widest text-[10px] text-[#2f5488] hover:underline">SELECT ALL</button>
+                        className="font-bebas tracking-widest text-[10px] text-primary hover:underline">SELECT ALL</button>
                       <button
                         onClick={() => setAiParsed(p => p ? { ...p, items: p.items.map(i => ({ ...i, _selected: false })) } : p)}
                         className="font-bebas tracking-widest text-[10px] text-[#83745b] hover:underline">NONE</button>
@@ -686,21 +688,21 @@ export default function DailyChecklists() {
                           type="checkbox"
                           checked={it._selected !== false}
                           onChange={e => setAiParsed(p => p ? { ...p, items: p.items.map((x, i) => i === idx ? { ...x, _selected: e.target.checked } : x) } : p)}
-                          className="mt-1.5 w-4 h-4 accent-[#2f5488] flex-shrink-0"
+                          className="mt-1.5 w-4 h-4 accent-primary flex-shrink-0"
                           aria-label={`Include task: ${it.text || "untitled"}`}
                         />
                         <div className="flex-1 space-y-1">
                           <input
                             value={it.text}
                             onChange={e => setAiParsed(p => p ? { ...p, items: p.items.map((x, i) => i === idx ? { ...x, text: e.target.value } : x) } : p)}
-                            className="w-full font-dm text-sm border-0 border-b border-transparent hover:border-[#c9a84c]/30 focus:border-[#2f5488] focus:outline-none bg-transparent py-0.5"
+                            className="w-full font-dm text-sm border-0 border-b border-transparent hover:border-[#c9a84c]/30 focus:border-primary focus:outline-none bg-transparent py-0.5"
                             aria-label="Task text"
                           />
                           <input
                             value={it.note ?? ""}
                             onChange={e => setAiParsed(p => p ? { ...p, items: p.items.map((x, i) => i === idx ? { ...x, note: e.target.value } : x) } : p)}
                             placeholder="Note (optional)"
-                            className="w-full font-dm text-xs text-[#83745b] border-0 border-b border-transparent hover:border-[#c9a84c]/30 focus:border-[#2f5488] focus:outline-none bg-transparent py-0.5"
+                            className="w-full font-dm text-xs text-[#83745b] border-0 border-b border-transparent hover:border-[#c9a84c]/30 focus:border-primary focus:outline-none bg-transparent py-0.5"
                             aria-label="Task note (optional)"
                           />
                         </div>
@@ -735,7 +737,7 @@ export default function DailyChecklists() {
                 <button
                   onClick={() => parseChecklistMut.mutate({ text: aiPasteText.trim() })}
                   disabled={!aiPasteText.trim() || parseChecklistMut.isPending}
-                  className="font-bebas tracking-widest text-sm bg-[#2f5488] hover:bg-[#25426c] disabled:opacity-40 text-white rounded px-6 py-2 flex items-center gap-2"
+                  className="font-bebas tracking-widest text-sm bg-primary hover:bg-primary-dark disabled:opacity-40 text-white rounded px-6 py-2 flex items-center gap-2"
                 >
                   <Sparkles className="w-4 h-4" />
                   {parseChecklistMut.isPending ? "PARSING..." : "PARSE WITH AI"}
@@ -782,13 +784,13 @@ function ShiftForm({
         <div>
           <label htmlFor={`${fieldPrefix}-date`} className="font-bebas text-[10px] tracking-widest text-[#83745b] block mb-1">DATE</label>
           <input id={`${fieldPrefix}-date`} type="date" value={form.date} onChange={e => setForm(f => ({ ...f, date: e.target.value }))}
-            className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-[#2f5488] bg-white" />
+            className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-primary bg-white" />
         </div>
         <div>
           <label htmlFor={`${fieldPrefix}-dm`} className="font-bebas text-[10px] tracking-widest text-[#83745b] block mb-1">DUTY MANAGER / MANAGER HOST</label>
           <input id={`${fieldPrefix}-dm`} value={form.dutyManager} onChange={e => setForm(f => ({ ...f, dutyManager: e.target.value }))}
             placeholder="e.g. James"
-            className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-[#2f5488]" />
+            className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-primary" />
         </div>
       </div>
 
@@ -818,31 +820,31 @@ function ShiftForm({
           <label htmlFor={`${fieldPrefix}-specials`} className="font-bebas text-[10px] tracking-widest text-[#83745b] block mb-1">SPECIALS</label>
           <textarea id={`${fieldPrefix}-specials`} value={form.specials} onChange={e => setForm(f => ({ ...f, specials: e.target.value }))}
             placeholder="Today's food specials..."
-            className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-[#2f5488] resize-none" rows={3} />
+            className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-primary resize-none" rows={3} />
         </div>
         <div>
           <label htmlFor={`${fieldPrefix}-budget`} className="font-bebas text-[10px] tracking-widest text-[#83745b] block mb-1">BUDGET</label>
           <textarea id={`${fieldPrefix}-budget`} value={form.budget} onChange={e => setForm(f => ({ ...f, budget: e.target.value }))}
             placeholder="e.g. Tonight's target $8,500. Bar spend average $45pp."
-            className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-[#2f5488] resize-none" rows={3} />
+            className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-primary resize-none" rows={3} />
         </div>
         <div>
           <label htmlFor={`${fieldPrefix}-notes`} className="font-bebas text-[10px] tracking-widest text-[#83745b] block mb-1">SPECIAL NOTES / VIP</label>
           <textarea id={`${fieldPrefix}-notes`} value={form.specialNotes} onChange={e => setForm(f => ({ ...f, specialNotes: e.target.value }))}
             placeholder="e.g. Table 4 is the Henderson party — VIP. Allergies: nut allergy on table 7."
-            className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-[#2f5488] resize-none" rows={3} />
+            className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-primary resize-none" rows={3} />
         </div>
         <div>
           <label htmlFor={`${fieldPrefix}-fish`} className="font-bebas text-[10px] tracking-widest text-[#83745b] block mb-1">MARKET FISH</label>
           <textarea id={`${fieldPrefix}-fish`} value={form.marketFish} onChange={e => setForm(f => ({ ...f, marketFish: e.target.value }))}
             placeholder="e.g. Tonight: Groper, Snapper, Kingfish. Cooking method: pan-fried. Price: $38."
-            className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-[#2f5488] resize-none" rows={3} />
+            className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-primary resize-none" rows={3} />
         </div>
         <div className="col-span-2">
           <label htmlFor={`${fieldPrefix}-push`} className="font-bebas text-[10px] tracking-widest text-[#83745b] block mb-1">THINGS TO PUSH / OUT OF STOCK / LIMITED QUANTITIES</label>
           <textarea id={`${fieldPrefix}-push`} value={form.thingsToPush} onChange={e => setForm(f => ({ ...f, thingsToPush: e.target.value }))}
             placeholder="e.g. Push the Pinot Gris — 3 bottles left. Ribeye limited to 8 covers. Oysters sold out."
-            className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-[#2f5488] resize-none" rows={3} />
+            className="w-full border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-primary resize-none" rows={3} />
         </div>
       </div>
 
@@ -866,8 +868,8 @@ function ShiftForm({
                   }))}
                   className={`flex items-center gap-1.5 font-dm text-xs px-3 py-1.5 rounded border transition-colors ${
                     selected
-                      ? 'bg-[#2f5488] border-[#2f5488] text-white'
-                      : 'bg-white border-[#c9a84c]/30 text-[#83745b] hover:border-[#2f5488] hover:text-[#2f5488]'
+                      ? 'bg-primary border-primary text-white'
+                      : 'bg-white border-[#c9a84c]/30 text-[#83745b] hover:border-primary hover:text-primary'
                   }`}
                 >
                   {selected && <Check className="w-3 h-3" aria-hidden="true" />}
@@ -881,7 +883,7 @@ function ShiftForm({
 
       <div className="flex gap-2">
         <button onClick={onSave} disabled={saving}
-          className="font-bebas tracking-widest text-sm px-6 py-2 bg-[#2f5488] text-white rounded hover:bg-[#25426c] disabled:opacity-50 flex items-center gap-2">
+          className="font-bebas tracking-widest text-sm px-6 py-2 bg-primary text-white rounded hover:bg-primary-dark disabled:opacity-50 flex items-center gap-2">
           <Save className="w-3.5 h-3.5" /> {saving ? "SAVING..." : "SAVE"}
         </button>
         <button onClick={onCancel} className="font-bebas tracking-widest text-sm px-6 py-2 border border-[#c9a84c]/30 text-[#83745b] rounded hover:bg-[#f9f5ef]">CANCEL</button>
@@ -915,8 +917,8 @@ function ShiftCard({ sr, shiftLink, onCopyLink, onEdit, onDelete, availableCheck
           {sr.dutyManager && <div className="font-dm text-xs text-[#83745b] mt-0.5">Manager: <span className="text-[#1a1209]">{sr.dutyManager}</span></div>}
         </div>
         <div className="flex items-center gap-1.5 flex-shrink-0">
-          <button aria-label="Copy staff link" onClick={onCopyLink} className="p-1.5 text-[#2f5488] hover:bg-[#2f5488]/10 rounded" title="Copy staff link"><Copy className="w-3.5 h-3.5" aria-hidden="true" /></button>
-          <a aria-label="Open staff view in a new tab" href={shiftLink} target="_blank" rel="noopener noreferrer" className="p-1.5 text-[#2f5488] hover:bg-[#2f5488]/10 rounded" title="Open staff view"><ExternalLink className="w-3.5 h-3.5" aria-hidden="true" /></a>
+          <button aria-label="Copy staff link" onClick={onCopyLink} className="p-1.5 text-primary hover:bg-primary/10 rounded" title="Copy staff link"><Copy className="w-3.5 h-3.5" aria-hidden="true" /></button>
+          <a aria-label="Open staff view in a new tab" href={shiftLink} target="_blank" rel="noopener noreferrer" className="p-1.5 text-primary hover:bg-primary/10 rounded" title="Open staff view"><ExternalLink className="w-3.5 h-3.5" aria-hidden="true" /></a>
           <button aria-label="Edit shift runsheet" onClick={onEdit} className="p-1.5 text-[#83745b] hover:bg-[#83745b]/10 rounded" title="Edit"><Pencil className="w-3.5 h-3.5" aria-hidden="true" /></button>
           <button aria-label="Delete shift runsheet" onClick={onDelete} className="p-1.5 text-red-400 hover:bg-red-50 rounded" title="Delete"><Trash2 className="w-3.5 h-3.5" aria-hidden="true" /></button>
         </div>
@@ -930,7 +932,7 @@ function ShiftCard({ sr, shiftLink, onCopyLink, onEdit, onDelete, availableCheck
             <div className="flex flex-wrap gap-x-4 gap-y-1">
               {effectiveSections.filter(s => sections[s.key]).map(s => (
                 <div key={s.key} className="font-dm text-xs text-[#1a1209]">
-                  <span className="text-[#2f5488] font-medium">{s.label}:</span> {sections[s.key]}
+                  <span className="text-primary font-medium">{s.label}:</span> {sections[s.key]}
                 </div>
               ))}
             </div>
@@ -951,7 +953,7 @@ function ShiftCard({ sr, shiftLink, onCopyLink, onEdit, onDelete, availableCheck
               <div className="font-bebas text-[10px] tracking-widest text-[#83745b] mb-1.5">ATTACHED CHECKLISTS</div>
               <div className="flex flex-wrap gap-1.5">
                 {names.map((name, i) => (
-                  <span key={i} className="font-dm text-[11px] bg-[#2f5488]/10 text-[#2f5488] border border-[#2f5488]/20 px-2 py-0.5 rounded">
+                  <span key={i} className="font-dm text-[11px] bg-primary/10 text-primary-dark border border-primary/20 px-2 py-0.5 rounded">
                     {name}
                   </span>
                 ))}
@@ -962,12 +964,12 @@ function ShiftCard({ sr, shiftLink, onCopyLink, onEdit, onDelete, availableCheck
       </div>
 
       {/* Staff link banner */}
-      <div className="border-t border-[#c9a84c]/10 bg-[#2f5488]/5 px-4 py-2 flex items-center justify-between gap-2">
-        <span className="font-dm text-xs text-[#2f5488]">Staff link:</span>
+      <div className="border-t border-[#c9a84c]/10 bg-primary/5 px-4 py-2 flex items-center justify-between gap-2">
+        <span className="font-dm text-xs text-primary-dark">Staff link:</span>
         <div className="flex items-center gap-1 min-w-0">
-          <span className="font-dm text-xs text-[#2f5488] truncate">{shiftLink}</span>
-          <button aria-label="Copy staff link" onClick={onCopyLink} className="flex-shrink-0 text-[#2f5488] hover:text-[#25426c]"><Copy className="w-3 h-3" aria-hidden="true" /></button>
-          <a aria-label="Open staff view in a new tab" href={shiftLink} target="_blank" rel="noopener noreferrer" className="flex-shrink-0 text-[#2f5488] hover:text-[#25426c]"><ExternalLink className="w-3 h-3" aria-hidden="true" /></a>
+          <span className="font-dm text-xs text-primary-dark truncate">{shiftLink}</span>
+          <button aria-label="Copy staff link" onClick={onCopyLink} className="flex-shrink-0 text-primary-dark hover:text-primary-dark/80"><Copy className="w-3 h-3" aria-hidden="true" /></button>
+          <a aria-label="Open staff view in a new tab" href={shiftLink} target="_blank" rel="noopener noreferrer" className="flex-shrink-0 text-primary-dark hover:text-primary-dark/80"><ExternalLink className="w-3 h-3" aria-hidden="true" /></a>
         </div>
       </div>
     </div>
@@ -994,7 +996,7 @@ function ChecklistDetailsForm({ checklist, saving, onSave, onCancel }: {
     if (!name.trim()) { setNameError("Give the checklist a name."); nameRef.current?.focus(); return; }
     onSave({ name: name.trim(), category, assignedDate: date || null, description: description.trim() });
   };
-  const field = "w-full border border-[#c9a84c]/30 rounded px-3 py-2 pointer-coarse:min-h-[44px] font-dm text-sm focus:outline-none focus:border-[#2f5488] bg-white";
+  const field = "w-full border border-[#c9a84c]/30 rounded px-3 py-2 pointer-coarse:min-h-[44px] font-dm text-sm focus:outline-none focus:border-primary bg-white";
   // A darker muted ink than the create form's: on this tinted panel #83745b
   // is 4.3:1, under the 4.5:1 small text needs; this is 5.2:1.
   const label = "font-bebas text-xs tracking-widest text-[#75674f] block mb-1";
@@ -1039,7 +1041,7 @@ function ChecklistDetailsForm({ checklist, saving, onSave, onCancel }: {
       <div className="flex gap-2">
         {/* aria-disabled, not disabled: keyboard focus stays on it while it saves. */}
         <button type="button" onClick={save} aria-disabled={saving || undefined}
-          className="font-bebas tracking-widest text-sm px-6 py-2 min-h-[36px] pointer-coarse:min-h-[44px] bg-[#2f5488] text-white rounded hover:bg-[#25426c] aria-disabled:opacity-50">
+          className="font-bebas tracking-widest text-sm px-6 py-2 min-h-[36px] pointer-coarse:min-h-[44px] bg-primary text-white rounded hover:bg-primary-dark aria-disabled:opacity-50">
           {saving ? "SAVING..." : "SAVE"}
         </button>
         <button type="button" onClick={onCancel}
@@ -1101,15 +1103,18 @@ function SettingsPanel({
   }
 
   const logo = venueSettings?.logoUrl;
+  // Brand Pack is for the account owner; a manager sets the logo in Contact Form.
+  const { isTeamMember, isStaff } = useAuth();
+  const logoLink = logoSettingsLink(!isTeamMember && !isStaff);
 
   return (
     <div className="fixed inset-0 z-[9999] flex items-start justify-end" onClick={onClose}>
       <div className="absolute inset-0 bg-black/30" />
       <div role="dialog" aria-modal="true" aria-labelledby="vf-settings-title" className="relative z-10 bg-white w-full max-w-md h-full overflow-y-auto shadow-2xl flex flex-col" onClick={e => e.stopPropagation()}>
         {/* Header */}
-        <div className="bg-[#2f5488] px-5 py-4 flex items-center justify-between flex-shrink-0">
+        <div className="bg-primary px-5 py-4 flex items-center justify-between flex-shrink-0">
           <h2 id="vf-settings-title" className="font-bebas text-xl tracking-wider text-white">Daily Operations Settings</h2>
-          <button aria-label="Close settings" onClick={onClose} className="text-white/80 hover:text-white"><X className="w-5 h-5" aria-hidden="true" /></button>
+          <button aria-label="Close settings" onClick={onClose} className="text-white hover:bg-black/15 w-11 h-11 -my-2 -mr-2 inline-flex items-center justify-center flex-shrink-0 rounded-sm"><X className="w-5 h-5" aria-hidden="true" /></button>
         </div>
 
         <div className="flex-1 p-5 space-y-6">
@@ -1122,7 +1127,7 @@ function SettingsPanel({
                 <img src={logo} alt="Logo" className="h-12 w-auto max-w-[140px] object-contain rounded" />
                 <div>
                   <p className="font-dm text-xs text-[#1a1209] font-medium">Logo set</p>
-                  <a href="/dashboard#settings" className="font-dm text-xs text-[#2f5488] hover:underline">Change in Venue Settings →</a>
+                  <a href={logoLink.href} className="font-dm text-xs text-primary hover:underline">Change it in {logoLink.label} →</a>
                 </div>
               </div>
             ) : (
@@ -1130,7 +1135,7 @@ function SettingsPanel({
                 <Image className="w-8 h-8 text-[#c9a84c]/50" />
                 <div>
                   <p className="font-dm text-xs text-[#83745b]">No logo uploaded yet.</p>
-                  <a href="/dashboard#settings" className="font-dm text-xs text-[#2f5488] hover:underline">Upload logo in Venue Settings →</a>
+                  <a href={logoLink.href} className="font-dm text-xs text-primary hover:underline">Upload it in {logoLink.label} →</a>
                 </div>
               </div>
             )}
@@ -1160,14 +1165,14 @@ function SettingsPanel({
                       value={editLabel}
                       onChange={e => setEditLabel(e.target.value)}
                       onKeyDown={e => { if (e.key === 'Enter') saveEdit(i); if (e.key === 'Escape') setEditingIdx(null); }}
-                      className="flex-1 font-dm text-sm border-b border-[#2f5488] px-1 py-0.5 focus:outline-none"
+                      className="flex-1 font-dm text-sm border-b border-primary px-1 py-0.5 focus:outline-none"
                     />
                   ) : (
                     <span className="flex-1 font-dm text-sm text-[#1a1209]">{sec.label}</span>
                   )}
                   {/* Actions */}
                   {editingIdx === i ? (
-                    <button aria-label="Save section" onClick={() => saveEdit(i)} className="text-[#2f5488] hover:text-[#25426c]"><Check className="w-3.5 h-3.5" /></button>
+                    <button aria-label="Save section" onClick={() => saveEdit(i)} className="text-primary hover:text-primary-dark"><Check className="w-3.5 h-3.5" /></button>
                   ) : (
                     <button aria-label="Edit section" onClick={() => { setEditingIdx(i); setEditLabel(sec.label); }} className="opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 md:[@media(hover:none)]:opacity-100 text-[#83745b] hover:text-[#1a1209] transition-opacity">
                       <Pencil className="w-3 h-3" />
@@ -1188,9 +1193,9 @@ function SettingsPanel({
                 onKeyDown={e => { if (e.key === 'Enter') addSection(); }}
                 placeholder="New section name..."
                 aria-label="New section name"
-                className="flex-1 border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-[#2f5488]"
+                className="flex-1 border border-[#c9a84c]/30 rounded px-3 py-2 font-dm text-sm focus:outline-none focus:border-primary"
               />
-              <button onClick={addSection} disabled={!newLabel.trim()} className="font-bebas tracking-widest text-xs px-4 py-2 bg-[#2f5488] text-white rounded hover:bg-[#25426c] disabled:opacity-40 flex items-center gap-1">
+              <button onClick={addSection} disabled={!newLabel.trim()} className="font-bebas tracking-widest text-xs px-4 py-2 bg-primary text-white rounded hover:bg-primary-dark disabled:opacity-40 flex items-center gap-1">
                 <Plus className="w-3.5 h-3.5" /> ADD
               </button>
             </div>
@@ -1208,7 +1213,7 @@ function SettingsPanel({
               onSave(JSON.stringify(sections));
             }}
             disabled={saving}
-            className="font-bebas tracking-widest text-sm px-6 py-2 bg-[#2f5488] text-white rounded hover:bg-[#25426c] disabled:opacity-50 flex items-center gap-2"
+            className="font-bebas tracking-widest text-sm px-6 py-2 bg-primary text-white rounded hover:bg-primary-dark disabled:opacity-50 flex items-center gap-2"
           >
             <Save className="w-3.5 h-3.5" aria-hidden="true" /> {saving ? "SAVING..." : "SAVE CHANGES"}
           </button>

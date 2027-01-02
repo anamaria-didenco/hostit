@@ -8,10 +8,15 @@
  *    (enabledAt) qualify, so switching one on never emails historic leads.
  *  - A step stops once the client has replied (lastInboundAt) after its
  *    trigger, the lead has moved to another status, or the lead is paused.
+ *  - Nothing goes to an enquiry whose event date has passed (leadDatePassed,
+ *    the rule the follow-up lists use): it can't be won any more. This is
+ *    also what keeps an imported history of past events from being emailed,
+ *    since an imported lead's createdAt is the import, after enabledAt.
  *  - Each step goes out at most once (lead_sequence_sends), and a lead never
  *    gets two automatic emails within 24 hours of each other.
  */
 import { PARTIAL_LEAD_NOTE } from "@shared/leadConstants";
+import { leadDatePassed } from "@shared/followUp";
 import { partialLastSeenAt } from "@shared/enquiryTiming";
 import type { SequenceConfig, SequenceKey } from "@shared/followUpSequences";
 
@@ -26,6 +31,8 @@ export type PlanLead = {
   lastInboundAt: Date | null;
   lastStaffEmailAt: Date | null;
   followUpsPaused: boolean | null;
+  /** The event date, if it has one: once it has passed, nothing is sent. */
+  eventDate?: Date | null;
   /** Latest lead_activity row (notes, emails, status changes), if any. */
   lastActivityAt: Date | null;
   /** Unfinished enquiries: the form's last "still here" ping from step 2. */
@@ -84,6 +91,7 @@ export function planLeadSteps(
   now: Date,
 ): PlannedStep[] {
   if (lead.followUpsPaused || !lead.email?.trim() || lead.source === "healthcheck") return [];
+  if (leadDatePassed({ status: lead.status, eventDate: lead.eventDate }, now.getTime())) return [];
   const sent = (key: SequenceKey, step: number, refId = 0) =>
     sends.find(s => s.sequenceKey === key && s.step === step && s.refId === refId);
   const status = lead.status ?? "";

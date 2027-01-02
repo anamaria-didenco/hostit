@@ -15,7 +15,7 @@ import { TRPCError } from "@trpc/server";
 import { and, eq, gte, inArray, isNotNull, isNull, ne } from "drizzle-orm";
 import { getDb } from "./db";
 import { bookings } from "../drizzle/schema";
-import { dayBounds, findClashes, fmtNzDay, zonedYmd, type Clash } from "./availability";
+import { dayBounds, findClashes, fmtNzDay, venueTimeZone, zonedYmd, type Clash } from "./availability";
 
 type BookingRow = typeof bookings.$inferSelect;
 
@@ -58,16 +58,17 @@ export async function flagOverriddenClash(ownerId: number, bookingId: number): P
     .where(and(eq(bookings.ownerId, ownerId), inArray(bookings.id, ids), isNull(bookings.clashFlaggedAt)));
   const { notifyVenue, bookingLink } = await import("./notify");
   const who = fullName(b);
+  const tz = await venueTimeZone(ownerId);
   await notifyVenue(ownerId, {
     kind: "double_booking",
-    title: `Double booking: ${who} on ${fmtNzDay(b.eventDate)}`,
+    title: `Double booking: ${who} on ${fmtNzDay(b.eventDate, tz)}`,
     body: `${who} was saved on a date and space that's already taken.\n${clashes.map(c => c.summary).join("\n")}\nIt's marked on the Calendar (and listed in its "Needs you today" panel) until one moves or it's marked resolved.`,
     bookingId: b.id,
     leadId: b.leadId,
     link: bookingLink(b.id),
     // One alert per pair and day: overriding the same clash again doesn't
     // repeat it, a new clash does.
-    dedupeKey: `double_booking:${[...ids].sort((x, y) => x - y).join("-")}:${zonedYmd(b.eventDate)}`.slice(0, 160),
+    dedupeKey: `double_booking:${[...ids].sort((x, y) => x - y).join("-")}:${zonedYmd(b.eventDate, tz)}`.slice(0, 160),
     // Whoever overrode it has just seen the warning; the alert is the record.
     email: false,
   });
@@ -85,7 +86,7 @@ export async function reconcileClashFlags(ownerId: number): Promise<void> {
     if (!db) return;
     // Events from yesterday on: a past double-booking is history, and checking
     // every one ever flagged would make each save slower over time.
-    const since = new Date(dayBounds(new Date()).start.getTime() - 86_400_000);
+    const since = new Date(dayBounds(new Date(), await venueTimeZone(ownerId)).start.getTime() - 86_400_000);
     const flagged = await db.select().from(bookings)
       .where(and(eq(bookings.ownerId, ownerId), isNotNull(bookings.clashFlaggedAt), gte(bookings.eventDate, since)));
     const clear: number[] = [];
@@ -147,7 +148,7 @@ export async function listDoubleBookings(ownerId: number, now: Date = new Date()
   const flagged = await db.select().from(bookings)
     .where(and(
       eq(bookings.ownerId, ownerId), isNotNull(bookings.clashFlaggedAt),
-      ne(bookings.status, "cancelled"), gte(bookings.eventDate, dayBounds(now).start),
+      ne(bookings.status, "cancelled"), gte(bookings.eventDate, dayBounds(now, await venueTimeZone(ownerId)).start),
     ))
     .orderBy(bookings.eventDate, bookings.id);
   const seen = new Set<string>();

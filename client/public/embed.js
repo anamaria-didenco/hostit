@@ -2,8 +2,8 @@
  * VenueFlow Embed SDK v1 — one-line loader for the enquiry form widget.
  *
  *   <script src="https://venueflowhq.com/embed.js"
- *           data-venue="bar-franco"
- *           data-accent="F00000"
+ *           data-venue="your-venue"
+ *           data-accent="2F5488"
  *           data-mount="#vf-enquiry"></script>
  *
  * What this file does, and nothing else:

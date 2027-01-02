@@ -811,11 +811,24 @@ function ContractsTab({ bookingId, booking }: { bookingId: number; booking: any 
   const { data: contracts, isLoading } = trpc.contracts.list.useQuery({ bookingId });
   const utils = trpc.useUtils();
   const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({ title: '', body: '', clientName: (booking?.firstName ?? '') + ' ' + (booking?.lastName ?? ''), clientEmail: booking?.email ?? '' });
+  const blankForm = () => ({ title: '', body: '', clientName: `${booking?.firstName ?? ''} ${booking?.lastName ?? ''}`.trim(), clientEmail: booking?.email ?? '' });
+  const [form, setForm] = useState(blankForm);
+  // A draft being edited in the form (null: the form makes a new contract).
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const closeForm = () => { setShowForm(false); setEditingId(null); setForm(blankForm()); };
   const create = trpc.contracts.create.useMutation({
-    onSuccess: () => { utils.contracts.list.invalidate({ bookingId }); setShowForm(false); toast.success('Contract created'); },
+    onSuccess: () => { utils.contracts.list.invalidate({ bookingId }); closeForm(); toast.success('Contract created'); },
     onError: () => toast.error("Couldn't create the contract — try again"),
   });
+  const update = trpc.contracts.update.useMutation({
+    onSuccess: () => { utils.contracts.list.invalidate({ bookingId }); closeForm(); toast.success('Contract saved'); },
+    onError: (e) => toast.error(e.message || "Couldn't save the contract — try again"),
+  });
+  const startEdit = (c: any) => {
+    setEditingId(c.id);
+    setForm({ title: c.title ?? '', body: c.body ?? '', clientName: c.clientName ?? '', clientEmail: c.clientEmail ?? '' });
+    setShowForm(true);
+  };
   // The client signs in their portal link for this event. Sending makes sure
   // that link exists (with signing on) and emails it when SMTP is set up.
   // Client portal links aren't readable by a staff login.
@@ -839,18 +852,30 @@ function ContractsTab({ bookingId, booking }: { bookingId: number; booking: any 
     onError: (e) => toast.error(e.message || 'Could not send the contract'),
   });
   const del = trpc.contracts.delete.useMutation({
-    onSuccess: () => utils.contracts.list.invalidate({ bookingId }),
-    onError: () => toast.error("Couldn't delete the contract — try again"),
+    onSuccess: () => { utils.contracts.list.invalidate({ bookingId }); toast.success('Contract deleted'); },
+    onError: (e) => toast.error(e.message || "Couldn't delete the contract — try again"),
   });
+  // A signed contract is the record that the client agreed: say whose
+  // signature it is and only delete it if that's really wanted.
+  const confirmDelete = (c: any) => {
+    if (c.status === 'signed') {
+      const when = c.signedAt ? ` on ${new Date(Number(c.signedAt)).toLocaleDateString('en-NZ', { day: 'numeric', month: 'long', year: 'numeric' })}` : '';
+      const ok = confirm(`"${c.title}" was signed by ${c.signerName || 'the client'}${when}.\n\nIt's your record that they agreed to the terms. If you delete it, it's gone for good and you'll have no signed copy.\n\nDelete the signed contract anyway?`);
+      if (ok) del.mutate({ id: c.id, confirmSigned: true });
+      return;
+    }
+    if (confirm(`Delete "${c.title}"? This can't be undone.`)) del.mutate({ id: c.id });
+  };
   const STATUS_TONE: Record<string, SigTone> = { draft: 'gray', sent: 'blue', signed: 'green', declined: 'red', expired: 'gray' };
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <h3 className="font-sans text-[12px] font-extrabold uppercase tracking-[0.2em] text-primary m-0">Contracts & e-signatures</h3>
-        <button onClick={() => setShowForm(v => !v)} className={BTN_PRIMARY_SM}><Plus className="w-3.5 h-3.5" aria-hidden /> New contract</button>
+        <button onClick={() => { if (showForm) closeForm(); else { setEditingId(null); setForm(blankForm()); setShowForm(true); } }} className={BTN_PRIMARY_SM}><Plus className="w-3.5 h-3.5" aria-hidden /> New contract</button>
       </div>
       {showForm && (
-        <div className="bg-card border-[1.5px] border-border rounded-[8px] p-4 space-y-3">
+        <div className="bg-card border-[1.5px] border-border rounded-[8px] p-4 space-y-3" role="group" aria-label={editingId ? 'Edit draft contract' : 'New contract'}>
+          {editingId && <p className="text-xs text-muted-foreground">Editing a draft. It hasn't been sent, so the client hasn't seen it yet.</p>}
           <div className="grid grid-cols-2 gap-3">
             <div className="col-span-2">
               <label htmlFor="contract-title" className={FIELD_LABEL}>CONTRACT TITLE *</label>
@@ -870,8 +895,13 @@ function ContractsTab({ bookingId, booking }: { bookingId: number; booking: any 
             <Textarea id="contract-body" aria-required="true" value={form.body} onChange={e => setForm(p => ({ ...p, body: e.target.value }))} rows={8} placeholder="Paste or type the full contract text here…" className="text-sm font-mono" />
           </div>
           <div className="flex gap-2">
-            <button onClick={() => create.mutate({ ...form, bookingId })} disabled={!form.title || !form.body || create.isPending} className={BTN_PRIMARY_SM}>{create.isPending ? 'Saving…' : 'Create contract'}</button>
-            <button onClick={() => setShowForm(false)} className={BTN_SM}>Cancel</button>
+            {editingId ? (
+              <button onClick={() => update.mutate({ id: editingId, title: form.title.trim(), body: form.body, clientName: form.clientName, clientEmail: form.clientEmail })}
+                disabled={!form.title.trim() || !form.body.trim() || update.isPending} className={BTN_PRIMARY_SM}>{update.isPending ? 'Saving…' : 'Save changes'}</button>
+            ) : (
+              <button onClick={() => create.mutate({ ...form, bookingId })} disabled={!form.title || !form.body || create.isPending} className={BTN_PRIMARY_SM}>{create.isPending ? 'Saving…' : 'Create contract'}</button>
+            )}
+            <button onClick={closeForm} className={BTN_SM}>Cancel</button>
           </div>
         </div>
       )}
@@ -913,7 +943,14 @@ function ContractsTab({ bookingId, booking }: { bookingId: number; booking: any 
                     {send.isPending && send.variables?.id === c.id ? 'Sending…' : c.status === 'draft' ? 'Send to client' : 'Resend'}
                   </button>
                 )}
-                <button onClick={() => { if (confirm('Delete this contract? This cannot be undone.')) del.mutate({ id: c.id }); }} aria-label="Delete contract" className="text-muted-foreground hover:text-[#c0392b]"><Trash2 className="w-3.5 h-3.5" aria-hidden /></button>
+                {c.status === 'draft' && (
+                  <button onClick={() => startEdit(c)} aria-label={`Edit ${c.title}`} className={BTN_SM}>
+                    <PenLine className="w-3.5 h-3.5" aria-hidden /> Edit
+                  </button>
+                )}
+                <button onClick={() => confirmDelete(c)} disabled={del.isPending && del.variables?.id === c.id}
+                  aria-label={c.status === 'signed' ? `Delete signed contract ${c.title}` : `Delete ${c.title}`}
+                  className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] text-muted-foreground hover:text-[#c0392b] disabled:opacity-50"><Trash2 className="w-3.5 h-3.5" aria-hidden /></button>
               </div>
             </div>
             {c.status === 'sent' && (

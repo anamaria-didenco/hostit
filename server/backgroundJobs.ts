@@ -15,5 +15,9 @@ export async function startBackgroundJobs() {
   (await import("./automatedTasks")).registerAutomatedTaskJobs();
   (await import("./holds")).registerHoldJobs();
   (await import("./nbi/jobs")).registerNbiJobs();
+  // The Monday report and the hourly Xero sync (they used to run on timers of
+  // their own, which DISABLE_BACKGROUND_JOBS didn't stop).
+  (await import("./enquiryReport")).registerEnquiryReportJob();
+  (await import("./xeroSync")).registerXeroSyncJob();
   startJobs();
 }

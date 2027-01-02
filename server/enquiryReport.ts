@@ -4,8 +4,9 @@
  * Emails a summary of the week's enquiries and the current pipeline — new
  * enquiries (by source), events confirmed this week, open enquiries still
  * needing follow-up, upcoming events, and how many confirmed events still
- * need a deposit. Sent automatically every Monday ~8am NZ by an in-process
- * scheduler (startEnquiryReportScheduler), and on demand via reports.sendNow.
+ * need a deposit. Sent automatically every Monday at about 8am in each
+ * venue's own time zone, by the "weekly-report" background job
+ * (registerEnquiryReportJob, run through server/jobs.ts like every other job).
  *
  * Recipient: the venue's notification email (Settings → Venue). Only the
  * platform owner's venue (Bar Franco) falls back to the REPORT_EMAIL env var,
@@ -17,8 +18,9 @@
 import { smtpTls } from "./smtpTls";
 import { SMTP_TIMEOUTS } from "@shared/emailDelivery";
 import { getDb } from "./db";
-import { leads, bookings, venueSettings } from "../drizzle/schema";
-import { eq } from "drizzle-orm";
+import { leads, bookings, venueSettings, dataUpdates } from "../drizzle/schema";
+import { and, eq, sql } from "drizzle-orm";
+import { registerJob } from "./jobs";
 import { bookedLeadIds, isImportedBooking, isRealEnquiry, leadOutcome } from "../shared/conversion";
 import { publicBaseUrl } from "./publicUrl";
 import { isPlatformOwnerId } from "./platformOwner";
@@ -272,50 +274,85 @@ export async function sendEnquiryReport(
   }
 }
 
-// ── Scheduler ───────────────────────────────────────────────────────────────
-// In-process timer; fires the report for every venue with SMTP configured on
-// the configured weekday/hour (NZ time). A per-(owner,date) guard prevents the
-// hourly window from sending more than once. Requires an always-on deployment
-// (Replit Reserved VM); on a sleep-to-zero deployment, use reports.sendNow or
-// an external cron hitting that mutation instead.
-const sentGuard = new Set<string>();
+// ── Weekly job ──────────────────────────────────────────────────────────────
+// A background job (server/jobs.ts), so DISABLE_BACKGROUND_JOBS stops it like
+// every other. Each venue gets its report once on the set weekday and hour in
+// its own time zone. "Sent this week" is a data_updates row claimed before
+// sending (one per venue and day), not memory: a deploy or restart inside the
+// hour, or two servers running at once during one, can't send it twice.
+const NZ = NZ_TZ;
 
-function nzNow(): { weekday: string; hour: number; ymd: string } {
+/** The weekday ("mon"), hour and date ("YYYY-MM-DD") at `now` in `tz`. */
+export function localClock(now: Date, tz: string): { weekday: string; hour: number; ymd: string } {
+  let zone = tz || NZ;
+  try { new Intl.DateTimeFormat("en-NZ", { timeZone: zone }); } catch { zone = NZ; }
   const parts = new Intl.DateTimeFormat("en-NZ", {
-    timeZone: NZ_TZ, weekday: "short", hour: "2-digit", hour12: false,
+    timeZone: zone, weekday: "short", hour: "2-digit", hour12: false,
     year: "numeric", month: "2-digit", day: "2-digit",
-  }).formatToParts(new Date());
+  }).formatToParts(now);
   const g = (t: string) => parts.find(p => p.type === t)?.value ?? "";
-  return { weekday: g("weekday"), hour: Number(g("hour")), ymd: `${g("year")}-${g("month")}-${g("day")}` };
+  return { weekday: g("weekday").slice(0, 3).toLowerCase(), hour: Number(g("hour")) % 24, ymd: `${g("year")}-${g("month")}-${g("day")}` };
 }
 
-async function runDueReports() {
-  try {
-    const targetWeekday = (process.env.REPORT_WEEKDAY || "Mon").slice(0, 3).toLowerCase();
-    const targetHour = Number(process.env.REPORT_HOUR ?? 8);
-    const { weekday, hour, ymd } = nzNow();
-    if (weekday.toLowerCase() !== targetWeekday || hour !== targetHour) return;
+/** Is it the report's weekday and hour where the venue is? */
+export function reportDue(now: Date, tz: string, target = { weekday: "mon", hour: 8 }): { due: boolean; ymd: string } {
+  const c = localClock(now, tz);
+  return { due: c.weekday === target.weekday && c.hour === target.hour, ymd: c.ymd };
+}
 
-    const db = await getDb();
-    if (!db) return;
-    const venues = await db.select().from(venueSettings);
-    for (const vs of venues) {
-      if (!vs.smtpHost || !vs.smtpUser || !vs.smtpPass) continue;
-      const key = `${vs.ownerId}:${ymd}`;
-      if (sentGuard.has(key)) continue;
-      sentGuard.add(key);
-      await sendEnquiryReport(vs.ownerId, { source: "scheduler" });
-    }
-  } catch (err: any) {
-    console.error("[EnquiryReport scheduler] error:", err?.message ?? err);
+const reportKey = (ymd: string) => `weekly_report:${ymd}`;
+
+/**
+ * Take the right to send this venue's report for `ymd`. First claim wins; a
+ * send that failed earlier can be claimed once more (by one caller).
+ */
+async function claimReport(ownerId: number, ymd: string): Promise<boolean> {
+  const db = await getDb();
+  if (!db) return false;
+  const key = reportKey(ymd);
+  const claimed = await db.insert(dataUpdates).values({ ownerId, key, summary: { state: "sending" } })
+    .onConflictDoNothing().returning({ id: dataUpdates.id });
+  if (claimed.length > 0) return true;
+  const retried = await db.update(dataUpdates).set({ summary: { state: "sending" }, appliedAt: new Date() })
+    .where(and(eq(dataUpdates.ownerId, ownerId), eq(dataUpdates.key, key), sql`${dataUpdates.summary}->>'state' = 'failed'`))
+    .returning({ id: dataUpdates.id });
+  return retried.length > 0;
+}
+
+async function recordReport(ownerId: number, ymd: string, state: "sent" | "skipped" | "failed", reason?: string) {
+  const db = await getDb();
+  if (!db) return;
+  await db.update(dataUpdates).set({ summary: { state, ...(reason ? { reason } : {}) } })
+    .where(and(eq(dataUpdates.ownerId, ownerId), eq(dataUpdates.key, reportKey(ymd))));
+}
+
+/** One pass: send every venue whose report is due now. Exported for tests. */
+export async function runWeeklyReports(now: Date = new Date(), opts: { ownerIds?: number[] } = {}): Promise<{ sent: number[] }> {
+  const sent: number[] = [];
+  const target = {
+    weekday: (process.env.REPORT_WEEKDAY || "Mon").slice(0, 3).toLowerCase(),
+    hour: Number(process.env.REPORT_HOUR ?? 8),
+  };
+  const db = await getDb();
+  if (!db) return { sent };
+  const venues = await db.select({
+    ownerId: venueSettings.ownerId, timezone: venueSettings.timezone,
+    smtpHost: venueSettings.smtpHost, smtpUser: venueSettings.smtpUser, smtpPass: venueSettings.smtpPass,
+  }).from(venueSettings);
+  for (const vs of venues) {
+    if (opts.ownerIds && !opts.ownerIds.includes(vs.ownerId)) continue;
+    if (!vs.smtpHost || !vs.smtpUser || !vs.smtpPass) continue;
+    const { due, ymd } = reportDue(now, vs.timezone || NZ, target);
+    if (!due) continue;
+    if (!(await claimReport(vs.ownerId, ymd))) continue;
+    const r = await sendEnquiryReport(vs.ownerId, { source: "scheduler" });
+    await recordReport(vs.ownerId, ymd, r.sent ? "sent" : r.reason === "exception" ? "failed" : "skipped", r.reason);
+    if (r.sent) sent.push(vs.ownerId);
   }
+  return { sent };
 }
 
-export function startEnquiryReportScheduler() {
-  // Check every 15 minutes so we reliably catch the target hour even if a tick
-  // drifts; the per-day guard keeps it to one send per venue per week.
-  setInterval(() => { void runDueReports(); }, 15 * 60 * 1000);
-  // Also check shortly after boot in case the server starts inside the window.
-  setTimeout(() => { void runDueReports(); }, 20 * 1000);
-  console.log("[EnquiryReport] weekly scheduler started");
+/** Every 15 minutes, so the hour is never missed; the claim keeps it to one send. */
+export function registerEnquiryReportJob() {
+  registerJob("weekly-report", 15 * 60_000, async () => { await runWeeklyReports(); }, 60_000);
 }

@@ -1,23 +1,15 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
+import { COLOUR_THEMES, normaliseThemeKey, type ColourTheme } from "@shared/themes";
 
 // ─── Colour Themes ────────────────────────────────────────────────────────────
-export type ColourTheme =
-  | "sage"          // default — sage green + warm cream
-  | "forest"        // deep forest + gold
-  | "dusty-merlot"  // dusty merlot + warm white + chartreuse
-  | "brique"        // brique + pistache + rose sorbet
-  | "charcoal"      // dark charcoal + gold
-  | "olivie"        // teal + salmon
-  | "seafoam"       // seafoam green + pink panther + warm white
-  | "retro-warm"    // orange + olive + blush
-  | "claret"        // deep claret + powder blue
-  | "midnight-rose" // midnight navy + rose gold
-  | "matcha"        // matcha green + cream + terracotta
-  | "champagne";    // champagne + deep plum
+// One colour setting: the venue's (Settings › Venue › Colour scheme, in
+// shared/themes.ts). The Dashboard puts it here once the venue's settings
+// load; this browser keeps a copy so other pages open in the same colours.
+export { COLOUR_THEMES, normaliseThemeKey, type ColourTheme };
 
 // ─── Font Themes ─────────────────────────────────────────────────────────────
 export type FontTheme =
-  | "modern"      // Inter (current default)
+  | "modern"      // Spectral + Hanken Grotesk (the default)
   | "editorial"   // Playfair Display + Lato
   | "luxe"        // Cormorant Garamond + Jost
   | "dm"          // DM Serif Display + DM Sans
@@ -25,23 +17,8 @@ export type FontTheme =
   | "literary"    // Fraunces + Nunito
   | "bold"        // Bebas Neue + Montserrat
 
-export const COLOUR_THEMES: { id: ColourTheme; label: string; swatches: string[] }[] = [
-  { id: "sage",          label: "VenueFlow",      swatches: ["#2f5488", "#fffdf9", "#b07c25", "#211d18"] },
-  { id: "forest",        label: "Forest",         swatches: ["#2d5a27", "#FBF7E8", "#c9a84c", "#1a3d15"] },
-  { id: "dusty-merlot",  label: "Dusty Merlot",   swatches: ["#62202F", "#FBF7E8", "#BFAD0E", "#C9DAA8"] },
-  { id: "brique",        label: "Brique",          swatches: ["#741D28", "#FFF0F3", "#B9AC39", "#FF88BE"] },
-  { id: "charcoal",      label: "Charcoal",        swatches: ["#1a1a2e", "#f0ede8", "#d4a843", "#2e2e42"] },
-  { id: "olivie",        label: "Olivie",           swatches: ["#1a5c5c", "#edf5f5", "#e8734a", "#0d2e2e"] },
-  { id: "seafoam",       label: "Seafoam",          swatches: ["#C9DAA8", "#FBF7E8", "#F5D0C6", "#62202F"] },
-  { id: "retro-warm",    label: "Retro Warm",       swatches: ["#f94e19", "#d1c260", "#f5c8c0", "#3d3d1a"] },
-  { id: "claret",        label: "Claret",            swatches: ["#6b2338", "#b7d8fe", "#f0e8d8", "#2d0d18"] },
-  { id: "midnight-rose", label: "Midnight Rose",    swatches: ["#1a1a3e", "#e8b4c0", "#f5f0ea", "#c9a84c"] },
-  { id: "matcha",        label: "Matcha",            swatches: ["#5a7a4a", "#f5f0e8", "#c87941", "#2d3d20"] },
-  { id: "champagne",     label: "Champagne",         swatches: ["#f0d8a8", "#3d1a3d", "#e8c8a0", "#1a0d1a"] },
-];
-
 export const FONT_THEMES: { id: FontTheme; label: string; heading: string; body: string }[] = [
-  { id: "modern",    label: "Editorial", heading: "Spectral",            body: "Hanken Grotesk" },
+  { id: "modern",    label: "Modern",    heading: "Spectral",            body: "Hanken Grotesk" },
   { id: "editorial", label: "Editorial", heading: "Playfair Display",    body: "Lato" },
   { id: "luxe",      label: "Luxe",      heading: "Cormorant Garamond",  body: "Jost" },
   { id: "dm",        label: "DM",        heading: "DM Serif Display",    body: "DM Sans" },
@@ -92,7 +69,8 @@ function safeSet(key: string, value: string): void {
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [colourTheme, setColourThemeState] = useState<ColourTheme>(() => {
-    return (safeGet("venueflow-colour-theme") as ColourTheme) || "sage";
+    // An old saved value with no theme behind it (such as "blush") reads as the default.
+    return normaliseThemeKey(safeGet("venueflow-colour-theme"));
   });
   const [fontTheme, setFontThemeState] = useState<FontTheme>(() => {
     return (safeGet("venueflow-font-theme") as FontTheme) || "modern";
@@ -112,7 +90,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     safeSet("venueflow-font-theme", fontTheme);
   }, [fontTheme]);
 
-  const setColourTheme = (t: ColourTheme) => setColourThemeState(t);
+  const setColourTheme = (t: ColourTheme) => setColourThemeState(normaliseThemeKey(t));
   const setFontTheme = (t: FontTheme) => setFontThemeState(t);
 
   return (
