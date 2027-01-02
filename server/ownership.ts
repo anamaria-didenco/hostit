@@ -13,7 +13,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "./db";
 import {
   leads, bookings, runsheets, proposals, floorPlans, menuPackages,
-  menuCategories, equipment, dailyChecklists,
+  menuCategories, dailyChecklists,
 } from "../drizzle/schema";
 
 const PARENTS = {
@@ -24,7 +24,6 @@ const PARENTS = {
   floorPlan: floorPlans,
   menuPackage: menuPackages,
   menuCategory: menuCategories,
-  equipment,
   dailyChecklist: dailyChecklists,
 } as const;
 
@@ -33,7 +32,7 @@ export type ParentKind = keyof typeof PARENTS;
 const LABEL: Record<ParentKind, string> = {
   lead: "Enquiry", booking: "Event", runsheet: "Runsheet", proposal: "Proposal",
   floorPlan: "Floor plan", menuPackage: "Menu package",
-  menuCategory: "Menu category", equipment: "Equipment item", dailyChecklist: "Checklist",
+  menuCategory: "Menu category", dailyChecklist: "Checklist",
 };
 
 /** Throws NOT_FOUND unless `id` is a `kind` row owned by `ownerId`.

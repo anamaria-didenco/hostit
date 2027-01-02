@@ -454,6 +454,16 @@ export const proposals = pgTable("proposals", {
   declineReason: text("declineReason"),
   // Menu packages offered as a choice, not added together (migration 0091).
   menuChoice: boolean("menuChoice").default(false).notNull(),
+  // For a proposal that has gone out, what each of its menu package lines
+  // showed: the package it stood for then (null: none), its description, the
+  // client's menu, the kitchen's menu and the price. Taken when it's sent,
+  // saved or accepted, and before any package change in Settings, so the
+  // client's page, PDF and BEO keep what was sent. Sending again refreshes it
+  // (server/proposalMenus.ts, shared/proposalPackages.ts, migration 0119).
+  packageMenus: json("packageMenus").$type<Array<{
+    line: string; packageId?: number | null; description: string | null; menu: string | null;
+    kitchenMenu?: string | null; pricePerHead?: string | null; customPriceLabel?: string | null;
+  }>>(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().notNull(),
 }, (t) => ({
@@ -551,6 +561,8 @@ export const bookings = pgTable("bookings", {
   // tables its spaces take, Settings → Integrations → Now Book It).
   nbiNotes: text("nbiNotes"),
   nbiTableIds: jsonb("nbiTableIds").$type<string[] | null>(),
+  // From the Overview's old "Record actual spend" prompt (removed). No screen
+  // reads or writes these now; kept so the figures already typed stay saved.
   actualSpend: decimal("actualSpend", { precision: 10, scale: 2 }),
   actualSpendNotes: text("actualSpendNotes"),
   actualSpendRecordedAt: timestamp("actualSpendRecordedAt"),
@@ -611,6 +623,12 @@ export const menuPackages = pgTable("menu_packages", {
   pdfUrl: varchar("pdfUrl", { length: 500 }),
   pdfName: varchar("pdfName", { length: 255 }),
   isActive: boolean("isActive").default(true).notNull(),
+  // Pricing-line texts this package had before a rename or a change of kind
+  // (shared/proposalPackages.ts packageLines), so old proposals still match it.
+  previousLines: json("previousLines").$type<string[]>(),
+  // Set when the package is deleted in Settings: hidden there and off new
+  // proposals, but kept so proposals and BEOs that have it still show it.
+  archivedAt: timestamp("archivedAt"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().notNull(),
 });
@@ -628,6 +646,9 @@ export const menuItems = pgTable("menu_items", {
   category: varchar("category", { length: 100 }),
   portionSize: varchar("portionSize", { length: 100 }),
   sortOrder: integer("sortOrder").default(0).notNull(),
+  // The Menu & Catalogue item (menu_category_items.id) this was picked from
+  // in the package editor. Null on rows from before the editor.
+  catalogueItemId: integer("catalogueItemId"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
 export type MenuItem = typeof menuItems.$inferSelect;
@@ -1259,6 +1280,8 @@ export type EventBudget = typeof eventBudgets.$inferSelect;
 export type InsertEventBudget = typeof eventBudgets.$inferInsert;
 
 // ─── Equipment / Inventory ────────────────────────────────────────────────────
+// event_equipment was the event page's Equipment tab (removed). Nothing reads
+// or writes it now except lead merges and deletes; kept so saved rows stay.
 export const equipment = pgTable("equipment", {
   id: serial("id").primaryKey(),
   ownerId: integer("owner_id").notNull(),
@@ -1293,6 +1316,7 @@ export type EventEquipmentItem = typeof eventEquipment.$inferSelect;
 export type InsertEventEquipmentItem = typeof eventEquipment.$inferInsert;
 
 // ─── Communications / Notes ───────────────────────────────────────────────────
+// The event page's Comms log tab (removed). Kept so saved entries stay.
 export const communications = pgTable("communications", {
   id: serial("id").primaryKey(),
   ownerId: integer("owner_id").notNull(),
@@ -1310,6 +1334,8 @@ export type Communication = typeof communications.$inferSelect;
 export type InsertCommunication = typeof communications.$inferInsert;
 
 // ─── Seating Charts ───────────────────────────────────────────────────────────
+// The event page's Seating tab (removed; the floor plan does this job). Kept
+// so saved charts stay.
 export const seatingCharts = pgTable("seating_charts", {
   id: serial("id").primaryKey(),
   ownerId: integer("owner_id").notNull(),

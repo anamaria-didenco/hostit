@@ -1,5 +1,5 @@
 import React, { Fragment, useState, useMemo, useRef, useEffect, useId } from "react";
-import { ymdInTz } from "@shared/automatedTasks";
+import { GST_SETTINGS_NOTE } from "@shared/gst";
 import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
 import InstallAppHint from "@/components/InstallAppHint";
@@ -55,6 +55,8 @@ import NowBookItConnection from "@/components/NowBookItConnection";
 import NbiEventPanel, { NbiEventNotice, nbiPanelId } from "@/components/NbiEventPanel";
 import FloorPlanEditor, { type CanvasData } from "@/components/FloorPlanEditor";
 import EventSpendSection from "@/components/EventSpendSection";
+import MenuPackagesEditor from "@/components/MenuPackagesEditor";
+import RecordPaymentForm from "@/components/RecordPaymentForm";
 import XeroPushModal from "@/components/XeroPushModal";
 import InvoiceLauncher, { type InvoiceTarget } from "@/components/InvoiceLauncher";
 import { NewInvoiceDialog } from "@/components/NewInvoiceDialog";
@@ -88,6 +90,7 @@ import { scrollBehavior } from "@/lib/scrollBehavior";
 import { formatEventDate, DEFAULT_VENUE_TZ } from "@shared/eventDate";
 import BeoPreviewOverlay from "@/components/BeoPreviewOverlay";
 import { currency } from "@/lib/money";
+import { invalidateCatalogue } from "@/lib/invalidateCatalogue";
 import LeadProposals from "@/components/LeadProposals";
 import WalkthroughPanel from "@/components/WalkthroughPanel";
 import QuickNote from "@/components/QuickNote";
@@ -525,7 +528,6 @@ function SettingsSidebar({ settingsSubTab, setSettingsSubTab, venueName, venueLo
       ...(canManageAccount ? [{ id: "brand-pack", label: "Brand Pack" }] : []),
       { id: "floor-plans", label: "Floor Plans" },
       { id: "menu", label: "Menu & Catalogue" },
-      { id: "taxes", label: "Taxes & Fees" },
     ]},
     { label: "Enquiries & sales", items: [
       { id: "lead-form", label: "Contact Form" },
@@ -762,86 +764,6 @@ function SectionOrPlain({ asSection, heading, ...rest }: Omit<React.ComponentPro
   );
 }
 
-function PostEventSpendPrompt() {
-  const utils = trpc.useUtils();
-  const { data: pending } = trpc.bookings.pendingSpend.useQuery();
-  const recordSpend = trpc.bookings.recordActualSpend.useMutation({
-    onSuccess: () => { utils.bookings.pendingSpend.invalidate(); toast.success('Actual spend recorded'); },
-    onError: (e) => toast.error(e.message ?? 'Failed to save'),
-  });
-  const dismiss = trpc.bookings.dismissSpendPrompt.useMutation({
-    onSuccess: () => utils.bookings.pendingSpend.invalidate(),
-  });
-  const [drafts, setDrafts] = useState<Record<number, { spend: string; notes: string }>>({});
-  if (!pending || pending.length === 0) return null;
-  return (
-    <div className="dante-card p-5 border-l-4 border-l-amber-500 bg-amber-50/40">
-      <div className="flex items-start gap-3 mb-3">
-        <DollarSign className="w-5 h-5 text-amber-700 flex-shrink-0 mt-0.5" />
-        <div className="flex-1">
-          <div className="font-cormorant text-lg font-semibold text-ink">Record actual spend</div>
-          <div className="font-dm text-xs text-ink/60">
-            {pending.length} {pending.length === 1 ? 'event' : 'events'} finished 2+ days ago without a final spend recorded — track what was actually paid for accurate reporting.
-          </div>
-        </div>
-      </div>
-      <div className="space-y-2">
-        {pending.map((b: any) => {
-          const draft = drafts[b.id] ?? { spend: '', notes: '' };
-          const dateStr = b.eventDate ? new Date(b.eventDate).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
-          const quoted = b.totalNzd ? Number(b.totalNzd) : null;
-          return (
-            <div key={b.id} className="flex flex-wrap items-center gap-2 p-3 bg-white border border-amber-200/60">
-              <div className="flex-1 min-w-[180px]">
-                <div className="font-dm text-sm font-medium text-ink">{b.firstName} {b.lastName ?? ''}</div>
-                <div className="font-dm text-xs text-ink/70">{dateStr}{quoted ? ` · Quoted $${quoted.toLocaleString()}` : ''}</div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="font-dm text-sm text-ink/60">$</span>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  placeholder="0.00"
-                  aria-label={`Final spend for ${b.firstName} ${b.lastName ?? ''}`.trim()}
-                  value={draft.spend}
-                  onChange={e => setDrafts(d => ({ ...d, [b.id]: { ...draft, spend: e.target.value } }))}
-                  className="w-28 border border-gold/30 px-2 py-1 text-sm font-dm rounded-none focus:outline-none focus:border-forest"
-                />
-                <input
-                  type="text"
-                  placeholder="Notes (optional)"
-                  aria-label={`Notes for ${b.firstName} ${b.lastName ?? ''}`.trim()}
-                  value={draft.notes}
-                  onChange={e => setDrafts(d => ({ ...d, [b.id]: { ...draft, notes: e.target.value } }))}
-                  className="w-40 border border-gold/30 px-2 py-1 text-sm font-dm rounded-none focus:outline-none focus:border-forest"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const num = parseFloat(draft.spend);
-                    if (!isFinite(num) || num < 0) { toast.error('Enter a valid amount'); return; }
-                    recordSpend.mutate({ id: b.id, actualSpend: num, actualSpendNotes: draft.notes || undefined });
-                  }}
-                  disabled={recordSpend.isPending}
-                  className="font-bebas tracking-widest text-[11px] px-3 py-1.5 bg-forest text-cream hover:bg-forest-dark transition-colors disabled:opacity-50">
-                  SAVE
-                </button>
-                <button
-                  type="button"
-                  onClick={() => dismiss.mutate({ id: b.id })}
-                  title="Dismiss"
-                  className="text-ink/65 hover:text-ink transition-colors p-1">
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
 /**
  * Space picker that supports selecting MULTIPLE spaces (e.g. Bar + Restaurant
  * for a full-venue event). The value is stored as a comma-joined string in the
@@ -903,16 +825,16 @@ export default function Dashboard() {
     window.location.href = "/login";
   };
   type DashTab = "overview"|"enquiries"|"calendar"|"settings"|"tasks"|"reports"|"payments";
-  type SettingsSubTab = "venue"|"brand-pack"|"lead-form"|"integrations"|"menu"|"templates"|"email"|"staff-emails"|"automated-tasks"|"taxes"|"team"|"floor-plans"|"statuses"|"waitlist"|"follow-ups";
+  type SettingsSubTab = "venue"|"brand-pack"|"lead-form"|"integrations"|"menu"|"templates"|"email"|"staff-emails"|"automated-tasks"|"team"|"floor-plans"|"statuses"|"waitlist"|"follow-ups";
   // "expressbook" is left out on purpose: the feature is unfinished, so an
   // old ?tab=expressbook link falls back to the overview.
   // "contacts" and "expressbook" are gone: Contacts was an empty, unlinked
   // list (repeat clients show on their enquiries instead) and Express Book is
   // unfinished. Old links fall back to the overview.
   const DASH_TABS: readonly DashTab[] = ["overview","enquiries","calendar","settings","tasks","reports","payments"];
-  const SETTINGS_SUB_TABS: readonly SettingsSubTab[] = ["venue","brand-pack","lead-form","integrations","menu","templates","email","staff-emails","automated-tasks","taxes","team","floor-plans","statuses","waitlist","follow-ups"];
-  // Any other ?sub= value (old mock-ups such as group-settings or profile)
-  // falls back to Venue.
+  const SETTINGS_SUB_TABS: readonly SettingsSubTab[] = ["venue","brand-pack","lead-form","integrations","menu","templates","email","staff-emails","automated-tasks","team","floor-plans","statuses","waitlist","follow-ups"];
+  // Any other ?sub= value (old mock-ups such as group-settings or profile,
+  // or the old Taxes & Fees page, now a line under Venue) falls back to Venue.
   const isDashTab = (v: string | null): v is DashTab => v !== null && (DASH_TABS as readonly string[]).includes(v);
   // Old links: ?tab=pipeline was the Enquiries board and ?tab=menu was
   // Settings > Menu & Catalogue. Mapped here, in one place.
@@ -949,8 +871,13 @@ export default function Dashboard() {
   const _rawStab = _qp.get('stab');
   const [venueSettingsSection, setVenueSettingsSection] = useState<"details"|"profile"|"spaces">(
     _initSubTab === "venue" && (["details","profile","spaces"] as const).includes(_rawStab as any) ? _rawStab as any : "details");
-  const [menuSettingsSection, setMenuSettingsSection] = useState<"packages"|"catalogue">(
-    _initSubTab === "menu" && (["packages","catalogue"] as const).includes(_rawStab as any) ? _rawStab as any : "catalogue");
+  // Menu & Catalogue shows the catalogue and the menu packages on one page;
+  // ?stab=packages (the proposal builder's link) scrolls to the packages.
+  // Read once, as the page opens: the address is tidied straight after
+  // (packages isn't a section of its own, so useSettingsAddress drops it),
+  // and the editor only draws once the dashboard has loaded.
+  const [menuSettingsSection, setMenuSettingsSection] = useState<"catalogue">("catalogue");
+  const [openMenuPackages] = useState(_initSubTab === "menu" && _rawStab === "packages");
   const [showCatalogAiPanel, setShowCatalogAiPanel] = useState(false);
   const [catalogAiText, setCatalogAiText] = useState("");
   const [catalogPdfLoading, setCatalogPdfLoading] = useState(false);
@@ -1571,7 +1498,6 @@ export default function Dashboard() {
   }, [tab]);
   const [collapsedInboxSections, setCollapsedInboxSections] = useState<Set<string>>(new Set());
   const [showAddLead, setShowAddLead] = useState(false);
-  const [spendSectionOpen, setSpendSectionOpen] = useState(false);
   const [showCsvImport, setShowCsvImport] = useState(false);
   const [enquiryPasteText, setEnquiryPasteText] = useState('');
   const [enquiryParsing, setEnquiryParsing] = useState(false);
@@ -1874,15 +1800,10 @@ export default function Dashboard() {
     void utils.bookings.invalidate();
     void utils.dashboard.invalidate();
   };
-  const addDrawerPaymentMutation = trpc.payments.add.useMutation({
-    onSuccess: async () => { toast.success('Payment recorded'); await refreshDrawerPayments(); setDrawerNewPayment({ amount: '', type: 'deposit', method: 'bank_transfer', paidAt: ymdInTz(Date.now()), notes: '' }); },
-    onError: () => toast.error('Failed to record payment'),
-  });
   const deleteDrawerPaymentMutation = trpc.payments.delete.useMutation({
     onSuccess: async () => { toast.success('Payment removed'); await refreshDrawerPayments(); },
     onError: () => toast.error('Failed to remove payment'),
   });
-  const [drawerNewPayment, setDrawerNewPayment] = React.useState({ amount: '', type: 'deposit', method: 'bank_transfer', paidAt: ymdInTz(Date.now()), notes: '' });
   const { data: venueSettings, refetch: refetchSettings, isFetched: venueSettingsFetched, isError: venueSettingsError, isFetching: venueSettingsFetching } = trpc.venue.get.useQuery(
     { ownerId: user?.id },
     { enabled: !!user?.id }
@@ -1902,11 +1823,11 @@ export default function Dashboard() {
       reports: "Reports",
       payments: "Payments",
     };
-    // Settings has 15 sections under one tab: name the section too, so a
+    // Settings has 14 sections under one tab: name the section too, so a
     // screen-reader user hears which one opened (the h1 changes silently).
     const SETTINGS_TITLES: Partial<Record<SettingsSubTab, string>> = {
       venue: "Venue", "brand-pack": "Brand Pack", "floor-plans": "Floor Plans", menu: "Menu & Catalogue",
-      taxes: "Taxes & Fees", "lead-form": "Contact Form", statuses: "Enquiry Statuses", waitlist: "Waitlist",
+      "lead-form": "Contact Form", statuses: "Enquiry Statuses", waitlist: "Waitlist",
       templates: "Templates", "follow-ups": "Follow-ups", "automated-tasks": "Automated Tasks", email: "Email",
       "staff-emails": "BEO Email Recipients", team: "Team", integrations: "Integrations",
     };
@@ -2772,7 +2693,8 @@ export default function Dashboard() {
       // The same check as drawing: a section this login can't open shows Venue.
       const s = shownSettingsSection(asked, SETTINGS_SUB_TABS, settingsWho, "venue");
       const venuePart = s === "venue" && asked === "venue" && (["details", "profile", "spaces"] as const).includes(stab as any) ? stab as "details" | "profile" | "spaces" : "details";
-      const menuPart = s === "menu" && (["packages", "catalogue"] as const).includes(stab as any) ? stab as "packages" | "catalogue" : "catalogue";
+      // Menu & Catalogue is one page now (the packages are a card on it).
+      const menuPart = "catalogue" as const;
       if (s === "venue") setVenueSettingsSection(venuePart);
       if (s === "menu") setMenuSettingsSection(menuPart);
       return settingsPlace(s, s === "venue" ? venuePart : s === "menu" ? menuPart : null);
@@ -2903,12 +2825,8 @@ export default function Dashboard() {
   });
   const getBeoTokenMutation = trpc.bookings.getOrCreateBeoToken.useMutation();
 
-  // Menu packages
-  const { data: menuPackages, refetch: refetchMenuPackages } = trpc.menu.listPackages.useQuery(undefined, { enabled: !!user?.id });
-  const [menuForm, setMenuForm] = useState({ name: "", type: "food" as "food"|"beverages"|"food_and_beverages", description: "", pricePerHead: "", customPriceLabel: "", chefNotes: "", pdfUrl: "", pdfName: "" });
-  const [menuPdfUploading, setMenuPdfUploading] = useState(false);
-  const [showMenuForm, setShowMenuForm] = useState(false);
-  const [editingPackageId, setEditingPackageId] = useState<number|null>(null);
+  // Menu packages (edited in Settings › Menu & Catalogue, MenuPackagesEditor)
+  const { data: menuPackages } = trpc.menu.listPackages.useQuery(undefined, { enabled: !!user?.id });
 
   // Email compose state
   const [showEmailModal, setShowEmailModal] = useState(false);
@@ -3280,19 +3198,6 @@ export default function Dashboard() {
   // and the server says if not.
   const venueEmailReady = !venueSettings || emailAccountReady(venueSettings as any);
 
-  const createMenuPackage = trpc.menu.createPackage.useMutation({
-    onSuccess: () => { refetchMenuPackages(); setShowMenuForm(false); setMenuForm({ name: "", type: "food", description: "", pricePerHead: "", customPriceLabel: "", chefNotes: "", pdfUrl: "", pdfName: "" }); toast.success("Menu package added!"); },
-    onError: () => toast.error("Failed to add menu package"),
-  });
-  const updateMenuPackage = trpc.menu.updatePackage.useMutation({
-    onSuccess: () => { refetchMenuPackages(); setEditingPackageId(null); setShowMenuForm(false); setMenuForm({ name: "", type: "food", description: "", pricePerHead: "", customPriceLabel: "", chefNotes: "", pdfUrl: "", pdfName: "" }); toast.success("Package updated!"); },
-    onError: () => toast.error("Failed to update package"),
-  });
-  const deleteMenuPackage = trpc.menu.deletePackage.useMutation({
-    onSuccess: () => { refetchMenuPackages(); toast.success("Package deleted"); },
-    onError: () => toast.error("Failed to delete package"),
-  });
-
   // Checklist templates
   const { data: checklistTemplates, refetch: refetchChecklistTemplates } = trpc.checklists.listTemplates.useQuery(undefined, { enabled: isAuthenticated });
   const createChecklistTemplate = trpc.checklists.createTemplate.useMutation({
@@ -3324,7 +3229,7 @@ export default function Dashboard() {
   const { data: catalogCategories, refetch: refetchCatalogCategories } = trpc.menuCatalog.listCategories.useQuery({ type: 'all' }, { enabled: !!user?.id && settingsSubTab === 'menu' && menuSettingsSection === 'catalogue' });
   const [catalogActiveType, setCatalogActiveType] = useState<'food'|'drink'>('food');
   const [catalogActiveCategoryId, setCatalogActiveCategoryId] = useState<number|null>(null);
-  const { data: catalogItems, refetch: refetchCatalogItems } = trpc.menuCatalog.listItems.useQuery(
+  const { data: catalogItems } = trpc.menuCatalog.listItems.useQuery(
     { categoryId: catalogActiveCategoryId ?? undefined },
     { enabled: !!user?.id && settingsSubTab === 'menu' && menuSettingsSection === 'catalogue' && catalogActiveCategoryId !== null }
   );
@@ -3337,7 +3242,7 @@ export default function Dashboard() {
   const [showCatalogCsvImport, setShowCatalogCsvImport] = useState(false);
   const [catalogGuestCount, setCatalogGuestCount] = useState('');
   const duplicateCatalogItem = trpc.menuCatalog.createItem.useMutation({
-    onSuccess: () => { refetchCatalogItems(); toast.success('Item duplicated!'); }
+    onSuccess: () => { invalidateCatalogue(utils); toast.success('Item duplicated!'); }
   });
 
   // Automated task rules
@@ -3358,7 +3263,7 @@ export default function Dashboard() {
     onSuccess: () => { refetchCatalogCategories(); setShowCatalogCategoryForm(false); setCatalogCategoryForm({ name: '', type: 'food', description: '' }); toast.success('Category created!'); }
   });
   const deleteCatalogCategory = trpc.menuCatalog.deleteCategory.useMutation({
-    onSuccess: () => { refetchCatalogCategories(); setCatalogActiveCategoryId(null); toast.success('Category deleted'); }
+    onSuccess: () => { invalidateCatalogue(utils); setCatalogActiveCategoryId(null); toast.success('Category deleted'); }
   });
   // Rename a catalogue category in place (it used to mean delete and add again).
   const [renamingCategory, setRenamingCategory] = useState<{ id: number; name: string } | null>(null);
@@ -3367,25 +3272,21 @@ export default function Dashboard() {
     onError: (e) => toast.error(e.message || "Couldn't rename the category — try again"),
   });
   const createCatalogItem = trpc.menuCatalog.createItem.useMutation({
-    onSuccess: () => { refetchCatalogItems(); utils.quickstart.setupStatus.invalidate(); setShowCatalogItemForm(false); setEditingCatalogItemId(null); setCatalogItemForm({ name: '', description: '', pricingType: 'per_person', price: '', unit: 'person', allergens: '' }); toast.success('Item added!'); }
+    onSuccess: () => { invalidateCatalogue(utils); utils.quickstart.setupStatus.invalidate(); setShowCatalogItemForm(false); setEditingCatalogItemId(null); setCatalogItemForm({ name: '', description: '', pricingType: 'per_person', price: '', unit: 'person', allergens: '' }); toast.success('Item added!'); }
   });
   // On/off the menu without deleting: past events keep showing what was sold.
   const toggleCatalogItemAvailable = trpc.menuCatalog.updateItem.useMutation({
-    onSuccess: () => refetchCatalogItems(),
+    onSuccess: () => invalidateCatalogue(utils),
     onError: () => toast.error("Couldn't update that item"),
   });
-  const togglePackageActive = trpc.menu.updatePackage.useMutation({
-    onSuccess: () => refetchMenuPackages(),
-    onError: () => toast.error("Couldn't update that package"),
-  });
   const updateCatalogItem = trpc.menuCatalog.updateItem.useMutation({
-    onSuccess: () => { refetchCatalogItems(); setShowCatalogItemForm(false); setEditingCatalogItemId(null); setCatalogItemForm({ name: '', description: '', pricingType: 'per_person', price: '', unit: 'person', allergens: '' }); toast.success('Item updated!'); }
+    onSuccess: () => { invalidateCatalogue(utils); setShowCatalogItemForm(false); setEditingCatalogItemId(null); setCatalogItemForm({ name: '', description: '', pricingType: 'per_person', price: '', unit: 'person', allergens: '' }); toast.success('Item updated!'); }
   });
   const deleteCatalogItem = trpc.menuCatalog.deleteItem.useMutation({
-    onSuccess: () => { refetchCatalogItems(); toast.success('Item deleted'); }
+    onSuccess: () => { invalidateCatalogue(utils); toast.success('Item deleted'); }
   });
   const bulkCreateCatalogItems = trpc.menuCatalog.bulkCreateItems.useMutation({
-    onSuccess: (data) => { refetchCatalogItems(); utils.quickstart.setupStatus.invalidate(); setShowCatalogCsvImport(false); setCatalogCsvText(''); toast.success(`Imported ${data.count} items!`); }
+    onSuccess: (data) => { invalidateCatalogue(utils); utils.quickstart.setupStatus.invalidate(); setShowCatalogCsvImport(false); setCatalogCsvText(''); toast.success(`Imported ${data.count} items!`); }
   });
   // Bulk select / edit / delete state for the catalogue items list. The set
   // is reset whenever the active category changes so selections never leak
@@ -3398,11 +3299,11 @@ export default function Dashboard() {
     return next;
   });
   const bulkDeleteCatalogItems = trpc.menuCatalog.bulkDeleteItems.useMutation({
-    onSuccess: (d) => { refetchCatalogItems(); setCatalogSelectedIds(new Set()); toast.success(`Deleted ${d.count} item${d.count !== 1 ? 's' : ''}`); },
+    onSuccess: (d) => { invalidateCatalogue(utils); setCatalogSelectedIds(new Set()); toast.success(`Deleted ${d.count} item${d.count !== 1 ? 's' : ''}`); },
     onError: () => toast.error('Bulk delete failed'),
   });
   const bulkUpdateCatalogItems = trpc.menuCatalog.bulkUpdateItems.useMutation({
-    onSuccess: (d) => { refetchCatalogItems(); setCatalogSelectedIds(new Set()); toast.success(`Updated ${d.count} item${d.count !== 1 ? 's' : ''}`); },
+    onSuccess: (d) => { invalidateCatalogue(utils); setCatalogSelectedIds(new Set()); toast.success(`Updated ${d.count} item${d.count !== 1 ? 's' : ''}`); },
     onError: () => toast.error('Bulk update failed'),
   });
 
@@ -4396,27 +4297,6 @@ export default function Dashboard() {
                   {/* What changed since this user last loaded the dashboard (non-staff). */}
                   {!isStaff && <SinceLastVisit />}
                 </aside>
-              </div>
-
-              {/* ── Record Actual Spend — collapsible, bottom of overview ─────── */}
-              <div className="rounded-[8px] border-[1.5px] border-border bg-card overflow-hidden">
-                <button
-                  onClick={() => setSpendSectionOpen(v => !v)}
-                  aria-expanded={spendSectionOpen}
-                  aria-controls="record-actual-spend-content"
-                  className="w-full flex items-center justify-between gap-3 px-4 md:px-[18px] min-h-[48px] text-left hover:bg-accent/40 transition-colors"
-                >
-                  <span className="flex items-center gap-2">
-                    <DollarSign className="w-4 h-4 text-primary" aria-hidden />
-                    <span className="font-sans text-[12px] font-extrabold uppercase tracking-[0.2em] text-primary">Record actual spend</span>
-                  </span>
-                  <ChevronDown className={`w-4 h-4 text-muted-foreground transition-transform duration-200 ${spendSectionOpen ? 'rotate-180' : ''}`} aria-hidden />
-                </button>
-                {spendSectionOpen && (
-                  <div id="record-actual-spend-content" className="border-t-[1.5px] border-border">
-                    <PostEventSpendPrompt />
-                  </div>
-                )}
               </div>
             </div>
             );
@@ -6491,6 +6371,12 @@ export default function Dashboard() {
                     </div>
                   </div>
 
+                  {/* ── GST (this was the Taxes & Fees page; nothing to set) ── */}
+                  <div className="dante-card p-4 md:p-6">
+                    <h2 className="font-bebas text-xs tracking-widest text-sage mb-2">GST</h2>
+                    <p className="font-dm text-sm text-ink/70">{GST_SETTINGS_NOTE}</p>
+                  </div>
+
                   {/* ── Theme Colour Scheme ── */}
                   <div className="dante-card p-6">
                     <h2 className="font-bebas text-xs tracking-widest text-sage mb-4">COLOUR SCHEME</h2>
@@ -8037,25 +7923,6 @@ export default function Dashboard() {
                 </div>
               )}
 
-              {/* ── TAXES & FEES SUB-TAB ───────────────────────── */}
-              {settingsSubTab === "taxes" && (
-              <div className="max-w-3xl mx-auto">
-              <h1 className="font-cormorant text-3xl font-semibold text-ink mb-6">Taxes & Fees</h1>
-              <div className="dante-card p-5">
-                <p className="font-dm text-sm text-ink/70 mb-4">Proposals, run sheets and Xero invoices use New Zealand GST at 15%. It's set for you and can't be changed here.</p>
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between py-3 border-b border-gold/10">
-                    <div>
-                      <div className="font-cormorant font-semibold text-ink">GST (New Zealand)</div>
-                      <div className="font-dm text-xs text-ink/60">15% applied to all taxable items</div>
-                    </div>
-                    <span className="font-bebas text-sm text-forest bg-forest/10 px-3 py-1">15%</span>
-                  </div>
-                </div>
-              </div>
-              </div>
-              )}
-
               {/* ── BEO EMAIL RECIPIENTS SUB-TAB ───────────────────────────── */}
               {settingsSubTab === "brand-pack" && canManageAccount && settingsForm && (() => {
                 // Curated serif+sans pairings — keys MUST match BRAND_FONT_PAIRS
@@ -8928,8 +8795,7 @@ export default function Dashboard() {
                   </div>
                 )}
 
-                {/* ── PACKAGES TAB ── */}
-                {/* ── CATALOGUE TAB ── */}
+                {/* ── CATALOGUE ── (menu packages follow it) */}
                 {menuSettingsSection === 'catalogue' && (<div>
                 <p className="font-dm text-sm text-ink/70 mb-6">Build your food and drink catalogue. Items can be selected when building proposals and runsheets. Prices exclude GST. Hide an item to take it off the menu without losing it from past events.</p>
 
@@ -9434,6 +9300,9 @@ export default function Dashboard() {
                   </div>
                 </div>
                 </div>)}
+
+                {/* ── MENU PACKAGES ── */}
+                <MenuPackagesEditor scrollOnOpen={openMenuPackages} />
 
               </div>
               )}
@@ -10588,7 +10457,7 @@ export default function Dashboard() {
 
                       {/* Money */}
                       <div className={`col-span-2 font-bebas text-[11px] tracking-widest text-ink/70 mt-1 ${isStaff ? "hidden" : ""}`}>MONEY</div>
-                      <button onClick={() => { setSelectedBooking(null); setLocation(`/event/${selectedBooking.id}?tab=budget`); }}
+                      <button onClick={() => { setSelectedBooking(null); setLocation(`/event/${selectedBooking.id}?tab=spend`); }}
                         className={`flex items-center gap-2 px-3 py-2 rounded-sm border border-forest/30 text-forest hover:bg-forest/10 transition-colors font-bebas tracking-widest text-xs ${isStaff ? "hidden" : ""}`}>
                         <TrendingUp className="w-3 h-3" /> SPEND
                       </button>
@@ -10713,67 +10582,10 @@ export default function Dashboard() {
                   {(!drawerPayments || drawerPayments.length === 0) && (
                     <div className="px-4 py-4 text-center font-dm text-xs text-ink/60">No payments recorded yet</div>
                   )}
-                  {/* Add payment form */}
-                  <div className="border-t border-gold/20 bg-white/50 p-4 space-y-2">
+                  {/* Add payment: the shared form, as in the Record payment dialog */}
+                  <div className="border-t border-gold/20 bg-white/50 p-4">
                     <div className="font-bebas tracking-widest text-[11px] text-ink/70 mb-2">RECORD PAYMENT</div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <Input
-                        type="number" step="0.01" min="0"
-                        value={drawerNewPayment.amount}
-                        onChange={e => setDrawerNewPayment(p => ({ ...p, amount: e.target.value }))}
-                        placeholder="Amount (NZD)"
-                        aria-label="Amount (NZD)"
-                        className="text-xs rounded-sm border-gold/30 focus-visible:ring-0 focus-visible:border-forest h-8"
-                      />
-                      <Input
-                        type="date"
-                        value={drawerNewPayment.paidAt}
-                        onChange={e => setDrawerNewPayment(p => ({ ...p, paidAt: e.target.value }))}
-                        aria-label="Date received"
-                        className="text-xs rounded-sm border-gold/30 focus-visible:ring-0 focus-visible:border-forest h-8"
-                      />
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <select value={drawerNewPayment.type} onChange={e => setDrawerNewPayment(p => ({ ...p, type: e.target.value }))} aria-label="Payment type"
-                        className="border border-gold/30 bg-white text-xs px-2 py-1.5 h-8 focus:outline-none focus:border-forest">
-                        <option value="deposit">Deposit</option>
-                        <option value="partial">Partial</option>
-                        <option value="final">Final</option>
-                        <option value="refund">Refund</option>
-                        <option value="other">Other</option>
-                      </select>
-                      <select value={drawerNewPayment.method} onChange={e => setDrawerNewPayment(p => ({ ...p, method: e.target.value }))} aria-label="Payment method"
-                        className="border border-gold/30 bg-white text-xs px-2 py-1.5 h-8 focus:outline-none focus:border-forest">
-                        <option value="bank_transfer">Bank Transfer</option>
-                        <option value="eftpos">EFTPOS</option>
-                        <option value="cash">Cash</option>
-                        <option value="credit_card">Credit Card</option>
-                        <option value="other">Other</option>
-                      </select>
-                    </div>
-                    <Input
-                      value={drawerNewPayment.notes}
-                      onChange={e => setDrawerNewPayment(p => ({ ...p, notes: e.target.value }))}
-                      placeholder="Notes (optional)"
-                      aria-label="Payment notes"
-                      className="text-xs rounded-sm border-gold/30 focus-visible:ring-0 focus-visible:border-forest h-8"
-                    />
-                    <button
-                      disabled={!drawerNewPayment.amount || addDrawerPaymentMutation.isPending}
-                      onClick={() => {
-                        if (!drawerBookingId || !drawerNewPayment.amount) return;
-                        addDrawerPaymentMutation.mutate({
-                          bookingId: drawerBookingId,
-                          amount: parseFloat(drawerNewPayment.amount),
-                          type: drawerNewPayment.type as any,
-                          method: drawerNewPayment.method as any,
-                          paidAt: drawerNewPayment.paidAt,
-                          notes: drawerNewPayment.notes || undefined,
-                        });
-                      }}
-                      className="w-full bg-forest hover:bg-forest/90 text-cream font-bebas tracking-widest text-xs py-2 transition-colors disabled:opacity-40">
-                      {addDrawerPaymentMutation.isPending ? 'SAVING...' : '+ RECORD PAYMENT'}
-                    </button>
+                    <RecordPaymentForm bookingId={selectedBooking.id} idPrefix="drawer-pay" onRecorded={() => refreshDrawerPayments()} />
                   </div>
                 </div>
               )}

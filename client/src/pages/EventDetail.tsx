@@ -14,7 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   ArrowLeft, FileText, DollarSign, Mail, Edit3, Save, X, Printer,
-  ClipboardList, LayoutGrid, MessageSquare, Package, Layers,
+  ClipboardList, LayoutGrid,
   Link2, PenLine, Plus, Trash2, Eye,
   Link as LinkIcon
 } from "lucide-react";
@@ -27,13 +27,15 @@ import { currency, currencyWhole } from "@/lib/money";
 import NoTotalSet from "@/components/NoTotalSet";
 import { pageTitle } from "@shared/pageTitle";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
-import LeadProposals from "@/components/LeadProposals";
+import LeadProposals, { proposalStatusLabel } from "@/components/LeadProposals";
+import { eventProposal, proposalPrepRow } from "@shared/eventProposal";
 import LinkedTasks from "@/components/LinkedTasks";
 import NbiEventPanel from "@/components/NbiEventPanel";
 import RecordPaymentButton from "@/components/RecordPaymentDialog";
 import ClientSubmissionPanel from "@/components/ClientSubmissionPanel";
 import { savedToastLabel } from "@/lib/editToast";
 import { scrollBehavior } from "@/lib/scrollBehavior";
+import { eventModuleTabs, pickEventModuleTab, opensSpendSection } from "@/lib/eventTabs";
 import {
   Card, SectionHead, Signal, Callout, FactsBand, PrepList, PaidBar, SIG,
   BTN_OUTLINE, BTN_PRIMARY, BTN_SM, FIELD_LABEL, initialsOf, relDays,
@@ -92,8 +94,13 @@ export default function EventDetail() {
   const filledForId = useRef<number | null>(null);
   // The module tabs' selection lives here so the header's "Client portal"
   // button can open that tab. ?tab= still picks the first one.
-  const [moduleTab, setModuleTab] = useState(() => new URLSearchParams(window.location.search).get('tab') ?? 'comms');
+  const [requestedTab] = useState(() => new URLSearchParams(window.location.search).get('tab'));
+  const [moduleTab, setModuleTab] = useState<string>(() => requestedTab ?? 'contracts');
   const tabsRef = useRef<HTMLDivElement | null>(null);
+  // ?tab=spend (the drawer's SPEND button, and old ?tab=budget links to the
+  // removed Budget plan tab) scrolls to the "Budget & spend" card.
+  const spendRef = useRef<HTMLDivElement | null>(null);
+  const spendScrolled = useRef(false);
 
   const utils = trpc.useUtils();
   const { data: booking, isLoading, isError, refetch, isFetching } = trpc.bookings.getById.useQuery(
@@ -120,6 +127,13 @@ export default function EventDetail() {
   const { data: eventChecklist } = trpc.checklists.getForBooking.useQuery(
     { bookingId },
     { enabled: !!user?.id && bookingId > 0 }
+  );
+
+  // The enquiry's proposals (the Documents list reads the same query), for the
+  // prep list's Proposal row. Staff logins can't read proposals.
+  const { data: leadProposals } = trpc.proposals.byLead.useQuery(
+    { leadId: booking?.leadId ?? 0 },
+    { enabled: !!user?.id && !isStaff && !!booking?.leadId }
   );
 
   const { data: venueSettings } = trpc.venue.get.useQuery({}, { enabled: !!user?.id });
@@ -188,6 +202,11 @@ export default function EventDetail() {
     filledForId.current = booking.id;
   }, [booking, editing]);
   useDocumentTitle(booking ? pageTitle(["Event", `${booking.firstName ?? ""} ${booking.lastName ?? ""}`, booking.eventType]) : null);
+  useEffect(() => {
+    if (!booking || spendScrolled.current || !opensSpendSection(requestedTab)) return;
+    spendScrolled.current = true;
+    requestAnimationFrame(() => spendRef.current?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' }));
+  }, [booking, requestedTab]);
 
   if (loading || isLoading) {
     return (
@@ -260,9 +279,22 @@ export default function EventDetail() {
     updateBooking.mutate(patch);
   };
 
+  // The proposal this event goes by: the one the client accepted online
+  // (booking.proposalId). An event the venue confirmed itself has none, so
+  // it's the enquiry's accepted proposal, else the latest one sent (opened or
+  // expired too), else its newest (a draft, say). None at all: start one.
+  const proposalList = leadProposals ?? [];
+  const eventsProposal = booking.proposalId
+    ? proposalList.find(p => p.id === booking.proposalId) ?? null
+    : eventProposal(proposalList) ?? proposalList[0] ?? null;
+  const proposalIdToOpen = booking.proposalId ?? eventsProposal?.id ?? null;
+  const proposalRow = proposalPrepRow(eventsProposal, {
+    linked: !!booking.proposalId,
+    eventConfirmed: booking.status === "confirmed" || booking.status === "finished",
+  }, proposalStatusLabel);
   const openProposal = () => {
-    if (booking.proposalId) {
-      setLocation(`/proposals/new?proposalId=${booking.proposalId}`);
+    if (proposalIdToOpen) {
+      setLocation(`/proposals/new?proposalId=${proposalIdToOpen}`);
     } else if (booking.leadId) {
       setLocation(`/proposals/new?leadId=${booking.leadId}`);
     } else {
@@ -330,8 +362,14 @@ export default function EventDetail() {
   ];
 
   const prep: PrepItem[] = [
-    booking.proposalId
-      ? { key: "proposal", label: "Proposal", note: "On file", state: "done", action: <button type="button" onClick={openProposal} className={BTN_SM}>Open</button> }
+    proposalIdToOpen
+      ? { key: "proposal", label: "Proposal",
+          // Accepted (or linked) is done. On an event the venue confirmed,
+          // one that went out is done too, "not accepted online" rather than
+          // "Expired"; before that, sent or opened is waiting on the client.
+          note: proposalRow.note,
+          state: proposalRow.done ? "done" : "idle",
+          action: <button type="button" onClick={openProposal} className={BTN_SM}>Open</button> }
       : { key: "proposal", label: "Proposal", note: "Not started", state: "idle", action: <button type="button" onClick={openProposal} className={BTN_SM}>Start</button> },
     booking.depositRequired === false
       ? { key: "deposit", label: "Deposit", note: "Not needed", state: "done" }
@@ -513,17 +551,19 @@ export default function EventDetail() {
                 dietaries, uploaded files). Hidden until they've sent something. */}
             <ClientSubmissionPanel bookingId={bookingId} />
 
-            {/* Comms, contracts, budget plan, equipment, seating, portal: one row of tabs */}
+            {/* Contracts and client portal: one row of tabs */}
             <div ref={tabsRef} className="scroll-mt-4">
               <EventModuleTabs bookingId={bookingId} booking={booking} activeTab={moduleTab} setActiveTab={setModuleTab} isStaff={isStaff} />
             </div>
 
             {/* Event spend & profitability tracking (not for staff logins: costs and profit) */}
             {!isStaff && (
+            <div ref={spendRef} id="budget-spend" className="scroll-mt-4">
             <Card className="px-5 py-4">
               <SectionHead title="Budget & spend" />
               <EventSpendSection bookingId={bookingId} />
             </Card>
+            </div>
             )}
           </div>
 
@@ -589,7 +629,7 @@ export default function EventDetail() {
               <div className="flex flex-col">
                 <button type="button" onClick={openProposal} className={docRow}>
                   <FileText className="w-4 h-4 text-primary flex-shrink-0" aria-hidden />
-                  <span className="flex-1">{booking.proposalId ? 'Open proposal builder' : 'Start proposal'}</span>
+                  <span className="flex-1">{proposalIdToOpen ? 'Open proposal builder' : 'Start proposal'}</span>
                 </button>
                 {booking.leadId && !isStaff && <div className="py-1"><LeadProposals leadId={booking.leadId} compact /></div>}
                 <button type="button" onClick={() => setBeoPreviewOpen(true)}
@@ -674,21 +714,12 @@ export default function EventDetail() {
 }
 
 // ─── EventModuleTabs ──────────────────────────────────────────────────────────
-const MODULE_TABS = [
-  { id: 'comms', label: 'Comms' },
-  { id: 'contracts', label: 'Contracts' },
-  { id: 'budget', label: 'Budget plan' },
-  { id: 'equipment', label: 'Equipment' },
-  { id: 'seating', label: 'Seating' },
-  { id: 'portal', label: 'Client portal' },
-];
-
-// Staff logins can't read contracts or the budget (server/_core/trpc.ts).
-const STAFF_HIDDEN_TABS = new Set(['contracts', 'budget']);
-
+// Contracts and Client portal (lib/eventTabs.ts). A staff login can read
+// neither, so it gets no tab row.
 function EventModuleTabs({ bookingId, booking, activeTab: requestedTab, setActiveTab, isStaff = false }: { bookingId: number; booking: any; activeTab: string; setActiveTab: (t: string) => void; isStaff?: boolean }) {
-  const tabs = isStaff ? MODULE_TABS.filter(t => !STAFF_HIDDEN_TABS.has(t.id)) : MODULE_TABS;
-  const activeTab = tabs.some(t => t.id === requestedTab) ? requestedTab : 'comms';
+  const tabs = eventModuleTabs(isStaff);
+  const activeTab = pickEventModuleTab(requestedTab, isStaff);
+  if (!activeTab) return null;
   return (
     <Card className="px-5 pb-5">
       <div className="flex gap-1 border-b-[1.5px] border-border mb-4 -mx-1 overflow-x-auto">
@@ -707,104 +738,12 @@ function EventModuleTabs({ bookingId, booking, activeTab: requestedTab, setActiv
           </button>
         ))}
       </div>
-      {activeTab === 'comms' && <CommsTab bookingId={bookingId} />}
       {activeTab === 'contracts' && <ContractsTab bookingId={bookingId} booking={booking} />}
-      {activeTab === 'budget' && <BudgetTab bookingId={bookingId} />}
-      {activeTab === 'equipment' && <EquipmentTab bookingId={bookingId} />}
-      {activeTab === 'seating' && <SeatingTab bookingId={bookingId} booking={booking} />}
       {activeTab === 'portal' && <PortalTab bookingId={bookingId} booking={booking} />}
     </Card>
   );
 }
 
-
-// ─── Communications Tab ───────────────────────────────────────────────────────
-function CommsTab({ bookingId }: { bookingId: number }) {
-  const { data: comms, isLoading } = trpc.comms.list.useQuery({ bookingId });
-  const utils = trpc.useUtils();
-  const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({ type: 'note' as const, subject: '', body: '', direction: 'internal' as const, contactName: '', contactEmail: '' });
-  const create = trpc.comms.create.useMutation({
-    onSuccess: () => { utils.comms.list.invalidate({ bookingId }); setShowForm(false); setForm({ type: 'note', subject: '', body: '', direction: 'internal', contactName: '', contactEmail: '' }); toast.success('Log entry added'); },
-    onError: () => toast.error("Couldn't add the log entry — try again"),
-  });
-  const del = trpc.comms.delete.useMutation({
-    onSuccess: () => utils.comms.list.invalidate({ bookingId }),
-    onError: () => toast.error("Couldn't delete the log entry — try again"),
-  });
-  return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <h2 className="font-sans text-[12px] font-extrabold uppercase tracking-[0.2em] text-primary m-0">Communications log</h2>
-        <button onClick={() => setShowForm(v => !v)} className={BTN_PRIMARY_SM}><Plus className="w-3.5 h-3.5" aria-hidden /> Add entry</button>
-      </div>
-      {showForm && (
-        <div className="bg-card border-[1.5px] border-border rounded-[8px] p-4 space-y-3">
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="comms-type" className={FIELD_LABEL}>Type</label>
-              <select id="comms-type" value={form.type} onChange={e => setForm(p => ({ ...p, type: e.target.value as any }))} className="w-full border-[1.5px] border-input rounded-[6px] bg-card px-2 h-9 text-sm">
-                <option value="note">Note</option>
-                <option value="email">Email</option>
-                <option value="call">Call</option>
-                <option value="sms">SMS</option>
-                <option value="meeting">Meeting</option>
-              </select>
-            </div>
-            <div>
-              <label htmlFor="comms-direction" className={FIELD_LABEL}>DIRECTION</label>
-              <select id="comms-direction" value={form.direction} onChange={e => setForm(p => ({ ...p, direction: e.target.value as any }))} className="w-full border-[1.5px] border-input rounded-[6px] bg-card px-2 h-9 text-sm">
-                <option value="internal">Internal</option>
-                <option value="inbound">Inbound</option>
-                <option value="outbound">Outbound</option>
-              </select>
-            </div>
-            <div>
-              <label htmlFor="comms-subject" className={FIELD_LABEL}>SUBJECT</label>
-              <Input id="comms-subject" value={form.subject} onChange={e => setForm(p => ({ ...p, subject: e.target.value }))} placeholder="Optional subject" className="text-sm" />
-            </div>
-            <div>
-              <label htmlFor="comms-contact" className={FIELD_LABEL}>CONTACT NAME</label>
-              <Input id="comms-contact" value={form.contactName} onChange={e => setForm(p => ({ ...p, contactName: e.target.value }))} placeholder="Optional" className="text-sm" />
-            </div>
-          </div>
-          <div>
-            <label htmlFor="comms-body" className={FIELD_LABEL}>NOTES / BODY *</label>
-            <Textarea id="comms-body" aria-required="true" value={form.body} onChange={e => setForm(p => ({ ...p, body: e.target.value }))} rows={3} placeholder="What was discussed or noted?" className="text-sm" />
-          </div>
-          <div className="flex gap-2">
-            <button onClick={() => create.mutate({ ...form, bookingId })} disabled={!form.body || create.isPending} className={BTN_PRIMARY_SM}>{create.isPending ? 'Saving…' : 'Save'}</button>
-            <button onClick={() => setShowForm(false)} className={BTN_SM}>Cancel</button>
-          </div>
-        </div>
-      )}
-      {isLoading && <div className="text-center py-8 text-muted-foreground text-sm">Loading…</div>}
-      {!isLoading && (!comms || comms.length === 0) && (
-        <div className="text-center py-12">
-          <MessageSquare className="w-10 h-10 mx-auto mb-3 text-muted-foreground/50" aria-hidden="true" />
-          <p className="text-sm text-muted-foreground">No communications logged yet.</p>
-        </div>
-      )}
-      <div className="space-y-2">
-        {(comms ?? []).map((c: any) => (
-          <div key={c.id} className="bg-card border-[1.5px] border-border rounded-[8px] p-4 flex items-start gap-3">
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2 mb-1">
-                <span className="font-sans text-[11px] font-extrabold uppercase tracking-[0.14em] text-muted-foreground">{c.type}</span>
-                {c.direction !== 'internal' && <span className="text-xs text-muted-foreground">{c.direction}</span>}
-                {c.subject && <span className="text-sm font-medium text-foreground">{c.subject}</span>}
-                <span className="text-xs text-muted-foreground ml-auto">{new Date(c.createdAt).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
-              </div>
-              <p className="text-sm text-foreground whitespace-pre-wrap">{c.body}</p>
-              {c.contactName && <p className="text-xs text-muted-foreground mt-1">Contact: {c.contactName}{c.contactEmail ? ` · ${c.contactEmail}` : ''}</p>}
-            </div>
-            <button onClick={() => { if (confirm('Delete this logged communication? This cannot be undone.')) del.mutate({ id: c.id }); }} aria-label="Delete communication" className="text-muted-foreground hover:text-[#c0392b] flex-shrink-0"><Trash2 className="w-3.5 h-3.5" aria-hidden /></button>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
 
 // ─── Contracts Tab ────────────────────────────────────────────────────────────
 function ContractsTab({ bookingId, booking }: { bookingId: number; booking: any }) {
@@ -974,319 +913,6 @@ function ContractsTab({ bookingId, booking }: { bookingId: number; booking: any 
           </div>
         ))}
       </div>
-    </div>
-  );
-}
-
-// ─── Budget Tab ───────────────────────────────────────────────────────────────
-function BudgetTab({ bookingId }: { bookingId: number }) {
-  const { data: items, isLoading } = trpc.budgets.list.useQuery({ bookingId });
-  const utils = trpc.useUtils();
-  const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({ name: '', category: 'venue', type: 'expense' as const, estimatedAmount: '', actualAmount: '' });
-  const create = trpc.budgets.create.useMutation({
-    onSuccess: () => { utils.budgets.list.invalidate({ bookingId }); setShowForm(false); setForm({ name: '', category: 'venue', type: 'expense', estimatedAmount: '', actualAmount: '' }); toast.success('Budget item added'); },
-    onError: () => toast.error("Couldn't add the budget item — try again"),
-  });
-  const update = trpc.budgets.update.useMutation({
-    onSuccess: () => utils.budgets.list.invalidate({ bookingId }),
-    onError: () => toast.error("Couldn't save the actual amount — try again"),
-  });
-  const del = trpc.budgets.delete.useMutation({
-    onSuccess: () => utils.budgets.list.invalidate({ bookingId }),
-    onError: () => toast.error("Couldn't delete the budget item — try again"),
-  });
-  const income = (items ?? []).filter((i: any) => i.type === 'income');
-  const expenses = (items ?? []).filter((i: any) => i.type === 'expense');
-  const totalEstIncome = income.reduce((s: number, i: any) => s + Number(i.estimatedAmount ?? 0), 0);
-  const totalEstExpense = expenses.reduce((s: number, i: any) => s + Number(i.estimatedAmount ?? 0), 0);
-  const totalActIncome = income.reduce((s: number, i: any) => s + Number(i.actualAmount ?? 0), 0);
-  const totalActExpense = expenses.reduce((s: number, i: any) => s + Number(i.actualAmount ?? 0), 0);
-  const CATEGORIES = ['venue', 'catering', 'beverages', 'staffing', 'entertainment', 'decor', 'photography', 'transport', 'accommodation', 'marketing', 'other'];
-  return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <h3 className="font-sans text-[12px] font-extrabold uppercase tracking-[0.2em] text-primary m-0">Budget plan</h3>
-          <p className="text-xs text-muted-foreground mt-0.5">Estimated vs actual lines for planning. Real supplier spend and profit are tracked under “Budget &amp; spend” on this page.</p>
-        </div>
-        <button onClick={() => setShowForm(v => !v)} className={BTN_PRIMARY_SM}><Plus className="w-3.5 h-3.5" aria-hidden /> Add item</button>
-      </div>
-      <div className="grid grid-cols-2 md:grid-cols-4 border-[1.5px] border-input rounded-[8px] bg-card overflow-hidden">
-        {[{ label: 'Est. income', val: totalEstIncome }, { label: 'Act. income', val: totalActIncome }, { label: 'Est. expense', val: totalEstExpense }, { label: 'Act. expense', val: totalActExpense }].map((s, i) => (
-          <div key={s.label} className={`px-4 py-3 flex flex-col gap-1 border-[#ececed] ${i % 2 === 0 ? 'border-r-[1.5px]' : 'md:border-r-[1.5px]'} ${i < 2 ? 'border-b-[1.5px] md:border-b-0' : ''} ${i === 3 ? 'md:border-r-0' : ''}`}>
-            <div className="font-sans text-[10px] font-extrabold uppercase tracking-[0.16em] text-muted-foreground">{s.label}</div>
-            <div className="text-[22px] font-semibold tabular-nums">{currency(s.val)}</div>
-          </div>
-        ))}
-      </div>
-      {showForm && (
-        <div className="bg-card border-[1.5px] border-border rounded-[8px] p-4 space-y-3">
-          <div className="grid grid-cols-2 gap-3">
-            <div className="col-span-2">
-              <label htmlFor="budget-name" className={FIELD_LABEL}>ITEM NAME *</label>
-              <Input id="budget-name" aria-required="true" value={form.name} onChange={e => setForm(p => ({ ...p, name: e.target.value }))} placeholder="e.g. Venue hire, Catering" className="text-sm" />
-            </div>
-            <div>
-              <label htmlFor="budget-type" className={FIELD_LABEL}>Type</label>
-              <select id="budget-type" value={form.type} onChange={e => setForm(p => ({ ...p, type: e.target.value as any }))} className="w-full border-[1.5px] border-input rounded-[6px] bg-card px-2 h-9 text-sm">
-                <option value="expense">Expense</option>
-                <option value="income">Income</option>
-              </select>
-            </div>
-            <div>
-              <label htmlFor="budget-category" className={FIELD_LABEL}>Category</label>
-              <select id="budget-category" value={form.category} onChange={e => setForm(p => ({ ...p, category: e.target.value }))} className="w-full border-[1.5px] border-input rounded-[6px] bg-card px-2 h-9 text-sm">
-                {CATEGORIES.map(c => <option key={c} value={c}>{c.charAt(0).toUpperCase() + c.slice(1)}</option>)}
-              </select>
-            </div>
-            <div>
-              <label htmlFor="budget-estimated" className={FIELD_LABEL}>ESTIMATED ($)</label>
-              <Input id="budget-estimated" type="number" value={form.estimatedAmount} onChange={e => setForm(p => ({ ...p, estimatedAmount: e.target.value }))} placeholder="0.00" className="text-sm" />
-            </div>
-            <div>
-              <label htmlFor="budget-actual" className={FIELD_LABEL}>ACTUAL ($)</label>
-              <Input id="budget-actual" type="number" value={form.actualAmount} onChange={e => setForm(p => ({ ...p, actualAmount: e.target.value }))} placeholder="0.00" className="text-sm" />
-            </div>
-          </div>
-          <div className="flex gap-2">
-            <button onClick={() => create.mutate({ name: form.name, category: form.category, type: form.type, estimatedAmount: Number(form.estimatedAmount) || 0, actualAmount: Number(form.actualAmount) || 0, bookingId })} disabled={!form.name || create.isPending} className={BTN_PRIMARY_SM}>{create.isPending ? 'Saving…' : 'Add'}</button>
-            <button onClick={() => setShowForm(false)} className={BTN_SM}>Cancel</button>
-          </div>
-        </div>
-      )}
-      {isLoading && <div className="text-center py-8 text-muted-foreground text-sm">Loading…</div>}
-      {!isLoading && (!items || items.length === 0) && (
-        <div className="text-center py-12 text-muted-foreground">
-          <DollarSign className="w-10 h-10 mx-auto mb-3 opacity-30" />
-          <p className="text-sm">No budget items yet. Track estimated vs actual costs here.</p>
-        </div>
-      )}
-      {items && items.length > 0 && (
-        <div className="bg-card border-[1.5px] border-border rounded-[8px] overflow-hidden">
-          <table className="w-full text-sm">
-            <thead className="bg-background">
-              <tr>
-                <th className="text-left p-3 font-sans text-[11px] font-extrabold uppercase tracking-[0.14em] text-muted-foreground">Item</th>
-                <th className="text-left p-3 font-sans text-[11px] font-extrabold uppercase tracking-[0.14em] text-muted-foreground">Category</th>
-                <th className="text-left p-3 font-sans text-[11px] font-extrabold uppercase tracking-[0.14em] text-muted-foreground">Type</th>
-                <th className="text-right p-3 font-sans text-[11px] font-extrabold uppercase tracking-[0.14em] text-muted-foreground">Estimated</th>
-                <th className="text-right p-3 font-sans text-[11px] font-extrabold uppercase tracking-[0.14em] text-muted-foreground">Actual</th>
-                <th className="p-3"></th>
-              </tr>
-            </thead>
-            <tbody>
-              {(items ?? []).map((item: any) => (
-                <tr key={item.id} className="border-t-[1.5px] border-[#ececed] hover:bg-background">
-                  <td className="p-3 font-medium text-foreground">{item.name}</td>
-                  <td className="p-3 text-muted-foreground capitalize">{item.category}</td>
-                  <td className="p-3">
-                    <span className="text-[13px] capitalize" style={{ color: item.type === 'income' ? SIG.green : undefined }}>{item.type}</span>
-                  </td>
-                  <td className="p-3 text-right tabular-nums">${Number(item.estimatedAmount ?? 0).toFixed(2)}</td>
-                  <td className="p-3 text-right">
-                    <input type="number" aria-label="Actual amount" defaultValue={item.actualAmount ?? 0} onBlur={e => update.mutate({ id: item.id, actualAmount: Number(e.target.value) })} className="w-24 text-right tabular-nums border-[1.5px] border-input rounded-[6px] px-2 py-0.5 text-sm" />
-                  </td>
-                  <td className="p-3 text-right">
-                    <button onClick={() => { if (confirm('Delete this budget line? This cannot be undone.')) del.mutate({ id: item.id }); }} aria-label="Delete budget line" className="text-muted-foreground hover:text-[#c0392b]"><Trash2 className="w-3.5 h-3.5" aria-hidden /></button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ─── Equipment Tab ────────────────────────────────────────────────────────────
-function EquipmentTab({ bookingId }: { bookingId: number }) {
-  const { data: items, isLoading } = trpc.equipment.listEvent.useQuery({ bookingId });
-  const utils = trpc.useUtils();
-  const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({ name: '', category: 'av', quantity: '1', notes: '' });
-  const add = trpc.equipment.addToEvent.useMutation({
-    onSuccess: () => { utils.equipment.listEvent.invalidate({ bookingId }); setShowForm(false); setForm({ name: '', category: 'av', quantity: '1', notes: '' }); toast.success('Equipment added'); },
-    onError: () => toast.error("Couldn't add the equipment — try again"),
-  });
-  const updateItem = trpc.equipment.updateEvent.useMutation({
-    onSuccess: () => utils.equipment.listEvent.invalidate({ bookingId }),
-    onError: () => toast.error("Couldn't update the equipment status — try again"),
-  });
-  const del = trpc.equipment.deleteEvent.useMutation({
-    onSuccess: () => utils.equipment.listEvent.invalidate({ bookingId }),
-    onError: () => toast.error("Couldn't delete the equipment — try again"),
-  });
-  const STATUS_TONE: Record<string, SigTone> = { needed: 'amber', confirmed: 'blue', delivered: 'green', returned: 'gray' };
-  const CATEGORIES = ['av', 'furniture', 'linen', 'lighting', 'catering', 'decor', 'transport', 'other'];
-  return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <h3 className="font-sans text-[12px] font-extrabold uppercase tracking-[0.2em] text-primary m-0">Equipment & inventory</h3>
-        <button onClick={() => setShowForm(v => !v)} className={BTN_PRIMARY_SM}><Plus className="w-3.5 h-3.5" aria-hidden /> Add item</button>
-      </div>
-      {showForm && (
-        <div className="bg-card border-[1.5px] border-border rounded-[8px] p-4 space-y-3">
-          <div className="grid grid-cols-2 gap-3">
-            <div className="col-span-2">
-              <label htmlFor="equipment-name" className={FIELD_LABEL}>ITEM NAME *</label>
-              <Input id="equipment-name" aria-required="true" value={form.name} onChange={e => setForm(p => ({ ...p, name: e.target.value }))} placeholder="e.g. Round tables x 10, PA system" className="text-sm" />
-            </div>
-            <div>
-              <label htmlFor="equipment-category" className={FIELD_LABEL}>Category</label>
-              <select id="equipment-category" value={form.category} onChange={e => setForm(p => ({ ...p, category: e.target.value }))} className="w-full border-[1.5px] border-input rounded-[6px] bg-card px-2 h-9 text-sm">
-                {CATEGORIES.map(c => <option key={c} value={c}>{c.toUpperCase()}</option>)}
-              </select>
-            </div>
-            <div>
-              <label htmlFor="equipment-quantity" className={FIELD_LABEL}>QUANTITY</label>
-              <Input id="equipment-quantity" type="number" value={form.quantity} onChange={e => setForm(p => ({ ...p, quantity: e.target.value }))} className="text-sm" />
-            </div>
-            <div className="col-span-2">
-              <label htmlFor="equipment-notes" className={FIELD_LABEL}>NOTES</label>
-              <Input id="equipment-notes" value={form.notes} onChange={e => setForm(p => ({ ...p, notes: e.target.value }))} placeholder="Optional notes" className="text-sm" />
-            </div>
-          </div>
-          <div className="flex gap-2">
-            <button onClick={() => add.mutate({ name: form.name, category: form.category, quantity: Number(form.quantity) || 1, notes: form.notes || undefined, bookingId })} disabled={!form.name || add.isPending} className={BTN_PRIMARY_SM}>{add.isPending ? 'Saving…' : 'Add'}</button>
-            <button onClick={() => setShowForm(false)} className={BTN_SM}>Cancel</button>
-          </div>
-        </div>
-      )}
-      {isLoading && <div className="text-center py-8 text-muted-foreground text-sm">Loading…</div>}
-      {!isLoading && (!items || items.length === 0) && (
-        <div className="text-center py-12 text-muted-foreground">
-          <Package className="w-10 h-10 mx-auto mb-3 opacity-30" />
-          <p className="text-sm">No equipment tracked yet. Add items needed for this event.</p>
-        </div>
-      )}
-      <div className="space-y-2">
-        {(items ?? []).map((item: any) => (
-          <div key={item.id} className="bg-card border-[1.5px] border-border rounded-[8px] p-3 flex items-center gap-3">
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="font-medium text-foreground text-sm">{item.name}</span>
-                <span className="text-xs text-muted-foreground">× {item.quantity}</span>
-                <span className="text-xs text-muted-foreground capitalize">{item.category}</span>
-              </div>
-              {item.notes && <p className="text-xs text-muted-foreground mt-0.5">{item.notes}</p>}
-            </div>
-            <select
-              value={item.status}
-              aria-label={`Status for ${item.name}`}
-              onChange={e => updateItem.mutate({ id: item.id, status: e.target.value as any })}
-              className="h-8 rounded-[6px] border-[1.5px] border-input bg-card px-2 font-sans text-[12.5px] font-bold"
-              style={{ color: SIG[STATUS_TONE[item.status] ?? 'gray'] }}
-            >
-              <option value="needed">Needed</option>
-              <option value="confirmed">Confirmed</option>
-              <option value="delivered">Delivered</option>
-              <option value="returned">Returned</option>
-            </select>
-            <button onClick={() => { if (confirm('Delete this equipment item? This cannot be undone.')) del.mutate({ id: item.id }); }} aria-label="Delete equipment item" className="text-muted-foreground hover:text-[#c0392b]"><Trash2 className="w-3.5 h-3.5" aria-hidden /></button>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-// ─── Seating Chart Tab ────────────────────────────────────────────────────────
-function SeatingTab({ bookingId, booking }: { bookingId: number; booking: any }) {
-  const { data: chart } = trpc.seating.get.useQuery({ bookingId });
-  const utils = trpc.useUtils();
-  const save = trpc.seating.save.useMutation({
-    onSuccess: () => { utils.seating.get.invalidate({ bookingId }); toast.success('Seating chart saved'); },
-    onError: () => toast.error("Couldn't save the seating chart — try again"),
-  });
-  const [tables, setTables] = useState<any[]>([]);
-  const [dragging, setDragging] = useState<number | null>(null);
-  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
-  const guestCount = booking?.guestCount ?? 0;
-
-  useEffect(() => {
-    if (chart?.canvasData) {
-      try { setTables(JSON.parse(chart.canvasData)); } catch {}
-    }
-  }, [chart]);
-
-  const addTable = (shape: 'round' | 'rect') => {
-    const id = Date.now();
-    setTables(prev => [...prev, { id, shape, x: 50 + Math.random() * 300, y: 50 + Math.random() * 300, seats: 8, label: `Table ${prev.length + 1}` }]);
-  };
-
-  const handleMouseDown = (e: React.MouseEvent, id: number) => {
-    const t = tables.find(t => t.id === id);
-    if (!t) return;
-    setDragging(id);
-    setDragOffset({ x: e.clientX - t.x, y: e.clientY - t.y });
-  };
-
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (dragging === null) return;
-    setTables(prev => prev.map(t => t.id === dragging ? { ...t, x: e.clientX - dragOffset.x, y: e.clientY - dragOffset.y } : t));
-  };
-
-  const totalSeats = tables.reduce((s, t) => s + (t.seats ?? 0), 0);
-
-  return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between flex-wrap gap-2">
-        <h3 className="font-sans text-[12px] font-extrabold uppercase tracking-[0.2em] text-primary m-0">Seating chart</h3>
-        <div className="flex gap-2">
-          <button onClick={() => addTable('round')} className={BTN_SM}>+ Round table</button>
-          <button onClick={() => addTable('rect')} className={BTN_SM}>+ Rect table</button>
-          <button onClick={() => save.mutate({ bookingId, canvasData: JSON.stringify(tables), guestCount: totalSeats })} disabled={save.isPending} className={BTN_PRIMARY_SM}>{save.isPending ? 'Saving…' : 'Save chart'}</button>
-        </div>
-      </div>
-      <div className="flex gap-4 text-xs text-muted-foreground">
-        <span>Tables: {tables.length}</span>
-        <span>Total seats: {totalSeats}</span>
-        {guestCount > 0 && <span style={{ color: totalSeats >= guestCount ? SIG.green : SIG.amber, fontWeight: 700 }}>Guests: {guestCount} ({totalSeats >= guestCount ? '✓ Enough seats' : `${guestCount - totalSeats} more needed`})</span>}
-      </div>
-      <div
-        className="relative bg-background border-[1.5px] border-dashed border-input rounded-lg overflow-hidden select-none"
-        style={{ height: 500 }}
-        onMouseMove={handleMouseMove}
-        onMouseUp={() => setDragging(null)}
-        onMouseLeave={() => setDragging(null)}
-      >
-        {tables.length === 0 && (
-          <div className="absolute inset-0 flex items-center justify-center text-muted-foreground/50">
-            <div className="text-center">
-              <Layers className="w-12 h-12 mx-auto mb-2 opacity-30" />
-              <p className="text-sm">Add tables above to start building your seating chart</p>
-            </div>
-          </div>
-        )}
-        {tables.map(table => (
-          <div
-            key={table.id}
-            style={{ position: 'absolute', left: table.x, top: table.y, cursor: dragging === table.id ? 'grabbing' : 'grab' }}
-            onMouseDown={e => handleMouseDown(e, table.id)}
-          >
-            {table.shape === 'round' ? (
-              <div className="w-20 h-20 rounded-full bg-accent border-[1.5px] border-primary/50 flex flex-col items-center justify-center">
-                <span className="text-xs font-bold text-primary">{table.label}</span>
-                <span className="text-xs text-muted-foreground">{table.seats} seats</span>
-              </div>
-            ) : (
-              <div className="w-28 h-16 bg-accent border-[1.5px] border-primary/50 rounded-[6px] flex flex-col items-center justify-center">
-                <span className="text-xs font-bold text-primary">{table.label}</span>
-                <span className="text-xs text-muted-foreground">{table.seats} seats</span>
-              </div>
-            )}
-            <button
-              onMouseDown={e => e.stopPropagation()}
-              onClick={() => setTables(prev => prev.filter(t => t.id !== table.id))}
-              aria-label="Remove table"
-              className="absolute -top-2 -right-2 w-5 h-5 bg-foreground text-white rounded-full text-xs flex items-center justify-center hover:bg-[#c0392b]"
-            ><span aria-hidden>×</span></button>
-          </div>
-        ))}
-      </div>
-      <p className="text-xs text-muted-foreground">Drag tables to position them. Click × to remove.</p>
     </div>
   );
 }

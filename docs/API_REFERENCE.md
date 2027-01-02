@@ -85,23 +85,20 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 - **list** `?` _(auth)_
 - **get** `query` _(auth)_ — input: `z.object({ id: z.number() })`
 - **byLead** `query` _(auth)_ — input: `z.object({ leadId: z.number() })`
-- **getByToken** `query` _(public)_ — input: `z.object({ token: z.string() })`
+- **getByToken** `query` _(public)_ — input: `z.object({ token: z.string() })`. `menus` is each menu package on it (server/proposalMenus.ts): a proposal that has gone out shows the copy saved in `packageMenus`, a draft shows the package as it is now
 - **create** `mutation` _(auth)_ — input: `z.object({ leadId: z.number(), title: z.string().min(1), introMessage: z.string().optional(), eventDate: z.string().optional(), eventEndDate: z.string().optional(), guestCount: z.number().optional(), spaceName: z.string().optional(), lineItems: z.array(z.object({ description: z.string(), qty: z.number(), unitPrice: z.n`
-- **send** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-- **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), title: z.string().optional(), introMessage: z.string().optional(), lineItems: z.array(z.object({ description: z.string(), qty: z.number(), unitPrice: z.number(), total: z.number(), })).optional(), subtotalNzd: z.number().optional(), taxPercent: z.number().optional(), taxNzd: z.number().option`
+- **send** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`. Saves `packageMenus` as it goes out: each package line keeps the package it stands for and what it shows now. Sending again refreshes those copies from the same packages
+- **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), title: z.string().optional(), introMessage: z.string().optional(), lineItems: z.array(z.object({ description: z.string(), qty: z.number(), unitPrice: z.number(), total: z.number(), })).optional(), subtotalNzd: z.number().optional(), taxPercent: z.number().optional(), taxNzd: z.number().option`. Also `packagePicks?: { line, packageId }[]` (which package each package line was ticked for in the builder). On a proposal that has gone out, the saved `packageMenus` follow the lines: a new package line is saved as it shows now, one taken off loses its copy, and a line picked for a different package (one of this venue's that the line can mean) is saved with that package
 - **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **saveDrinks** `mutation` _(auth)_ — input: `z.object({ proposalId: z.number(), barOption: z.enum(["bar_tab", "cash_bar", "bar_tab_then_cash", "unlimited"]), tabAmount: z.number().optional(), selectedDrinks: z.array(z.string()), customDrinks: z.array(z.object({ name: z.string(), description: z.string().optional(), price: z.number().optional(), })), })`
 - **getDrinks** `query` _(auth)_ — input: `z.object({ proposalId: z.number() })`
 - **getDrinksByToken** `query` _(public)_ — input: `z.object({ token: z.string() })`
-- **respond** `mutation` _(public)_ — input: `z.object({ token: z.string(), action: z.enum(["accepted", "declined"]), clientMessage: z.string().optional(), })`
+- **respond** `mutation` _(public)_ — input: `z.object({ token: z.string(), action: z.enum(["accepted", "declined"]), clientMessage: z.string().optional(), })`. Accepting saves `packageMenus` for any package line that has no copy yet (a proposal sent before copies were kept)
 
 ## bookings
 
 - **list** `?` _(auth)_
 - **ensureForLead** `mutation` _(auth)_ — input: `z.object({ leadId: z.number() })`
-- **pendingSpend** `?` _(auth)_
-- **recordActualSpend** `mutation` _(auth)_ — input: `z.object({ id: z.number(), actualSpend: z.number().nullable(), actualSpendNotes: z.string().optional(), })`
-- **dismissSpendPrompt** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **getOrCreateBeoToken** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **revokeBeoToken** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 - **getById** `query` _(auth)_ — input: `z.object({ id: z.number() })`
@@ -112,10 +109,15 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 
 ## menu
 
-- **listPackages** `?` _(auth)_
-- **createPackage** `mutation` _(auth)_ — input: `z.object({ name: z.string().min(1), description: z.string().optional(), type: z.enum(['food', 'beverages', 'food_and_beverages']), pricePerHead: z.number().optional(), })`
-- **updatePackage** `mutation` _(auth)_ — input: `z.object({ id: z.number(), name: z.string().min(1).optional(), description: z.string().optional(), type: z.enum(['food', 'beverages', 'food_and_beverages']).optional(), pricePerHead: z.number().nullable().optional(), isActive: z.boolean().optional(), })`
-- **deletePackage** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
+Menu packages, edited in Settings › Menu & Catalogue. A package's items are `menu_items` rows copied from the catalogue; a proposal holds a package as a pricing line (`🍽 Food Package: <name>`). The BEO prints the packages sold on the event's proposal (server/beoMenuPackages.ts). That is the booking's `proposalId` (set when the client accepts online); an event the venue confirmed itself has none, so it uses the enquiry's accepted proposal, else the latest one sent, opened or expired (shared/eventProposal.ts; an expiry only closes online acceptance). Menus offered as a choice the client hasn't made online (`menuChoice` with two or more package lines) aren't printed as bought: the BEO names them as "to be confirmed", with no prices, dishes or attached PDFs, until the venue takes the others off the proposal. Once the proposal has gone out, the saved copy in `packageMenus` (the package, name, description, menu and price the client was sent); for a draft, the package as it is now. Matching run sheet dishes by name is kept only for items typed in before the editor (`catalogueItemId` null).
+
+- **listPackages** `query` _(auth)_ — input: `z.object({ includeArchived: z.boolean().optional() }).optional()`. Deleted packages are left out unless `includeArchived` (the proposal builder uses it to recognise one already on an older proposal)
+- **getPackage** `query` _(auth)_ — input: `z.object({ id: z.number() })`. The package plus `catalogueItemIds` (its catalogue items still in the catalogue, in order), `items` (every picked item, in order, `{ catalogueItemId, name, inCatalogue }`; `inCatalogue: false` once deleted from the catalogue) and `proposalCount` (proposals with a line that stands for it: the package a sent proposal's line was saved with, otherwise `packageForLine`; see `packageForProposalLine` in shared/proposalPackages.ts)
+- **createPackage** `mutation` _(auth)_ — input: `z.object({ name, description?, type: z.enum(['food', 'beverages', 'food_and_beverages']), pricePerHead? (dollars, 2dp: a number, or the price as typed, like "$80" or "1,200", tidied as the payment form's amount; blank means no price), customPriceLabel?, chefNotes?, pdfUrl?, pdfName?, isActive?, catalogueItemIds?: number[] })`. Another venue's catalogue item is NOT_FOUND; a name and kind another live package already has is CONFLICT ("You already have a package called …")
+- **updatePackage** `mutation` _(auth)_ — input: `z.object({ id, …the same fields, all optional })`. A new name or kind is remembered in `previousLines`, so proposals sent under the old name still match the package. A change of name or kind to one another live package has is CONFLICT. `catalogueItemIds` replaces the picked items (rows from before the editor stay; an id deleted from the catalogue keeps its copy while it's still sent, and one that no longer exists is skipped)
+- **deletePackage** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`. Sets `archivedAt` and `isActive: false`; the row and its items are kept so proposals and BEOs that have the package still show it
+
+Before createPackage, updatePackage or deletePackage changes anything, every proposal of the venue that has gone out (not a draft) saves what its package lines show now in `proposals.packageMenus` where it has no copy yet (`keepSentProposalMenus`), so sent and accepted proposals keep the package, description, menu and price the client saw. A line no package stands for is saved as empty (`packageId: null`), so a package made later under that name never appears on it.
 
 ## email
 
@@ -243,23 +245,7 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 - **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), name: z.string().optional(), category: z.string().optional(), type: z.enum(['income','expense']).optional(), estimatedAmount: z.number().optional(), actualAmount: z.number().optional(), notes: z.string().optional(), isPaid: z.boolean().optional(), })`
 - **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 
-## equipment
-
-- **listEvent** `query` _(auth)_ — input: `z.object({ bookingId: z.number().optional(), leadId: z.number().optional() })`
-- **addToEvent** `mutation` _(auth)_ — input: `z.object({ name: z.string(), category: z.string().default('other'), quantity: z.number().default(1), notes: z.string().optional(), providedBy: z.enum(['venue','client']).default('venue'), bookingId: z.number().optional(), leadId: z.number().optional(), equipmentId: z.number().optional() })`
-- **updateEvent** `mutation` _(auth)_ — input: `z.object({ id: z.number(), name: z.string().optional(), quantity: z.number().optional(), notes: z.string().optional(), providedBy: z.enum(['venue','client']).optional(), status: z.enum(['needed','confirmed','delivered','returned']).optional() })`
-- **deleteEvent** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-
-## comms
-
-- **list** `query` _(auth)_ — input: `z.object({ bookingId: z.number().optional(), leadId: z.number().optional() })`
-- **create** `mutation` _(auth)_ — input: `z.object({ type: z.enum(['note','email','call','sms','meeting']).default('note'), subject: z.string().optional(), body: z.string(), direction: z.enum(['inbound','outbound','internal']).default('internal'), contactName: z.string().optional(), contactEmail: z.string().optional(), bookingId: z.number().optional(), leadId:`
-- **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-
-## seating
-
-- **get** `query` _(auth)_ — input: `z.object({ bookingId: z.number().optional(), leadId: z.number().optional() })`
-- **save** `mutation` _(auth)_ — input: `z.object({ bookingId: z.number().optional(), leadId: z.number().optional(), canvasData: z.string(), guestCount: z.number().default(0), name: z.string().default('Seating Chart'), })`
+The event page's Equipment, Comms log and Seating tabs are removed, and so are the `equipment`, `comms` and `seating` routers and `bookings.pendingSpend` / `recordActualSpend` / `dismissSpendPrompt` (the Overview's "Record actual spend" prompt). Their saved rows stay in the database (`event_equipment`, `communications`, `seating_charts`, `bookings.actual_spend*`); MCP `list_bookings` / `get_booking` still return a booking's `actualSpend` fields.
 
 ## portal
 

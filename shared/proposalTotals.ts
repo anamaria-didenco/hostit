@@ -42,13 +42,14 @@ export function proposalMoney<T extends { description: string; qty: number; unit
   lines: T[], taxPercent: number, depositPercent: number, menuChoice: boolean | null | undefined,
 ) {
   const all = proposalTotals(lines, taxPercent, depositPercent);
+  const offered = new Set(menuChoiceLines(lines, menuChoice));
+  if (offered.size === 0) return { ...all, options: [] as MenuOption[] };
   const seen = new Set<string>();
   const packageLines = all.lineItems.filter(l => {
-    if (!isPackageLine(l.description) || seen.has(l.description)) return false;
+    if (!offered.has(l.description) || seen.has(l.description)) return false;
     seen.add(l.description);
     return true;
   });
-  if (!menuChoice || packageLines.length < 2) return { ...all, options: [] as MenuOption[] };
   const common = all.lineItems.filter(l => !isPackageLine(l.description));
   const options: MenuOption[] = packageLines.map(pl => {
     const t = proposalTotals([...common, pl], taxPercent, depositPercent);
@@ -56,6 +57,23 @@ export function proposalMoney<T extends { description: string; qty: number; unit
   });
   const cheapest = options.reduce((a, b) => (b.total < a.total ? b : a));
   return { lineItems: all.lineItems, subtotal: cheapest.subtotal, tax: cheapest.tax, total: cheapest.total, deposit: cheapest.deposit, options };
+}
+
+/**
+ * The menu package lines a proposal offers as a choice, in line order (each
+ * once): every package line when the venue lets the client choose one menu
+ * and there are two or more, else none. Until the client accepts online and
+ * picks one (the accepted proposal then keeps that menu alone), none of them
+ * is the menu the event bought.
+ */
+export function menuChoiceLines(lines: ReadonlyArray<{ description?: string | null }>, menuChoice: boolean | null | undefined): string[] {
+  if (!menuChoice) return [];
+  const out: string[] = [];
+  for (const l of lines) {
+    const d = String(l?.description ?? "");
+    if (isPackageLine(d) && !out.includes(d)) out.push(d);
+  }
+  return out.length >= 2 ? out : [];
 }
 
 /** The lines for the menu the client chose: everything that isn't a menu

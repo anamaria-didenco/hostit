@@ -5,7 +5,7 @@ import { settingsSectionAllowed, shownSettingsSection } from "../client/src/lib/
 
 // The Settings sections the Dashboard knows (SETTINGS_SUB_TABS there).
 const KNOWN = ["venue", "brand-pack", "lead-form", "integrations", "menu", "templates", "email", "staff-emails",
-  "automated-tasks", "taxes", "team", "floor-plans", "statuses", "waitlist", "follow-ups"];
+  "automated-tasks", "team", "floor-plans", "statuses", "waitlist", "follow-ups"];
 // Every venue that signs up owns its account (role "admin" there); only the
 // platform owner's own login has canSeeWaitlist.
 const owner = { canManageAccount: true, canSeeWaitlist: false };
@@ -14,13 +14,14 @@ const platformOwner = { canManageAccount: true, canSeeWaitlist: true };
 
 describe("settingsSectionAllowed", () => {
   it("opens every ordinary section for an owner", () => {
-    for (const sub of ["venue", "menu", "taxes", "templates", "follow-ups"]) {
+    for (const sub of ["venue", "menu", "templates", "follow-ups"]) {
       expect(settingsSectionAllowed(sub, KNOWN, owner), sub).toBe(true);
     }
   });
 
   it("sends old mock-ups and unknown values to Venue", () => {
-    for (const sub of ["group-settings", "billing", "profile", "email-settings", "", "constructor"]) {
+    // "taxes" was the Taxes & Fees page; its one line is under Venue now.
+    for (const sub of ["group-settings", "billing", "profile", "email-settings", "taxes", "", "constructor"]) {
       expect(settingsSectionAllowed(sub, KNOWN, platformOwner), sub).toBe(false);
     }
   });

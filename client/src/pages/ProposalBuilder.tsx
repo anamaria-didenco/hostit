@@ -10,13 +10,14 @@ import { useAuth } from "@/_core/hooks/useAuth";
 import { getLoginUrl } from "@/const";
 import { toast } from "sonner";
 import { currency, currencyWhole } from "@/lib/money";
-import { DRINKS_MENU, DRINKS_BY_KEY, drinkPriceLabel } from "@shared/drinksMenu";
+import { DRINKS_MENU, DRINKS_BY_KEY, drinkPriceLabel, selectedDrinkItems } from "@shared/drinksMenu";
 import { SHARED_MENU_SECTIONS, selectedSharedMenuSections } from "@shared/proposalSharedMenu";
 import { catalogueDefaultQty, catalogueLineDescription, cataloguePriceLabel } from "@shared/menuCatalogue";
 import { toLocalDateInput } from "@/lib/dateTime";
-import { duplicatePackageLines, isPackageLine, packageLineDescription, packageNameFromLine, withoutDuplicatePackageLines } from "@shared/proposalPackages";
+import { duplicatePackageLines, isPackageLine, packageForLine, packageLineDescription, packageNameFromLine, packagePins, packagesOnLines, togglePackageOnLines, withoutDuplicatePackageLines } from "@shared/proposalPackages";
 import { isProposalLocked, proposalMoney } from "@shared/proposalTotals";
 import { percentError } from "@shared/settingsValidation";
+import { GST_PERCENT } from "@shared/gst";
 import { markInvalid } from "@/lib/fieldErrorAria";
 import { ProposalStepper, ProposalSection, PbSectionHead, PbCallout, useActiveStep, type ProposalStep } from "@/components/ProposalBuilderParts";
 
@@ -47,7 +48,11 @@ interface LineItem {
 }
 
 export default function ProposalBuilder() {
-  const { user, isAuthenticated, loading, isStaff } = useAuth();
+  const { user, isAuthenticated, loading, isStaff, isPlatformOwner } = useAuth();
+  // Bar Franco's built-in drinks list and Shared Franco dishes are offered
+  // only in its own workspace; other venues pick from their own Menu &
+  // Catalogue (shared/builtInMenus.ts). Ones already on a proposal still show.
+  const offersBuiltInMenus = isPlatformOwner;
   const [, setLocation] = useLocation();
 
   // ?leadId=N starts a new proposal for that enquiry; ?proposalId=N opens an
@@ -88,7 +93,7 @@ export default function ProposalBuilder() {
   const [lineItems, setLineItems] = useState<LineItem[]>([
     { description: "Venue Hire", qty: 1, unitPrice: 0, total: 0 },
   ]);
-  const [taxPercent, setTaxPercent] = useState(15);
+  const [taxPercent, setTaxPercent] = useState(GST_PERCENT);
   const [depositPercent, setDepositPercent] = useState(25);
   const [termsAndConditions, setTermsAndConditions] = useState(
     "1. A deposit of the agreed percentage is required to secure the booking.\n2. Cancellations made less than 14 days prior to the event will forfeit the deposit.\n3. Final guest numbers must be confirmed 7 days before the event.\n4. The venue reserves the right to adjust pricing if guest numbers change significantly."
@@ -129,9 +134,14 @@ export default function ProposalBuilder() {
     }
   };
 
-  // Menu packages
-  const { data: menuPackages } = trpc.menu.listPackages.useQuery(undefined, { enabled: !!user });
+  // Menu packages (Settings › Menu & Catalogue). Deleted ones come too, so
+  // one already on this proposal is still recognised; they aren't offered.
+  const { data: menuPackages } = trpc.menu.listPackages.useQuery({ includeArchived: true }, { enabled: !!user });
   const [menuSectionOpen, setMenuSectionOpen] = useState(true);
+  // Which package each package line stands for, where that's fixed: the
+  // package a line was sent with (the proposal's saved copies), or the one
+  // ticked here. Other lines are matched by name (see packagesOnLines).
+  const [linePins, setLinePins] = useState<Record<string, number | null>>({});
 
   // ── Live food + drink catalogue (kept in sync as menus are updated) ───────
   const { data: catalogueCategories } = trpc.menuCatalog.listCategories.useQuery({ type: 'all' }, { enabled: !!user });
@@ -180,9 +190,13 @@ export default function ProposalBuilder() {
   const [newCustomDrink, setNewCustomDrink] = useState({ name: "", description: "", price: "" });
   const [selectedSampleItems, setSelectedSampleItems] = useState<string[]>([]);
 
-  // Ticked on the proposal from the previous menu (kept so they can be unticked).
-  const previousSampleSections = selectedSharedMenuSections(selectedSampleItems).filter(sec => sec.retired);
-  const previousDrinks = selectedDrinks.map(k => DRINKS_BY_KEY[k]).filter(d => d?.retired);
+  // Ticked on the proposal from a list that isn't offered (kept so they can
+  // be unticked): Bar Franco's previous menu, or for any other venue, every
+  // built-in drink and Shared Franco dish already on the proposal.
+  const previousSampleSections = selectedSharedMenuSections(selectedSampleItems).filter(sec => sec.retired || !offersBuiltInMenus);
+  const previousDrinks = offersBuiltInMenus
+    ? selectedDrinks.map(k => DRINKS_BY_KEY[k]).filter(d => d?.retired)
+    : selectedDrinkItems(selectedDrinks);
 
   const toggleSampleItem = (key: string) => {
     setSelectedSampleItems(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]);
@@ -252,28 +266,39 @@ export default function ProposalBuilder() {
   // the line straight away (so the total updates as you pick) and unpicking
   // removes it. Saving used to append picked packages to lines that already
   // held them, so a package could be charged twice.
-  const selectedMenuPackageIds = (menuPackages ?? [])
-    .filter(p => lineDescriptions.has(packageLineDescription(p)))
-    .map(p => p.id);
+  // Each package line stands for one package, picked the same way the
+  // client's page and the BEO pick it: a renamed package still matches a line
+  // sent under its old name, and a deleted package that shares a name with a
+  // live one doesn't show as a second ticked card. Once the proposal has gone
+  // out, each line keeps the package it was sent with (`linePins`, from the
+  // saved copies), even if another package has that name now.
+  const selectedPackages = packagesOnLines(menuPackages ?? [], lineItems, linePins);
+  const selectedMenuPackageIds = selectedPackages.map(m => m.pkg.id);
+  const packageOnProposal = (p: { id: number }) => selectedMenuPackageIds.includes(p.id);
   const toggleMenuPackage = (id: number) => {
     const pkg = (menuPackages ?? []).find(p => p.id === id);
     if (!pkg) return;
-    const description = packageLineDescription(pkg);
-    if (lineDescriptions.has(description)) {
-      setLineItems(prev => prev.filter(li => li.description !== description));
-    } else {
+    if (!packageOnProposal(pkg)) {
       // A second menu of the same kind is almost always an alternative
       // ("Shared Franco or Tutto Franco"), so offer them as a choice.
-      const sameKind = (menuPackages ?? []).some(p => p.id !== pkg.id && p.type === pkg.type && lineDescriptions.has(packageLineDescription(p)));
+      const sameKind = (menuPackages ?? []).some(p => p.id !== pkg.id && p.type === pkg.type && packageOnProposal(p));
       if (sameKind && !menuChoice) {
         setMenuChoice(true);
         toast.info("Menus offered as options — each gets its own price, and the client picks one.");
       }
-      addPricingLine(description, covers || 1, pkg.pricePerHead ? Number(pkg.pricePerHead) : 0);
     }
+    // Unticking takes its lines off; ticking adds its line, or takes over a
+    // line with the same text that stood for another package.
+    const next = togglePackageOnLines(menuPackages ?? [], lineItems, linePins, pkg, covers || 1);
+    setLineItems(next.lines);
+    setLinePins(next.pins);
   };
-  // Retired packages stay on file for past events but aren't offered.
-  const offeredPackages = (menuPackages ?? []).filter(p => p.isActive || selectedMenuPackageIds.includes(p.id));
+  // Retired and deleted packages stay on file for past events but aren't
+  // offered. Nor is a live one whose line another package already stands for
+  // (two saved with the same name before that was refused): ticking it would
+  // only tick the other.
+  const offeredPackages = (menuPackages ?? []).filter(p => selectedMenuPackageIds.includes(p.id)
+    || (p.isActive && !p.archivedAt && packageForLine(menuPackages ?? [], packageLineDescription(p))?.id === p.id));
   // Proposals saved before the fix can hold a package twice.
   const doubledPackages = duplicatePackageLines(lineItems);
   // Packages are priced per head: keep their quantity on the guest count, as
@@ -317,6 +342,7 @@ export default function ProposalBuilder() {
       const items = JSON.parse(p.lineItems ?? "[]");
       if (Array.isArray(items)) setLineItems(items);
     } catch { /* keep the defaults */ }
+    setLinePins(Object.fromEntries(Array.from(packagePins(p.packageMenus))));
     if (p.taxPercent != null) setTaxPercent(Number(p.taxPercent));
     if (p.depositPercent != null) setDepositPercent(Number(p.depositPercent));
     setTermsAndConditions(p.termsAndConditions ?? "");
@@ -403,7 +429,7 @@ export default function ProposalBuilder() {
   // ── Unsaved changes ─────────────────────────────────────────────────────────
   // "Saved" = what was last loaded or saved. Loading and filling in from the
   // enquiry call markSynced(), which takes the next render's values as saved.
-  const formState = { title, introMessage, eventDate, guestCount, spaceName, lineItems, taxPercent, depositPercent, termsAndConditions, internalNotes, expiresAt, minimumSpend, foodTotalOverride, autoBarTab, quoteNotes, hireItems, menuChoice };
+  const formState = { title, introMessage, eventDate, guestCount, spaceName, lineItems, linePins, taxPercent, depositPercent, termsAndConditions, internalNotes, expiresAt, minimumSpend, foodTotalOverride, autoBarTab, quoteNotes, hireItems, menuChoice };
   const drinksState = { barOption, tabAmount, selectedDrinks, customDrinks, selectedSampleItems };
   const formSnapshot = JSON.stringify(formState);
   const drinksSnapshot = JSON.stringify(drinksState);
@@ -473,7 +499,8 @@ export default function ProposalBuilder() {
       setTitle(f.title ?? ""); setIntroMessage(f.introMessage ?? ""); setEventDate(f.eventDate ?? "");
       setGuestCount(f.guestCount ?? ""); setSpaceName(f.spaceName ?? "");
       if (Array.isArray(f.lineItems)) setLineItems(f.lineItems);
-      setTaxPercent(Number(f.taxPercent ?? 15)); setDepositPercent(Number(f.depositPercent ?? 25));
+      if (f.linePins && typeof f.linePins === "object" && !Array.isArray(f.linePins)) setLinePins(f.linePins);
+      setTaxPercent(Number(f.taxPercent ?? GST_PERCENT)); setDepositPercent(Number(f.depositPercent ?? 25));
       setTermsAndConditions(f.termsAndConditions ?? ""); setInternalNotes(f.internalNotes ?? ""); setExpiresAt(f.expiresAt ?? ""); setMenuChoice(!!f.menuChoice);
       setMinimumSpend(f.minimumSpend ?? ""); setFoodTotalOverride(f.foodTotalOverride ?? ""); setAutoBarTab(f.autoBarTab ?? true);
       setQuoteNotes(f.quoteNotes ?? ""); if (Array.isArray(f.hireItems)) setHireItems(f.hireItems);
@@ -568,7 +595,10 @@ export default function ProposalBuilder() {
       };
       let proposal: any;
       if (savedProposal) {
-        await updateProposal.mutateAsync({ id: savedProposal.id, ...fields, internalNotes, expiresAt });
+        await updateProposal.mutateAsync({
+          id: savedProposal.id, ...fields, internalNotes, expiresAt,
+          packagePicks: selectedPackages.map(m => ({ line: m.line, packageId: m.pkg.id })),
+        });
         proposal = await utils.proposals.get.fetch({ id: savedProposal.id });
       } else {
         proposal = await createProposal.mutateAsync({ leadId, ...fields, expiresAt: expiresAt || undefined });
@@ -870,7 +900,9 @@ export default function ProposalBuilder() {
                   <div className="text-center py-6 border-2 border-dashed border-border">
                     <ChefHat className="w-8 h-8 text-muted-foreground/30 mx-auto mb-2" />
                     <p className="font-dm text-sm text-muted-foreground">No menu packages yet.</p>
-                    <p className="font-dm text-xs text-muted-foreground mt-1">This venue has no menu packages set up. Add what you're offering as line items under Pricing below.</p>
+                    <p className="font-dm text-xs text-muted-foreground mt-1">
+                      Set up your set menus in <Link href="/dashboard?tab=settings&sub=menu&stab=packages" className="underline underline-offset-2 text-primary">Settings › Menu &amp; Catalogue</Link>, or add what you're offering as lines under Pricing below.
+                    </p>
                   </div>
                 ) : (
                   <div className="space-y-3">
@@ -1080,9 +1112,9 @@ export default function ProposalBuilder() {
                   )}
                 </div>
 
-                {/* Drinks Menu */}
-                <p className="font-dm text-xs text-muted-foreground">Event menus 2026. Prices exclude GST; wines are per bottle.</p>
-                {DRINKS_MENU.map(cat => (
+                {/* Bar Franco's built-in drinks list (its workspace only) */}
+                {offersBuiltInMenus && <p className="font-dm text-xs text-muted-foreground">Event menus 2026. Prices exclude GST; wines are per bottle.</p>}
+                {offersBuiltInMenus && DRINKS_MENU.map(cat => (
                   <div key={cat.category}>
                     <div className="font-sans font-bold text-sm text-foreground mb-2 border-b-[1.5px] border-border pb-1">{cat.category}</div>
                     <div className="space-y-1.5">
@@ -1114,8 +1146,8 @@ export default function ProposalBuilder() {
 
                 {previousDrinks.length > 0 && (
                   <div className="border border-border p-3">
-                    <div className="font-bebas text-xs tracking-widest text-muted-foreground mb-1">FROM THE PREVIOUS MENU</div>
-                    <p className="font-dm text-xs text-muted-foreground mb-2">Still on this proposal at the old prices. Untick to remove.</p>
+                    <div className="font-bebas text-xs tracking-widest text-muted-foreground mb-1">{offersBuiltInMenus ? "FROM THE PREVIOUS MENU" : "ALREADY ON THIS PROPOSAL"}</div>
+                    <p className="font-dm text-xs text-muted-foreground mb-2">{offersBuiltInMenus ? "Still on this proposal at the old prices. Untick to remove." : "Your client sees these as they were sold. Untick to remove."}</p>
                     {previousDrinks.map(d => (
                       <label key={d!.key} className="flex items-start gap-3 p-2 cursor-pointer">
                         <input type="checkbox" checked onChange={() => toggleDrink(d!.key)} className="mt-0.5 accent-primary" />
@@ -1126,11 +1158,15 @@ export default function ProposalBuilder() {
                   </div>
                 )}
 
-                {/* Sample Shared Menu (Food) */}
+                {/* Shared Franco dishes: Bar Franco's workspace only. Another
+                    venue sees just the ones already on this proposal. */}
+                {(offersBuiltInMenus || previousSampleSections.length > 0) && (
                 <div className="pt-4 mt-2 border-t-2 border-primary/20">
-                  <div className="font-bebas text-sm tracking-widest text-ink mb-1">SHARED FRANCO MENU</div>
-                  <div className="font-dm text-xs text-muted-foreground mb-3">Tick the dishes to show on the proposal. Price it with the Shared Franco or Tutto Franco package above.</div>
-                  {[...SHARED_MENU_SECTIONS, ...previousSampleSections].map(cat => (
+                  <div className="font-bebas text-sm tracking-widest text-ink mb-1">{offersBuiltInMenus ? "SHARED FRANCO MENU" : "SHARED MENU ON THIS PROPOSAL"}</div>
+                  <div className="font-dm text-xs text-muted-foreground mb-3">{offersBuiltInMenus
+                    ? "Tick the dishes to show on the proposal. Price it with the Shared Franco or Tutto Franco package above."
+                    : "Your client sees these dishes as they were sold. Untick to remove."}</div>
+                  {[...(offersBuiltInMenus ? SHARED_MENU_SECTIONS : []), ...previousSampleSections].map(cat => (
                     <div key={cat.category} className="mb-4">
                       <div className="font-sans font-bold text-sm text-foreground mb-2 border-b-[1.5px] border-border pb-1">
                         {cat.category}
@@ -1160,12 +1196,19 @@ export default function ProposalBuilder() {
                     </div>
                   ))}
                 </div>
+                )}
 
                 {/* Live drink catalogue — always reflects current menu */}
+                {groupedDrinkCatalogue.length === 0 && !offersBuiltInMenus && (
+                  <p className="font-dm text-xs text-muted-foreground">
+                    Add your drinks in <Link href="/dashboard?tab=settings&sub=menu" className="underline underline-offset-2 text-primary">Settings › Menu &amp; Catalogue</Link> and
+                    they'll show here to pick. You can also add a drink just for this proposal below.
+                  </p>
+                )}
                 {groupedDrinkCatalogue.length > 0 && (
                   <div className="pt-4 mt-2 border-t-2 border-primary/20">
                     <div className="font-bebas text-sm tracking-widest text-ink mb-1">PICK FROM YOUR DRINK CATALOGUE</div>
-                    <p className="font-dm text-xs text-muted-foreground mb-3">This list updates automatically when you edit drinks in Dashboard → Menu Catalogue.</p>
+                    <p className="font-dm text-xs text-muted-foreground mb-3">This list updates automatically when you edit drinks in Settings › Menu &amp; Catalogue.</p>
                     <div className="space-y-3 max-h-72 overflow-y-auto border border-border p-3 bg-white/40">
                       {groupedDrinkCatalogue.map(g => (
                         <div key={g.category.id}>

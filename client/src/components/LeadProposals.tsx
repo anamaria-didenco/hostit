@@ -19,6 +19,9 @@ const STATUS: Record<string, { label: string; cls: string }> = {
   expired: { label: "Expired", cls: "bg-stone-100 text-stone-700" },
 };
 
+/** A proposal's status in the words this list shows ("Sent", "Opened"...). */
+export const proposalStatusLabel = (status: string) => (STATUS[status] ?? STATUS.draft).label;
+
 const when = (d: string | Date) =>
   new Date(d).toLocaleString("en-NZ", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true });
 

@@ -422,7 +422,7 @@ export async function renderProposalPdfBuffer(token: string, ownerId?: number): 
     const venue = venueRows[0] ?? null;
     const drinks = drinksRows[0] ?? null;
     const quoteData = qSettingsRows[0] ? { settings: qSettingsRows[0], items: qItemRows } : null;
-    const menus = await (await import("./proposalMenus")).proposalMenus(proposal.ownerId, proposal.lineItems);
+    const menus = await (await import("./proposalMenus")).proposalMenus(proposal.ownerId, proposal.lineItems, proposal.packageMenus);
     const photos = (await (await import("./proposalPhotos")).proposalPhotosWithData(proposal.id))
       .map(ph => ({ src: `data:${ph.contentType};base64,${ph.data}`, caption: ph.caption }));
 

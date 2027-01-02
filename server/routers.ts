@@ -1900,10 +1900,11 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         // Also fetch venue settings for branding. Anyone with a proposal token
         // can reach this, so the page gets the public fields only.
         const venue = await getVenueSettings(proposal.ownerId);
-        // Internal notes are staff-only; never hand them to the client.
-        const { internalNotes: _internal, ...publicProposal } = proposal;
+        // Internal notes are staff-only; never hand them to the client. The
+        // saved package menus reach the page as `menus` below.
+        const { internalNotes: _internal, packageMenus: _savedMenus, ...publicProposal } = proposal;
         const { proposalMenus } = await import('./proposalMenus');
-        const menus = await proposalMenus(proposal.ownerId, proposal.lineItems);
+        const menus = await proposalMenus(proposal.ownerId, proposal.lineItems, proposal.packageMenus);
         const { listProposalPhotos } = await import('./proposalPhotos');
         const photos = await listProposalPhotos(proposal.id);
 
@@ -2051,7 +2052,27 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         if (before.expiresAt && new Date(before.expiresAt).getTime() < Date.now()) {
           throw new TRPCError({ code: 'BAD_REQUEST', message: "This proposal's expiry date has passed. Set a new one before sending, or the client won't be able to accept it." });
         }
-        await updateProposal(input.id, ctx.user.id, { status: "sent", sentAt: new Date() });
+        {
+          // What goes out is saved with it: each menu package line keeps the
+          // package it stands for and what it shows now, so later changes in
+          // Settings don't change what the client was sent. Sending again
+          // refreshes those copies from the same packages. Under the package
+          // lock, so a package being saved at the same moment goes wholly
+          // before or after.
+          const { getDb } = await import('./db');
+          const { proposals: proposalsTable } = await import('../drizzle/schema');
+          const { eq, and } = await import('drizzle-orm');
+          const { lockPackages } = await import('./menuPackages');
+          const { keepProposalMenus } = await import('./proposalMenus');
+          const db = await getDb();
+          if (!db) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Database not available' });
+          await db.transaction(async (tx) => {
+            await lockPackages(tx, ctx.user.id);
+            await tx.update(proposalsTable).set({ status: "sent", sentAt: new Date() })
+              .where(and(eq(proposalsTable.id, input.id), eq(proposalsTable.ownerId, ctx.user.id)));
+            await keepProposalMenus(tx, ctx.user.id, input.id, { refresh: true });
+          });
+        }
         const proposal = await getProposalById(input.id, ctx.user.id);
         let emailSent = false;
         let emailedTo: string | null = null;
@@ -2237,9 +2258,13 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         // "" clears the expiry; a YYYY-MM-DD date runs to the end of that NZ day.
         expiresAt: z.string().optional(),
         menuChoice: z.boolean().optional(),
+        // Which menu package each package line was ticked for in the builder.
+        // On a proposal that has gone out, a line ticked for a different
+        // package than it was sent with is saved with that package.
+        packagePicks: z.array(z.object({ line: z.string().max(600), packageId: z.number().int() })).max(100).optional(),
       }))
       .mutation(async ({ input, ctx }) => {
-        const { id, lineItems, eventDate, expiresAt, subtotalNzd: _subtotal, taxPercent, taxNzd: _tax, totalNzd: _total, depositPercent, depositNzd: _deposit, ...rest } = input;
+        const { id, lineItems, eventDate, expiresAt, packagePicks, subtotalNzd: _subtotal, taxPercent, taxNzd: _tax, totalNzd: _total, depositPercent, depositNzd: _deposit, ...rest } = input;
         const existing = await getProposalById(id, ctx.user.id);
         if (!existing) throw new TRPCError({ code: 'NOT_FOUND', message: 'Proposal not found' });
         // The client answered this version — it stays exactly as they saw it.
@@ -2281,6 +2306,15 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
             depositNzd: money.deposit.toString() as any,
           } : {}),
         });
+        // A proposal that has gone out shows saved changes straight away:
+        // package lines added now are saved with what they show now, and
+        // ones taken off lose their copy (see proposalMenus.ts).
+        if (existing.status !== 'draft' && (lineItems || packagePicks)) {
+          const { getDb } = await import('./db');
+          const { keepProposalMenus } = await import('./proposalMenus');
+          const db = await getDb();
+          if (db) await db.transaction(async (tx) => keepProposalMenus(tx, ctx.user.id, id, { picks: packagePicks }));
+        }
         return { success: true };
       }),
 
@@ -2324,14 +2358,22 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         const existing = await db.select().from(proposalDrinks)
           .where(and(eq(proposalDrinks.proposalId, input.proposalId), eq(proposalDrinks.ownerId, ctx.user.id)))
           .limit(1);
+        // Bar Franco's built-in drinks and Shared Franco dishes are only
+        // offered in its own workspace. Another venue keeps what is already
+        // on the proposal (so it still shows what was sold) but can't add
+        // new ones (shared/builtInMenus.ts).
+        const { allowedBuiltInKeys } = await import('../shared/builtInMenus');
+        const ownMenus = isPlatformOwner(ctx.user);
+        const selectedDrinks = allowedBuiltInKeys(input.selectedDrinks, existing[0]?.selectedDrinks as string[] | null, ownMenus);
+        const selectedSampleItems = allowedBuiltInKeys(input.selectedSampleItems ?? [], existing[0]?.selectedSampleItems as string[] | null, ownMenus);
         if (existing.length > 0) {
           await db.update(proposalDrinks)
             .set({
               barOption: input.barOption,
               tabAmount: input.tabAmount?.toString() as any,
-              selectedDrinks: input.selectedDrinks,
+              selectedDrinks,
               customDrinks: input.customDrinks,
-              selectedSampleItems: input.selectedSampleItems ?? [],
+              selectedSampleItems,
             })
             .where(eq(proposalDrinks.proposalId, input.proposalId));
         } else {
@@ -2340,9 +2382,9 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
             ownerId: ctx.user.id,
             barOption: input.barOption,
             tabAmount: input.tabAmount?.toString() as any,
-            selectedDrinks: input.selectedDrinks,
+            selectedDrinks,
             customDrinks: input.customDrinks,
-            selectedSampleItems: input.selectedSampleItems ?? [],
+            selectedSampleItems,
           });
         }
         return { success: true };
@@ -2541,67 +2583,6 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
         const created = await createEventForLead(ctx.user.id, lead);
         return created;
       })),
-
-    /**
-     * Bookings whose event ended ≥2 days ago and have no actualSpend recorded
-     * yet — surfaced as a prompt on the Overview so the user records what was
-     * actually spent. Dismissible per-booking via spendPromptDismissedAt.
-     */
-    pendingSpend: protectedProcedure.query(async ({ ctx }) => {
-      const { getDb } = await import('./db');
-      const { bookings } = await import('../drizzle/schema');
-      const { eq, inArray, and, isNull, lte, or, sql } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) return [];
-      const cutoff = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
-      const rows = await db.select().from(bookings).where(and(
-        eq(bookings.ownerId, ctx.user.id),
-        inArray(bookings.status, ['confirmed', 'finished']),
-        isNull(bookings.actualSpend),
-        isNull(bookings.spendPromptDismissedAt),
-        // event finished — use eventEndDate if set, otherwise eventDate
-        or(
-          and(sql`${bookings.eventEndDate} IS NOT NULL`, lte(bookings.eventEndDate, cutoff)),
-          and(isNull(bookings.eventEndDate), lte(bookings.eventDate, cutoff)),
-        )!,
-      ));
-      // newest events first
-      rows.sort((a: any, b: any) => +new Date(b.eventDate) - +new Date(a.eventDate));
-      return rows.slice(0, 10);
-    }),
-
-    recordActualSpend: protectedProcedure
-      .input(z.object({
-        id: z.number(),
-        actualSpend: z.number().nullable(),
-        actualSpendNotes: z.string().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { bookings } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.update(bookings).set({
-          actualSpend: input.actualSpend !== null ? String(input.actualSpend) : null,
-          actualSpendNotes: input.actualSpendNotes ?? null,
-          actualSpendRecordedAt: new Date(),
-        }).where(and(eq(bookings.id, input.id), eq(bookings.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-
-    dismissSpendPrompt: protectedProcedure
-      .input(z.object({ id: z.number() }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import('./db');
-        const { bookings } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.update(bookings).set({ spendPromptDismissedAt: new Date() })
-          .where(and(eq(bookings.id, input.id), eq(bookings.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
 
     /** Mint (or return existing) public token used as the live event-pack URL. */
     getOrCreateBeoToken: protectedProcedure
@@ -3040,93 +3021,186 @@ Return ONLY valid JSON. Example: {"firstName":"Jane","lastName":"Smith","email":
 
   // ─── Menu Packages & Items ────────────────────────────────────────────────
   menu: router({
-    // List all packages for the owner
-    listPackages: protectedProcedure.query(async ({ ctx }) => {
-      const { getDb } = await import('./db');
-      const { menuPackages } = await import('../drizzle/schema');
-      const { eq, asc } = await import('drizzle-orm');
-      const db = await getDb();
-      if (!db) return [];
-      return db.select().from(menuPackages)
-        .where(eq(menuPackages.ownerId, ctx.user.id))
-        .orderBy(asc(menuPackages.type), asc(menuPackages.name));
-    }),
+    // List the owner's packages. Deleted (archived) ones are left out unless
+    // asked for: the proposal builder needs them to recognise a package that
+    // is already on an older proposal.
+    listPackages: protectedProcedure
+      .input(z.object({ includeArchived: z.boolean().optional() }).optional())
+      .query(async ({ ctx, input }) => {
+        const { getDb } = await import('./db');
+        const { menuPackages } = await import('../drizzle/schema');
+        const { eq, asc, and, isNull } = await import('drizzle-orm');
+        const db = await getDb();
+        if (!db) return [];
+        const where = input?.includeArchived
+          ? eq(menuPackages.ownerId, ctx.user.id)
+          : and(eq(menuPackages.ownerId, ctx.user.id), isNull(menuPackages.archivedAt));
+        return db.select().from(menuPackages)
+          .where(where)
+          .orderBy(asc(menuPackages.type), asc(menuPackages.name));
+      }),
+    // One package for the editor: the catalogue items picked for it and how
+    // many proposals already have it (they keep the name they were sent with).
+    getPackage: protectedProcedure
+      .input(z.object({ id: z.number() }))
+      .query(async ({ ctx, input }) => {
+        const { getDb } = await import('./db');
+        const { menuPackages } = await import('../drizzle/schema');
+        const { eq, and, isNull } = await import('drizzle-orm');
+        const db = await getDb();
+        if (!db) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Database not available' });
+        const [pkg] = await db.select().from(menuPackages)
+          .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id), isNull(menuPackages.archivedAt))).limit(1);
+        if (!pkg) throw new TRPCError({ code: 'NOT_FOUND', message: 'Menu package not found' });
+        const { packageItems, proposalsUsingPackage } = await import('./menuPackages');
+        const items = await packageItems(db, ctx.user.id, pkg.id);
+        return {
+          ...pkg,
+          // Still in the catalogue; `items` also lists ones deleted from it
+          // since, so the editor can show them to untick.
+          catalogueItemIds: items.filter(i => i.inCatalogue).map(i => i.catalogueItemId),
+          items,
+          proposalCount: await proposalsUsingPackage(db, ctx.user.id, pkg),
+        };
+      }),
     // Create a package
     createPackage: protectedProcedure
       .input(z.object({
-        name: z.string().min(1),
-        description: z.string().optional(),
+        name: z.string().trim().min(1).max(255),
+        description: z.string().max(2000).optional(),
         type: z.enum(['food', 'beverages', 'food_and_beverages']),
-        pricePerHead: z.number().optional(),
+        // A number, or the price as typed ("$80", "1,200"), tidied and
+        // checked as the Settings form does (shared/menuPackageForm.ts).
+        pricePerHead: z.union([z.number().min(0).max(100000), z.string().max(40)]).optional(),
         customPriceLabel: z.string().max(120).optional(),
-        chefNotes: z.string().optional(),
+        chefNotes: z.string().max(20000).optional(),
         // PDF URL must come from /api/upload-pdf — same shape contract as
         // runsheet attachments so we can't be tricked into linking arbitrary URLs.
         pdfUrl: z.string().regex(/^\/uploads\/[A-Za-z0-9._-]+\.pdf$/).optional(),
         pdfName: z.string().max(255).optional(),
+        isActive: z.boolean().optional(),
+        // Menu & Catalogue items in the package (menu_category_items ids).
+        catalogueItemIds: z.array(z.number().int()).max(500).optional(),
       }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import('./db');
         const { menuPackages } = await import('../drizzle/schema');
+        const { menuPackageErrors, packagePrice } = await import('@shared/menuPackageForm');
+        const errors = menuPackageErrors({ name: input.name, pricePerHead: input.pricePerHead, description: input.description, chefNotes: input.chefNotes });
+        if (Object.keys(errors).length) throw new TRPCError({ code: 'BAD_REQUEST', message: Object.values(errors)[0] });
         const db = await getDb();
         if (!db) throw new Error('DB not available');
-        const [result] = await db.insert(menuPackages).values({
-          ownerId: ctx.user.id,
-          name: input.name,
-          description: input.description ?? null,
-          type: input.type,
-          pricePerHead: input.pricePerHead ? String(input.pricePerHead) : null,
-          customPriceLabel: input.customPriceLabel ?? null,
-          chefNotes: input.chefNotes ?? null,
-          pdfUrl: input.pdfUrl ?? null,
-          pdfName: input.pdfName ?? null,
-        }).returning({ id: menuPackages.id });
-        return { id: result.id };
+        const { syncPackageItems, lockPackages, assertPackageNameFree } = await import('./menuPackages');
+        const { keepSentProposalMenus } = await import('./proposalMenus');
+        const id = await db.transaction(async (tx) => {
+          await lockPackages(tx, ctx.user.id);
+          // Two live packages with one name would both claim the same proposals.
+          await assertPackageNameFree(tx, ctx.user.id, { type: input.type, name: input.name });
+          // Proposals that have gone out keep the package each line meant, so
+          // a new one under an old or deleted package's name can't take them over.
+          await keepSentProposalMenus(tx, ctx.user.id);
+          const [result] = await tx.insert(menuPackages).values({
+            ownerId: ctx.user.id,
+            name: input.name.trim(),
+            description: input.description?.trim() || null,
+            type: input.type,
+            pricePerHead: packagePrice(input.pricePerHead)?.toFixed(2) ?? null,
+            customPriceLabel: input.customPriceLabel ?? null,
+            chefNotes: input.chefNotes?.trim() ? input.chefNotes : null,
+            pdfUrl: input.pdfUrl ?? null,
+            pdfName: input.pdfName ?? null,
+            isActive: input.isActive ?? true,
+          }).returning({ id: menuPackages.id });
+          if (input.catalogueItemIds?.length) await syncPackageItems(tx, ctx.user.id, result.id, input.catalogueItemIds);
+          return result.id;
+        });
+        return { id };
       }),
-    // Update a package
+    // Update a package. A new name or kind is remembered (previousLines) so
+    // proposals that already have the package under its old name still match it.
     updatePackage: protectedProcedure
       .input(z.object({
         id: z.number(),
-        name: z.string().min(1).optional(),
-        description: z.string().optional(),
+        name: z.string().trim().min(1).max(255).optional(),
+        description: z.string().max(2000).optional(),
         type: z.enum(['food', 'beverages', 'food_and_beverages']).optional(),
-        pricePerHead: z.number().nullable().optional(),
+        pricePerHead: z.union([z.number().min(0).max(100000), z.string().max(40)]).nullable().optional(),
         customPriceLabel: z.string().max(120).nullable().optional(),
-        chefNotes: z.string().nullable().optional(),
+        chefNotes: z.string().max(20000).nullable().optional(),
         pdfUrl: z.string().regex(/^\/uploads\/[A-Za-z0-9._-]+\.pdf$/).nullable().optional(),
         pdfName: z.string().max(255).nullable().optional(),
         isActive: z.boolean().optional(),
+        catalogueItemIds: z.array(z.number().int()).max(500).optional(),
       }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import('./db');
         const { menuPackages } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
+        const { eq, and, isNull } = await import('drizzle-orm');
+        const { menuPackageErrors, packagePrice } = await import('@shared/menuPackageForm');
+        const { previousLinesAfterEdit, packageLineDescription } = await import('@shared/proposalPackages');
+        // Only the fields sent are checked (a name left out keeps the saved one).
+        const { name: nameError, ...otherErrors } = menuPackageErrors({ name: input.name, pricePerHead: input.pricePerHead ?? undefined, description: input.description, chefNotes: input.chefNotes });
+        const problem = (input.name !== undefined ? nameError : undefined) ?? Object.values(otherErrors)[0];
+        if (problem) throw new TRPCError({ code: 'BAD_REQUEST', message: problem });
         const db = await getDb();
         if (!db) throw new Error('DB not available');
-        const updates: Record<string, unknown> = {};
-        if (input.name !== undefined) updates.name = input.name;
-        if (input.description !== undefined) updates.description = input.description;
-        if (input.type !== undefined) updates.type = input.type;
-        if (input.pricePerHead !== undefined) updates.pricePerHead = input.pricePerHead !== null ? String(input.pricePerHead) : null;
-        if (input.customPriceLabel !== undefined) updates.customPriceLabel = input.customPriceLabel;
-        if (input.chefNotes !== undefined) updates.chefNotes = input.chefNotes;
-        if (input.pdfUrl !== undefined) updates.pdfUrl = input.pdfUrl;
-        if (input.pdfName !== undefined) updates.pdfName = input.pdfName;
-        if (input.isActive !== undefined) updates.isActive = input.isActive;
-        await db.update(menuPackages).set(updates).where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id)));
+        const { syncPackageItems, lockPackages, assertPackageNameFree } = await import('./menuPackages');
+        const { keepSentProposalMenus } = await import('./proposalMenus');
+        await db.transaction(async (tx) => {
+          await lockPackages(tx, ctx.user.id);
+          const [before] = await tx.select().from(menuPackages)
+            .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id), isNull(menuPackages.archivedAt)))
+            .for('update').limit(1);
+          if (!before) throw new TRPCError({ code: 'NOT_FOUND', message: 'Menu package not found' });
+          // Proposals already sent keep the description and menu they went out with.
+          await keepSentProposalMenus(tx, ctx.user.id);
+          const updates: Record<string, unknown> = { updatedAt: new Date() };
+          if (input.name !== undefined) updates.name = input.name.trim();
+          if (input.description !== undefined) updates.description = input.description.trim() || null;
+          if (input.type !== undefined) updates.type = input.type;
+          // Null or blank clears the price.
+          if (input.pricePerHead !== undefined) updates.pricePerHead = packagePrice(input.pricePerHead)?.toFixed(2) ?? null;
+          if (input.customPriceLabel !== undefined) updates.customPriceLabel = input.customPriceLabel;
+          if (input.chefNotes !== undefined) updates.chefNotes = input.chefNotes?.trim() ? input.chefNotes : null;
+          if (input.pdfUrl !== undefined) updates.pdfUrl = input.pdfUrl;
+          if (input.pdfName !== undefined) updates.pdfName = input.pdfName;
+          if (input.isActive !== undefined) updates.isActive = input.isActive;
+          const after = { name: (updates.name as string | undefined) ?? before.name, type: (updates.type as string | undefined) ?? before.type };
+          if (packageLineDescription(after) !== packageLineDescription(before)) {
+            // Only a change of name or kind is checked, so a package saved
+            // twice under one name before this check can still be edited.
+            await assertPackageNameFree(tx, ctx.user.id, { id: before.id, ...after });
+            updates.previousLines = previousLinesAfterEdit(before, after);
+          }
+          await tx.update(menuPackages).set(updates).where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id)));
+          if (input.catalogueItemIds) await syncPackageItems(tx, ctx.user.id, input.id, input.catalogueItemIds);
+        });
         return { success: true };
       }),
-    // Delete a package
+    // Delete a package: it leaves Settings and new proposals, but the row and
+    // its items are kept, so proposals and BEOs that already have it still
+    // show it as sold.
     deletePackage: protectedProcedure
       .input(z.object({ id: z.number() }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import('./db');
-        const { menuPackages, menuItems } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
+        const { menuPackages } = await import('../drizzle/schema');
+        const { eq, and, isNull } = await import('drizzle-orm');
         const db = await getDb();
         if (!db) throw new Error('DB not available');
-        await db.delete(menuItems).where(and(eq(menuItems.packageId, input.id), eq(menuItems.ownerId, ctx.user.id)));
-        await db.delete(menuPackages).where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id)));
+        const { lockPackages } = await import('./menuPackages');
+        const { keepSentProposalMenus } = await import('./proposalMenus');
+        await db.transaction(async (tx) => {
+          await lockPackages(tx, ctx.user.id);
+          const [pkg] = await tx.select({ id: menuPackages.id }).from(menuPackages)
+            .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id), isNull(menuPackages.archivedAt)))
+            .for('update').limit(1);
+          if (!pkg) throw new TRPCError({ code: 'NOT_FOUND', message: 'Menu package not found' });
+          // Proposals that have gone out keep it, as sent.
+          await keepSentProposalMenus(tx, ctx.user.id);
+          await tx.update(menuPackages).set({ archivedAt: new Date(), isActive: false, updatedAt: new Date() })
+            .where(and(eq(menuPackages.id, input.id), eq(menuPackages.ownerId, ctx.user.id)));
+        });
         return { success: true };
       }),
   }),
@@ -7110,171 +7184,6 @@ Return ONLY valid JSON.`;
         const db = await getDb();
         if (!db) throw new Error('DB not available');
         await db.delete(eventBudgets).where(and(eq(eventBudgets.id, input.id), eq(eventBudgets.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-  }),
-
-  // ─── Equipment ──────────────────────────────────────────────────────────────
-  equipment: router({
-    listEvent: protectedProcedure
-      .input(z.object({ bookingId: z.number().optional(), leadId: z.number().optional() }))
-      .query(async ({ ctx, input }) => {
-        const { getDb } = await import('./db');
-        const { eventEquipment } = await import('../drizzle/schema');
-        const { eq, and, asc } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) return [];
-        const conditions: any[] = [eq(eventEquipment.ownerId, ctx.user.id)];
-        if (input.bookingId) conditions.push(eq(eventEquipment.bookingId, input.bookingId));
-        else if (input.leadId) conditions.push(eq(eventEquipment.leadId, input.leadId));
-        return db.select().from(eventEquipment).where(and(...conditions)).orderBy(asc(eventEquipment.sortOrder), asc(eventEquipment.createdAt));
-      }),
-    addToEvent: protectedProcedure
-      .input(z.object({ name: z.string(), category: z.string().default('other'), quantity: z.number().default(1), notes: z.string().optional(), providedBy: z.enum(['venue','client']).default('venue'), bookingId: z.number().optional(), leadId: z.number().optional(), equipmentId: z.number().optional() }))
-      .mutation(async ({ ctx, input }) => {
-        const { assertAllOwned } = await import('./ownership');
-        await assertAllOwned({ booking: input.bookingId, lead: input.leadId, equipment: input.equipmentId }, ctx.user.id);
-        const { getDb } = await import('./db');
-        const { eventEquipment } = await import('../drizzle/schema');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.insert(eventEquipment).values({ ownerId: ctx.user.id, bookingId: input.bookingId ?? null, leadId: input.leadId ?? null, equipmentId: input.equipmentId ?? null, name: input.name, category: input.category, quantity: input.quantity, notes: input.notes ?? null, providedBy: input.providedBy, status: 'needed', sortOrder: 0, createdAt: Date.now() });
-        return { success: true };
-      }),
-    updateEvent: protectedProcedure
-      .input(z.object({ id: z.number(), name: z.string().optional(), quantity: z.number().optional(), notes: z.string().optional(), providedBy: z.enum(['venue','client']).optional(), status: z.enum(['needed','confirmed','delivered','returned']).optional() }))
-      .mutation(async ({ ctx, input }) => {
-        const { getDb } = await import('./db');
-        const { eventEquipment } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const updates: any = {};
-        if (input.name !== undefined) updates.name = input.name;
-        if (input.quantity !== undefined) updates.quantity = input.quantity;
-        if (input.notes !== undefined) updates.notes = input.notes;
-        if (input.status !== undefined) updates.status = input.status;
-        if (input.providedBy !== undefined) updates.providedBy = input.providedBy;
-        if (Object.keys(updates).length > 0) {
-          await db.update(eventEquipment).set(updates).where(and(eq(eventEquipment.id, input.id), eq(eventEquipment.ownerId, ctx.user.id)));
-        }
-        return { success: true };
-      }),
-    deleteEvent: protectedProcedure
-      .input(z.object({ id: z.number() }))
-      .mutation(async ({ ctx, input }) => {
-        const { getDb } = await import('./db');
-        const { eventEquipment } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.delete(eventEquipment).where(and(eq(eventEquipment.id, input.id), eq(eventEquipment.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-  }),
-
-  // ─── Communications ──────────────────────────────────────────────────────────
-  comms: router({
-    list: protectedProcedure
-      .input(z.object({ bookingId: z.number().optional(), leadId: z.number().optional() }))
-      .query(async ({ ctx, input }) => {
-        const { getDb } = await import('./db');
-        const { communications } = await import('../drizzle/schema');
-        const { eq, and, desc } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) return [];
-        const conditions: any[] = [eq(communications.ownerId, ctx.user.id)];
-        if (input.bookingId) conditions.push(eq(communications.bookingId, input.bookingId));
-        else if (input.leadId) conditions.push(eq(communications.leadId, input.leadId));
-        return db.select().from(communications).where(and(...conditions)).orderBy(desc(communications.createdAt));
-      }),
-    create: protectedProcedure
-      .input(z.object({
-        type: z.enum(['note','email','call','sms','meeting']).default('note'),
-        subject: z.string().optional(),
-        body: z.string(),
-        direction: z.enum(['inbound','outbound','internal']).default('internal'),
-        contactName: z.string().optional(),
-        contactEmail: z.string().optional(),
-        bookingId: z.number().optional(),
-        leadId: z.number().optional(),
-      }))
-      .mutation(async ({ ctx, input }) => {
-        const { assertAllOwned } = await import('./ownership');
-        await assertAllOwned({ booking: input.bookingId, lead: input.leadId }, ctx.user.id);
-        const { getDb } = await import('./db');
-        const { communications } = await import('../drizzle/schema');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.insert(communications).values({
-          ownerId: ctx.user.id,
-          bookingId: input.bookingId ?? null,
-          leadId: input.leadId ?? null,
-          type: input.type,
-          subject: input.subject ?? null,
-          body: input.body,
-          direction: input.direction,
-          contactName: input.contactName ?? null,
-          contactEmail: input.contactEmail ?? null,
-          createdAt: Date.now(),
-        });
-        return { success: true };
-      }),
-    delete: protectedProcedure
-      .input(z.object({ id: z.number() }))
-      .mutation(async ({ ctx, input }) => {
-        const { getDb } = await import('./db');
-        const { communications } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        await db.delete(communications).where(and(eq(communications.id, input.id), eq(communications.ownerId, ctx.user.id)));
-        return { success: true };
-      }),
-  }),
-
-  // ─── Seating Charts ──────────────────────────────────────────────────────────
-  seating: router({
-    get: protectedProcedure
-      .input(z.object({ bookingId: z.number().optional(), leadId: z.number().optional() }))
-      .query(async ({ ctx, input }) => {
-        const { getDb } = await import('./db');
-        const { seatingCharts } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) return null;
-        const conditions: any[] = [eq(seatingCharts.ownerId, ctx.user.id)];
-        if (input.bookingId) conditions.push(eq(seatingCharts.bookingId, input.bookingId));
-        else if (input.leadId) conditions.push(eq(seatingCharts.leadId, input.leadId));
-        const rows = await db.select().from(seatingCharts).where(and(...conditions)).limit(1);
-        return rows[0] ?? null;
-      }),
-    save: protectedProcedure
-      .input(z.object({
-        bookingId: z.number().optional(),
-        leadId: z.number().optional(),
-        canvasData: z.string(),
-        guestCount: z.number().default(0),
-        name: z.string().default('Seating Chart'),
-      }))
-      .mutation(async ({ ctx, input }) => {
-        const { assertAllOwned } = await import('./ownership');
-        await assertAllOwned({ booking: input.bookingId, lead: input.leadId }, ctx.user.id);
-        const { getDb } = await import('./db');
-        const { seatingCharts } = await import('../drizzle/schema');
-        const { eq, and } = await import('drizzle-orm');
-        const db = await getDb();
-        if (!db) throw new Error('DB not available');
-        const now = Date.now();
-        const conditions: any[] = [eq(seatingCharts.ownerId, ctx.user.id)];
-        if (input.bookingId) conditions.push(eq(seatingCharts.bookingId, input.bookingId));
-        else if (input.leadId) conditions.push(eq(seatingCharts.leadId, input.leadId));
-        const existing = await db.select().from(seatingCharts).where(and(...conditions)).limit(1);
-        if (existing[0]) {
-          await db.update(seatingCharts).set({ canvasData: input.canvasData, guestCount: input.guestCount, name: input.name, updatedAt: now }).where(and(eq(seatingCharts.id, existing[0].id), eq(seatingCharts.ownerId, ctx.user.id)));
-        } else {
-          await db.insert(seatingCharts).values({ ownerId: ctx.user.id, bookingId: input.bookingId ?? null, leadId: input.leadId ?? null, name: input.name, canvasData: input.canvasData, guestCount: input.guestCount, createdAt: now, updatedAt: now });
-        }
         return { success: true };
       }),
   }),
