@@ -41,6 +41,9 @@ export default function Login() {
       if (!res.ok) {
         failed = true;
         setError(data.error ?? "Login failed.");
+      } else if (data.twoStep) {
+        // Two-step sign-in: the code from the app comes next.
+        navigate("/two-step");
       } else {
         navigate("/dashboard");
       }

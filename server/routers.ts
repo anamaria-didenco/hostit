@@ -148,9 +148,14 @@ async function enforceLeadRateLimit(ctx: any, ownerId: number) {
 }
 
 
+import { twoStepRouter } from "./auth/twoStepRouter";
+
 export const appRouter = router({
   system: systemRouter,
   inbox: inboxRouter,
+
+  // Two-step sign-in from inside VenueFlow (server/auth/twoStepRouter.ts).
+  twoStep: twoStepRouter,
 
   // Whether this server has an AI key, so "Smart paste" is only offered where
   // it can work (server/_core/llm.ts).

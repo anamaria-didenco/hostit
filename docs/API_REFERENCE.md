@@ -5,15 +5,40 @@ Base URL: `https://venueflowhq.com/api/trpc`
 Calling convention:
 - Query: `GET /api/trpc/<router>.<procedure>?input=<urlencoded {"json": {...}}>`
 - Mutation: `POST /api/trpc/<router>.<procedure>` with body `{"json": {...}}`
-- Auth: `protectedProcedure` requires session JWT cookie issued by `/api/trpc/auth.login`. `publicProcedure` does not.
+- Auth: `protectedProcedure` requires the session cookie issued by `POST /api/auth/local-login` (or a team access link). The owner, full-access logins and Manager/Admin team links get it only after two-step sign-in (below); a session without it is refused for them. `publicProcedure` does not need one.
 - All input/output is JSON wrapped in `{"json": ...}`. Responses come back as `{"result":{"data":{"json": ...}}}`.
 - Source of truth: `server/routers.ts`
 
 
 ## auth
 
-- **me** `mutation` _(public)_
-- **logout** `?` _(public)_
+- **me** `query` _(public)_
+- **logout** `mutation` _(public)_
+
+### Two-step sign-in (not tRPC)
+
+After a correct password, `POST /api/auth/local-login` (and sign-up) answers `{ success: true, twoStep: "setup" | "verify" | null }`. With `setup` or `verify` no session is issued yet: a 10-minute `vf_two_step` cookie is set and the browser goes to `/two-step`. A team access link redirects there itself. JSON only:
+
+- `GET /api/auth/two-step` — `{ stage, account, name, required, backupCodesLeft }`, or 401 when the pending sign-in has timed out
+- `POST /api/auth/two-step/setup` — a new authenticator secret: `{ secret, otpauthUrl, qrSvg, account }` (only while none is set up; 409 otherwise)
+- `POST /api/auth/two-step/confirm` `{ code }` — the app's first code: issues the session and returns `{ backupCodes }` (10, shown once)
+- `POST /api/auth/two-step/verify` `{ code }` — a 6-digit app code or a backup code: issues the session; `{ usedBackupCode, backupCodesLeft }`
+- `POST /api/auth/two-step/cancel` — forgets the pending sign-in
+
+Each code works once; five wrong codes lock codes out for 15 minutes (429). A lost phone with no backup codes: the owner resets a login or link in Settings → Team; for the owner's own login run `pnpm two-step:reset owner` (or the owner's email) on the server.
+
+## twoStep
+
+Your own two-step sign-in, signed in. Staff logins may use all but `people` and `resetFor`.
+
+- **status** `query` — `{ on, required, setUpAt, backupCodesLeft, account }`
+- **begin** `mutation` — a QR code for a phone: `{ secret, qrSvg, account }`. The phone in use keeps working until **finish**
+- **finish** `mutation` — `{ code, currentCode? }`: the new phone's code (plus a code from the current phone when one is set up). Returns `{ backupCodes }` and re-issues this browser's session
+- **newBackupCodes** `mutation` — `{ code }` → `{ backupCodes }`; the old ones stop working
+- **turnOff** `mutation` — `{ code }`; only where two-step isn't required (Staff)
+- **signOutEverywhere** `mutation` — ends every other session of this login; this browser stays signed in
+- **people** `query` _(owner)_ — `[{ kind: "login" | "team", id }]` with two-step on
+- **resetFor** `mutation` _(owner)_ — `{ kind, id }`: removes that login's or link's two-step and signs it out everywhere
 
 ## venue
 

@@ -3,6 +3,7 @@ import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import { onArrowChoose } from "@/lib/rovingKeys";
 import { Plus, KeyRound, Trash2 } from "lucide-react";
+import { TwoStepBadge, TwoStepResetButton } from "@/components/twoStep/TwoStepPerson";
 
 /**
  * Settings → Team → Account Logins.
@@ -55,7 +56,7 @@ export function AccountLoginsSection() {
         <div className="flex-1 min-w-[14rem]">
           <h2 className="font-bebas tracking-widest text-base text-ink">ACCOUNT LOGINS</h2>
           <p className="font-dm text-xs text-ink/70 mt-1">
-            Email + password logins for your team. <b>Staff</b> logins see upcoming events and runsheets only — no money, settings or deleting. <b>Full access</b> logins can do everything you can.
+            Email + password logins for your team. <b>Staff</b> logins see upcoming events and runsheets only — no money, settings or deleting. <b>Full access</b> logins can do everything you can, and use two-step sign-in (a code from an app on their phone).
           </p>
         </div>
         <button
@@ -152,6 +153,7 @@ export function AccountLoginsSection() {
                       (login as any).isStaff ? 'bg-blue-100 text-blue-800' : 'bg-amber-100 text-amber-800'}`}>
                       {(login as any).isStaff ? 'STAFF' : 'FULL ACCESS'}
                     </span>
+                    <TwoStepBadge kind="login" id={login.id} required={!(login as any).isStaff} />
                   </div>
                   <div className="font-dm text-xs text-ink/70 truncate">{login.email}</div>
                   {login.lastSignedIn && (
@@ -160,7 +162,8 @@ export function AccountLoginsSection() {
                     </div>
                   )}
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+                  <TwoStepResetButton kind="login" id={login.id} name={login.name || login.email || "This login"} />
                   <button
                     onClick={() => { setResetForId(login.id); setResetPassword(""); }}
                     className="font-bebas tracking-widest text-[11px] px-3 py-1.5 border border-gold/30 text-ink/70 hover:bg-linen flex items-center gap-1"

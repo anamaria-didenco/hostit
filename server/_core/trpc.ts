@@ -137,8 +137,12 @@ const STAFF_BLOCKED_READ_PREFIXES = [
   "budgets.",        // event budget plan, supplier spend and profit
   "contracts.",      // signed contracts: client details, signatures, signer IP
 ];
-/** Mutations a staff login MAY perform (none today — read-only by choice). */
-const STAFF_ALLOWED_MUTATIONS: string[] = [];
+/** Mutations a staff login MAY perform: only looking after its own
+ *  two-step sign-in (server/auth/twoStepRouter.ts) — everything else is
+ *  read-only by choice. */
+const STAFF_ALLOWED_MUTATIONS: string[] = [
+  "twoStep.begin", "twoStep.finish", "twoStep.newBackupCodes", "twoStep.turnOff", "twoStep.signOutEverywhere",
+];
 
 export function staffMayCall(path: string, type: "query" | "mutation" | "subscription"): boolean {
   if (type !== "query") return STAFF_ALLOWED_MUTATIONS.includes(path);

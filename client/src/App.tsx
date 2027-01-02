@@ -10,6 +10,7 @@ import Home from "./pages/Home";
 import EmbedDocs from "./pages/EmbedDocs";
 import Login from "./pages/Login";
 import Signup from "./pages/Signup";
+import TwoStep from "./pages/TwoStep";
 import Welcome from "./pages/Welcome";
 import Dashboard from "./pages/Dashboard";
 import ProposalBuilder from "./pages/ProposalBuilder";
@@ -38,6 +39,7 @@ function Router() {
       <Route path="/embed-docs" component={EmbedDocs} />
       <Route path="/login" component={Login} />
       <Route path="/signup" component={Signup} />
+      <Route path="/two-step" component={TwoStep} />
       <Route path="/welcome" component={Welcome} />
       <Route path="/enquire" component={LeadForm} />
       <Route path="/enquire/:slug" component={LeadForm} />
