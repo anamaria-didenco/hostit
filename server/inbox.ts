@@ -19,6 +19,7 @@ import { leadActivity, leadMessages, leads, venueSettings } from "../drizzle/sch
 import { registerJob } from "./jobs";
 import { notifyVenue } from "./notify";
 import { smtpTls } from "./smtpTls";
+import { mailPassword } from "./mailPasswords";
 import { cleanRichHtml } from "./sanitizeHtml";
 import {
   classifyInbound, makeLeadMessageId, matchLead, parseRawEmail, snippet, stripQuotedReply,
@@ -172,7 +173,7 @@ export function venueInboxConfig(vs: Partial<Venue>): InboxConfig {
     port: Number(vs.imapPort ?? 993) || 993,
     secure: (vs.imapSecure ?? 1) === 1,
     user: String(vs.imapUser ?? "").trim(),
-    pass: String(vs.imapPass ?? ""),
+    pass: vs.ownerId ? mailPassword({ ownerId: vs.ownerId, imapPass: vs.imapPass }, "imap") ?? "" : "",
     folder: String(vs.imapFolder ?? "").trim() || "INBOX",
   };
 }

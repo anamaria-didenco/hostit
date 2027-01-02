@@ -515,14 +515,16 @@ export default function EventDetail() {
 
             {/* Comms, contracts, budget plan, equipment, seating, portal: one row of tabs */}
             <div ref={tabsRef} className="scroll-mt-4">
-              <EventModuleTabs bookingId={bookingId} booking={booking} activeTab={moduleTab} setActiveTab={setModuleTab} />
+              <EventModuleTabs bookingId={bookingId} booking={booking} activeTab={moduleTab} setActiveTab={setModuleTab} isStaff={isStaff} />
             </div>
 
-            {/* Event spend & profitability tracking */}
+            {/* Event spend & profitability tracking (not for staff logins: costs and profit) */}
+            {!isStaff && (
             <Card className="px-5 py-4">
               <SectionHead title="Budget & spend" />
               <EventSpendSection bookingId={bookingId} />
             </Card>
+            )}
           </div>
 
           {/* Side column */}
@@ -681,11 +683,16 @@ const MODULE_TABS = [
   { id: 'portal', label: 'Client portal' },
 ];
 
-function EventModuleTabs({ bookingId, booking, activeTab, setActiveTab }: { bookingId: number; booking: any; activeTab: string; setActiveTab: (t: string) => void }) {
+// Staff logins can't read contracts or the budget (server/_core/trpc.ts).
+const STAFF_HIDDEN_TABS = new Set(['contracts', 'budget']);
+
+function EventModuleTabs({ bookingId, booking, activeTab: requestedTab, setActiveTab, isStaff = false }: { bookingId: number; booking: any; activeTab: string; setActiveTab: (t: string) => void; isStaff?: boolean }) {
+  const tabs = isStaff ? MODULE_TABS.filter(t => !STAFF_HIDDEN_TABS.has(t.id)) : MODULE_TABS;
+  const activeTab = tabs.some(t => t.id === requestedTab) ? requestedTab : 'comms';
   return (
     <Card className="px-5 pb-5">
       <div className="flex gap-1 border-b-[1.5px] border-border mb-4 -mx-1 overflow-x-auto">
-        {MODULE_TABS.map(tab => (
+        {tabs.map(tab => (
           <button
             key={tab.id}
             onClick={() => setActiveTab(tab.id)}

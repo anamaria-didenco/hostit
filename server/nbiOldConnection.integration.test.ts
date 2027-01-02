@@ -166,15 +166,6 @@ d("the old Now Book It connection, with a database", () => {
     for (const k of OLD_FIELDS) expect(again[k], k).toEqual(STORED[k]);
   });
 
-  it("venue.upsert ignores them too", async () => {
-    const saved = await owner.venue.upsert({ tagline: "Upserted", nbiApiKey: "test_key_upsert", nbiSyncEnabled: 0 } as any);
-    expect(oldKeysIn(saved)).toEqual([]);
-    const [row] = await (await db()).select().from(venueSettings).where(eq(venueSettings.ownerId, OWNER));
-    expect(row.tagline).toBe("Upserted");
-    expect(row.nbiApiKey).toBe(STORED.nbiApiKey);
-    expect(row.nbiSyncEnabled).toBe(STORED.nbiSyncEnabled);
-  });
-
   it("no venue output carries the old connection's settings: owner, team, staff or someone else", async () => {
     const outputs = [
       await owner.venue.getOwn(),

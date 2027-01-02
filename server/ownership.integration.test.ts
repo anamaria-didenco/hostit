@@ -1,6 +1,6 @@
 /**
- * One venue can't attach rows to another venue's records, and only the
- * platform admin can read the marketing waitlist (prelaunch audit F-01/F-02).
+ * One venue can't attach rows to another venue's records, and no venue can
+ * read the marketing waitlist (prelaunch audit F-01/F-02).
  * Skipped without DATABASE_URL; cleans up after itself.
  */
 import { afterAll, describe, expect, it } from "vitest";
@@ -50,8 +50,9 @@ describe.skipIf(!HAS_DB)("cross-venue writes are refused", () => {
     expect(JSON.stringify(sheet)).not.toContain("Not yours");
   });
 
-  it("only the platform admin can list the waitlist", async () => {
+  it("a venue can't list the waitlist, even as role 'admin' (every sign-up is)", async () => {
     await expect(b.waitlist.list()).rejects.toMatchObject({ code: "FORBIDDEN" });
-    await expect(appRouter.createCaller(ctxFor(OWNER_A, "admin")).waitlist.list()).resolves.toBeInstanceOf(Array);
+    await expect(appRouter.createCaller(ctxFor(OWNER_A, "admin")).waitlist.list()).rejects.toMatchObject({ code: "FORBIDDEN" });
+    // The platform owner's own login can: server/platformOwner.integration.test.ts.
   });
 });

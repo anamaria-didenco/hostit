@@ -1,7 +1,7 @@
 import React, { Fragment, useState, useMemo, useRef, useEffect, useId } from "react";
 import { ymdInTz } from "@shared/automatedTasks";
 import { createPortal } from "react-dom";
-import { Link, useLocation } from "wouter";
+import { useLocation } from "wouter";
 import InstallAppHint from "@/components/InstallAppHint";
 import { Button } from "@/components/ui/button";
 import { SectionHead } from "@/components/ui/section-head";
@@ -524,13 +524,15 @@ function SpacePricingFields<T extends SpacePricingForm>({ form, setForm }: { for
   );
 }
 
-function SettingsSidebar({ settingsSubTab, setSettingsSubTab, venueName, venueLogoUrl, isAdmin = false, canManageAccount = true }: {
+function SettingsSidebar({ settingsSubTab, setSettingsSubTab, venueName, venueLogoUrl, showWaitlist = false, showOwnTools = false, canManageAccount = true }: {
   settingsSubTab: string;
   setSettingsSubTab: (t: any) => void;
   venueName?: string;
   venueLogoUrl?: string;
-  // The VenueFlowHQ marketing waitlist is the platform owner's, not a venue's.
-  isAdmin?: boolean;
+  // Only in Bar Franco's workspace (auth.me isPlatformOwner): the VenueFlowHQ
+  // waitlist (owner login only) and its own tools, EON Report and Ordering Guide.
+  showWaitlist?: boolean;
+  showOwnTools?: boolean;
   // Only account managers (owner / full-access login) see the owner-only
   // sub-tabs: Brand Pack, Team / Account Logins and Integrations. A manager
   // team link gets everything else.
@@ -548,7 +550,7 @@ function SettingsSidebar({ settingsSubTab, setSettingsSubTab, venueName, venueLo
     { label: "Enquiries & sales", items: [
       { id: "lead-form", label: "Contact Form" },
       { id: "statuses", label: "Enquiry Statuses" },
-      ...(isAdmin ? [{ id: "waitlist", label: "Waitlist" }] : []),
+      ...(showWaitlist ? [{ id: "waitlist", label: "Waitlist" }] : []),
       { id: "templates", label: "Templates" },
       { id: "follow-ups", label: "Follow-ups" },
       { id: "automated-tasks", label: "Automated Tasks" },
@@ -606,16 +608,18 @@ function SettingsSidebar({ settingsSubTab, setSettingsSubTab, venueName, venueLo
             Daily Checklists
             <ExternalLink className="w-3.5 h-3.5 opacity-60" aria-hidden="true" />
           </a>
-          <a href="/eon-report.html" target="_blank" rel="noopener noreferrer"
+          {showOwnTools && (<>
+          <a href="/tools/eon-report"
             className="shrink-0 whitespace-nowrap flex items-center gap-1.5 px-3 min-h-[40px] font-inter text-sm font-medium text-gray-600 bg-gray-50 border border-border rounded-full hover:bg-gray-100 transition-colors">
             EON Report
             <ExternalLink className="w-3.5 h-3.5 opacity-60" aria-hidden="true" />
           </a>
-          <a href="/ordering-guide.html" target="_blank" rel="noopener noreferrer"
+          <a href="/tools/ordering-guide"
             className="shrink-0 whitespace-nowrap flex items-center gap-1.5 px-3 min-h-[40px] font-inter text-sm font-medium text-gray-600 bg-gray-50 border border-border rounded-full hover:bg-gray-100 transition-colors">
             Ordering Guide
             <ExternalLink className="w-3.5 h-3.5 opacity-60" aria-hidden="true" />
           </a>
+          </>)}
         </div>
       </div>
       {/* Desktop: sidebar */}
@@ -667,24 +671,22 @@ function SettingsSidebar({ settingsSubTab, setSettingsSubTab, venueName, venueLo
             Staff Portal Links
             <ExternalLink className="w-3 h-3 opacity-0 group-hover:opacity-60 transition-opacity" />
           </a>
+          {showOwnTools && (<>
           <a
-            href="/eon-report.html"
-            target="_blank"
-            rel="noopener noreferrer"
+            href="/tools/eon-report"
             className="w-full text-left px-4 py-2 font-dm text-sm text-gray-600 hover:text-gray-900 hover:bg-gray-50 border-l-2 border-transparent flex items-center justify-between group"
           >
             EON Report
             <ExternalLink className="w-3 h-3 opacity-0 group-hover:opacity-60 transition-opacity" />
           </a>
           <a
-            href="/ordering-guide.html"
-            target="_blank"
-            rel="noopener noreferrer"
+            href="/tools/ordering-guide"
             className="w-full text-left px-4 py-2 font-dm text-sm text-gray-600 hover:text-gray-900 hover:bg-gray-50 border-l-2 border-transparent flex items-center justify-between group"
           >
             Ordering Guide
             <ExternalLink className="w-3 h-3 opacity-0 group-hover:opacity-60 transition-opacity" />
           </a>
+          </>)}
         </div>
       </aside>
     </>
@@ -904,7 +906,7 @@ function SpaceMultiSelect({ value, onChange, spaces, invalid }: {
 }
 
 export default function Dashboard() {
-  const { user, isAuthenticated, loading, isTeamMember, isStaff, error: authError, refresh: refreshAuth, logout } = useAuth();
+  const { user, isAuthenticated, loading, isTeamMember, isStaff, isPlatformOwner, canSeeWaitlist, error: authError, refresh: refreshAuth, logout } = useAuth();
   // Only the venue owner (or a full-access account login) manages the account —
   // its logins, team access links, integrations (Xero/NBI/API tokens) and Brand
   // Pack. A team-access-link session (manager or staff) is not an account
@@ -3862,12 +3864,6 @@ export default function Dashboard() {
         <a href={getLoginUrl()} className="btn-forest w-full text-sm py-3 text-white inline-flex items-center justify-center">
           Sign In
         </a>
-        <div className="mt-6 border-t border-gray-100 pt-6">
-          <p className="font-inter text-xs text-gray-600 mb-3">Looking to enquire about an event?</p>
-          <Link href="/enquire" className="btn-terra-outline w-full text-xs py-2.5 inline-flex items-center justify-center">
-            Submit an Enquiry
-          </Link>
-        </div>
       </div>
     </div>
   );
@@ -6380,7 +6376,7 @@ export default function Dashboard() {
           {tab === "settings" && (
             <div className="flex flex-col md:flex-row" style={{ minHeight: 'calc(100vh - 3.5rem)' }}>
               {/* Settings sidebar — like Perfect Venue */}
-              <SettingsSidebar settingsSubTab={settingsSubTab} setSettingsSubTab={setSettingsSubTab} venueName={venueSettings?.name ?? user?.name ?? 'Your Venue'} isAdmin={user?.role === 'admin'} canManageAccount={canManageAccount} />
+              <SettingsSidebar settingsSubTab={settingsSubTab} setSettingsSubTab={setSettingsSubTab} venueName={venueSettings?.name ?? user?.name ?? 'Your Venue'} showWaitlist={canSeeWaitlist} showOwnTools={isPlatformOwner} canManageAccount={canManageAccount} />
               <div className="flex-1 overflow-auto p-4 md:p-8">
 
               {/* ── VENUE (unified: Details + Profile + Spaces) ─────── */}
@@ -6920,7 +6916,7 @@ export default function Dashboard() {
                   const missing = [];
                   if (!venueSettings?.smtpHost) missing.push('SMTP Host');
                   if (!venueSettings?.smtpUser) missing.push('Username');
-                  if (!venueSettings?.smtpPass) missing.push('Password');
+                  if (!(venueSettings as any)?.smtpPasswordSet) missing.push('Password');
                   if (!venueSettings?.notificationEmail) missing.push('Notification Email (in Venue tab)');
                   const allGood = missing.length === 0;
                   return (
@@ -6991,9 +6987,18 @@ export default function Dashboard() {
                       className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
                   </div>
                   <div>
-                    <label htmlFor="smtp-pass" className="font-bebas text-xs tracking-widest text-sage block mb-1">PASSWORD (Google App Password — 16 chars)</label>
-                    <Input id="smtp-pass" name="smtpPass" type="password" autoComplete="new-password" defaultValue={venueSettings?.smtpPass ?? ''} placeholder="xxxx xxxx xxxx xxxx"
+                    {/* The saved password never comes to the browser: only whether one is saved.
+                        Left blank, the saved one is kept. */}
+                    <label htmlFor="smtp-pass" className="font-bebas text-xs tracking-widest text-sage block mb-1">
+                      {(venueSettings as any)?.smtpPasswordSet ? 'CHANGE PASSWORD (Google App Password — 16 chars)' : 'PASSWORD (Google App Password — 16 chars)'}
+                    </label>
+                    <Input id="smtp-pass" name="smtpPass" type="password" autoComplete="new-password" defaultValue=""
+                      placeholder={(venueSettings as any)?.smtpPasswordSet ? 'Leave blank to keep the saved one' : 'xxxx xxxx xxxx xxxx'}
+                      aria-describedby={(venueSettings as any)?.smtpPasswordSet ? 'smtp-pass-saved' : undefined}
                       className="rounded-none border border-gold/30 focus-visible:ring-0 focus-visible:border-gold" />
+                    {(venueSettings as any)?.smtpPasswordSet && (
+                      <p id="smtp-pass-saved" className="font-dm text-xs text-green-800 mt-1">Password saved. Type a new one only to change it.</p>
+                    )}
                   </div>
                   <div>
                     <label htmlFor="smtp-from-name" className="font-bebas text-xs tracking-widest text-sage block mb-1">FROM NAME (shown in inbox)</label>
@@ -9656,7 +9661,7 @@ export default function Dashboard() {
               )}
 
 
-              {settingsSubTab === "waitlist" && user?.role === 'admin' && <WaitlistPanel />}
+              {settingsSubTab === "waitlist" && canSeeWaitlist && <WaitlistPanel />}
               {settingsSubTab === "follow-ups" && (
                 <FollowUpSettings onOpenEmailSettings={() => setSettingsSubTab("email")} onOpenVenueSettings={() => setSettingsSubTab("venue")} />
               )}
@@ -11099,8 +11104,8 @@ export default function Dashboard() {
                   <div className="font-dm text-sm text-ink/80 whitespace-pre-wrap">{selectedBooking.notes}</div>
                 </DrawerSection>
               )}
-              {/* Event Spend — bookings only */}
-              {!selectedBooking._isLead && (
+              {/* Event Spend — bookings only, not for staff logins (costs and profit) */}
+              {!selectedBooking._isLead && !isStaff && (
                 <DrawerSection id="spend" title="EVENT SPEND" icon={<TrendingUp />}
                   open={secOpen('spend')} onToggle={() => toggleDrawerSection('spend')}>
                   <EventSpendSection bookingId={selectedBooking.id} hideHeading />

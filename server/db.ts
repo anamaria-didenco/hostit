@@ -12,6 +12,7 @@ import {
   leadActivity,
 } from "../drizzle/schema";
 import { ENV } from "./_core/env";
+import { withoutMailPasswords } from "./mailPasswords";
 import { PARTIAL_LEAD_NOTE } from "@shared/leadConstants";
 import { sameEnquiryName } from "@shared/enquiryRules";
 import { PARTIAL_PING_CAP_MS, PARTIAL_PING_MIN_GAP_MS } from "@shared/enquiryTiming";
@@ -99,9 +100,18 @@ export async function getVenueSettings(ownerId: number) {
   const result = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, ownerId)).limit(1);
   if (!result[0]) return null;
   // This row is returned to the browser (venue.get / getOwn / update): the
-  // inbox password never leaves the server. server/inbox.ts reads it directly.
-  const { imapPass: _imapPass, ...row } = result[0];
-  return row;
+  // mailbox passwords never leave the server, only whether each is saved.
+  // Mail is sent and polled with server/mailPasswords.ts mailPassword().
+  return withoutMailPasswords(result[0]);
+}
+
+/** The stored (sealed, or older plain) mailbox passwords, for re-sealing. Server only. */
+export async function getStoredMailPasswords(ownerId: number) {
+  const db = await getDb();
+  if (!db) return null;
+  const [row] = await db.select({ smtpPass: venueSettings.smtpPass, imapPass: venueSettings.imapPass })
+    .from(venueSettings).where(eq(venueSettings.ownerId, ownerId)).limit(1);
+  return row ?? null;
 }
 
 export async function upsertVenueSettings(ownerId: number, data: Partial<Omit<VenueSettings, "id" | "ownerId" | "createdAt" | "updatedAt">>) {
@@ -115,9 +125,25 @@ export async function upsertVenueSettings(ownerId: number, data: Partial<Omit<Ve
       await db.update(venueSettings).set(data).where(eq(venueSettings.ownerId, ownerId));
     }
   } else {
-    await db.insert(venueSettings).values({ ownerId, name: "My Venue", slug: "my-venue", ...data });
+    const slug = data.slug ?? await unusedVenueSlug(`venue-${ownerId}`, ownerId);
+    await db.insert(venueSettings).values({ ownerId, name: "My Venue", ...data, slug });
   }
   return getVenueSettings(ownerId);
+}
+
+/** `base`, or `base-2`, `base-3`… if another venue has it: a new settings row
+ *  must not share a slug (its /enquire/<slug> link) with another venue. */
+export async function unusedVenueSlug(base: string, ownerId: number): Promise<string> {
+  const db = await getDb();
+  if (!db) return base;
+  let slug = base;
+  for (let n = 2; n < 1000; n++) {
+    const [clash] = await db.select({ ownerId: venueSettings.ownerId }).from(venueSettings)
+      .where(and(eq(venueSettings.slug, slug), ne(venueSettings.ownerId, ownerId))).limit(1);
+    if (!clash) break;
+    slug = `${base}-${n}`;
+  }
+  return slug;
 }
 
 // ─── Event Spaces ─────────────────────────────────────────────────────────────

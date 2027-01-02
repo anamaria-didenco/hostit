@@ -20,12 +20,11 @@ Calling convention:
 - **get** `query` _(public)_ — input: `z.object({ ownerId: z.number().optional() })`
 - **update** `mutation` _(auth)_ — input: `z.object({ name: z.string().optional(), slug: z.string().optional(), tagline: z.string().optional(), description: z.string().optional(), address: z.string().optional(), city: z.string().optional(), phone: z.string().optional(), email: z.string().optional(), website: z.string().optional(), leadFormTitle: z.string().opti`
 - **getOwn** `?` _(auth)_
-- **upsert** `mutation` _(auth)_ — input: `z.object({ name: z.string().optional(), slug: z.string().optional(), tagline: z.string().optional(), description: z.string().optional(), address: z.string().optional(), city: z.string().optional(), phone: z.string().optional(), email: z.string().optional(), website: z.string().optional(), leadFormTitle: z.string().opti`
 - **getBySlug** `query` _(public)_ — input: `z.object({ slug: z.string() })`
 - **getDefault** `?` _(public)_
 - **testEmail** `mutation` _(auth)_ — input: `z.object({ toEmail: z.string().email() })`
 
-The older NowBookIt connection (booking widget + inbound webhook) is removed: `verifyNbi`, `listNbiServices`, `getNbiWebhookUrl` and `regenerateNbiWebhookSecret` are gone, `update`/`upsert` ignore its old `nbi*` settings, and no venue output includes them. `POST /api/webhook/nowbookit/<secret>` (not tRPC) answers `410 Gone` and imports nothing. Now Book It is the `nbi` router below.
+The older NowBookIt connection (booking widget + inbound webhook) is removed: `verifyNbi`, `listNbiServices`, `getNbiWebhookUrl` and `regenerateNbiWebhookSecret` are gone, `update` ignores its old `nbi*` settings, and no venue output includes them. `POST /api/webhook/nowbookit/<secret>` (not tRPC) answers `410 Gone` and imports nothing. Now Book It is the `nbi` router below.
 
 ## nbi
 
@@ -153,7 +152,6 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 
 - **save** `mutation` _(auth)_ — input: `z.object({ proposalId: z.number(), minimumSpend: z.number().optional(), foodTotal: z.number().optional(), autoBarTab: z.boolean().default(true), notes: z.string().optional(), items: z.array(z.object({ id: z.number().optional(), type: z.string().default('custom'), name: z.string(), description: z.string().optional(), qt`
 - **get** `query` _(auth)_ — input: `z.object({ proposalId: z.number() })`
-- **getByToken** `query` _(public)_ — input: `z.object({ token: z.string(), proposalId: z.number() })`
 
 ## floorPlans
 
@@ -229,11 +227,6 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 - **getGoals** `query` _(auth)_ — input: `z.object({ year: z.number().int() })`
 - **sourceBreakdown** `?` _(auth)_
 
-## expressBook
-
-- **checkAvailability** `query` _(public)_ — input: `z.object({ date: z.string(), ownerId: z.number() })`
-- **submit** `mutation` _(public)_ — input: `z.object({ ownerId: z.number(), firstName: z.string().min(1), lastName: z.string().optional(), email: z.string().email(), phone: z.string().optional(), eventType: z.string().min(1), eventDate: z.string(), guestCount: z.number().int().positive(), spaceName: z.string().optional(), selectedPackageIds: z.array(z.number()).`
-
 ## dashboard
 
 - **stats** `?` _(auth)_
@@ -308,11 +301,9 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 
 - **list** `query` _(auth)_ — input: `z.object({ bookingId: z.number().optional(), leadId: z.number().optional() })`
 - **get** `query` _(auth)_ — input: `z.object({ id: z.number() })`
-- **getByToken** `query` _(public)_ — input: `z.object({ token: z.string() })`
 - **create** `mutation` _(auth)_ — input: `z.object({ title: z.string(), body: z.string(), bookingId: z.number().optional(), leadId: z.number().optional(), clientName: z.string().optional(), clientEmail: z.string().optional(), expiresAt: z.number().optional(), })`
 - **update** `mutation` _(auth)_ — input: `z.object({ id: z.number(), title: z.string().optional(), body: z.string().optional(), status: z.enum(['draft','sent','signed','declined','expired']).optional(), clientName: z.string().optional(), clientEmail: z.string().optional(), expiresAt: z.number().optional(), })`
 - **send** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-- **sign** `mutation` _(public)_ — input: `z.object({ token: z.string(), signerName: z.string(), signatureData: z.string(), signerIp: z.string().optional() })`
 - **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
 
 ## budgets
@@ -398,4 +389,3 @@ What happens in the background (`server/nbi/reconcile.ts`, `jobs.ts`): every cha
 - **list** `?` _(auth)_
 - **create** `mutation` _(auth)_ — input: `z.object({ name: z.string().min(1), email: z.string().optional(), role: z.string().default('staff') })`
 - **delete** `mutation` _(auth)_ — input: `z.object({ id: z.number() })`
-- **getByToken** `query` _(public)_ — input: `z.object({ token: z.string() })`

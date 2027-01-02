@@ -40,9 +40,13 @@ const DAY_MS = 24 * 3_600_000;
 
 // ─── Queueing (inside leads.submit, before the reply) ────────────────────────
 
-type QueueSettings = Pick<VenueSettings, "notificationEmail" | "smtpHost" | "smtpUser" | "smtpPass" | "enquiryAutoReplyEnabled">;
+// The venue row as getVenueSettings gives it (smtpPasswordSet, no password),
+// or a raw row (smtpPass).
+type QueueSettings = Pick<VenueSettings, "notificationEmail" | "smtpHost" | "smtpUser" | "enquiryAutoReplyEnabled">
+  & { smtpPass?: string | null; smtpPasswordSet?: boolean };
 
-const smtpReady = (vs: QueueSettings | null | undefined) => !!(vs?.smtpHost && vs?.smtpUser && vs?.smtpPass);
+const smtpPasswordSaved = (vs: QueueSettings | null | undefined) => !!(vs?.smtpPasswordSet ?? vs?.smtpPass);
+const smtpReady = (vs: QueueSettings | null | undefined) => !!(vs?.smtpHost && vs?.smtpUser && smtpPasswordSaved(vs));
 
 /**
  * Queue both emails for a saved enquiry: "pending" when it can be sent,
@@ -66,7 +70,7 @@ export async function queueEnquiryEmails(
     if (!vs?.notificationEmail) missing.push("notificationEmail");
     if (!vs?.smtpHost) missing.push("smtpHost");
     if (!vs?.smtpUser) missing.push("smtpUser");
-    if (!vs?.smtpPass) missing.push("smtpPass");
+    if (!smtpPasswordSaved(vs)) missing.push("smtpPass");
     if (missing.length) console.log(`[LeadSubmit] Notification email skipped — missing settings: ${missing.join(", ")}`);
   }
   const autoReplyOn = (vs?.enquiryAutoReplyEnabled ?? 1) !== 0;

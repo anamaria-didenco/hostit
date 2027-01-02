@@ -130,21 +130,23 @@ describe("enquiry copy", () => {
 
 describe("weekly report recipients", () => {
   it("uses the venue's notification email first, splitting lists", () => {
-    expect(reportRecipients("a@venue.nz; b@venue.nz")).toEqual(["a@venue.nz", "b@venue.nz"]);
+    expect(reportRecipients("a@venue.example.test; b@venue.example.test", { platformVenue: false })).toEqual(["a@venue.example.test", "b@venue.example.test"]);
   });
-  it("falls back to REPORT_EMAIL, then the venue's own address, only when none is set", () => {
+  it("only the platform owner's venue falls back to REPORT_EMAIL, then its own address", () => {
     const prev = process.env.REPORT_EMAIL;
-    process.env.REPORT_EMAIL = "env@venue.nz";
-    expect(reportRecipients("", "me@venue.nz")).toEqual(["env@venue.nz"]);
+    process.env.REPORT_EMAIL = "env@platform.example.test";
+    expect(reportRecipients("", { platformVenue: true, ownAddress: "me@platform.example.test" })).toEqual(["env@platform.example.test"]);
     delete process.env.REPORT_EMAIL;
-    expect(reportRecipients(null, "me@venue.nz")).toEqual(["me@venue.nz"]);
+    expect(reportRecipients(null, { platformVenue: true, ownAddress: "me@platform.example.test" })).toEqual(["me@platform.example.test"]);
     if (prev !== undefined) process.env.REPORT_EMAIL = prev;
   });
-  it("never falls back to another venue's address", () => {
+  it("another venue with no notification email gets nothing, never the env address", () => {
     const prev = process.env.REPORT_EMAIL;
+    process.env.REPORT_EMAIL = "env@platform.example.test";
+    expect(reportRecipients("", { platformVenue: false, ownAddress: "me@venue.example.test" })).toEqual([]);
+    expect(reportRecipients(null, { platformVenue: false })).toEqual([]);
     delete process.env.REPORT_EMAIL;
-    expect(reportRecipients(null)).toEqual([]);
-    expect(reportRecipients("  ", "")).toEqual([]);
+    expect(reportRecipients("  ", { platformVenue: true, ownAddress: "" })).toEqual([]);
     if (prev !== undefined) process.env.REPORT_EMAIL = prev;
   });
 });

@@ -7,19 +7,27 @@ afterEach(() => {
 });
 
 describe("deposit reminder recipient", () => {
-  it("uses the venue's own notification email, then its SMTP sender", () => {
+  it("any venue: only its own notification email", () => {
     delete process.env.DEPOSIT_PROMPT_EMAIL;
-    expect(depositPromptRecipient({ notificationEmail: "events@a.nz", smtpFromEmail: "from@a.nz", smtpUser: "u@a.nz" })).toBe("events@a.nz");
-    expect(depositPromptRecipient({ smtpFromEmail: "from@a.nz", smtpUser: "u@a.nz" })).toBe("from@a.nz");
-    expect(depositPromptRecipient({ smtpUser: "u@a.nz" })).toBe("u@a.nz");
+    expect(depositPromptRecipient({ notificationEmail: "events@a.example.test", smtpFromEmail: "from@a.example.test" }, { platformVenue: false })).toBe("events@a.example.test");
+    expect(depositPromptRecipient({ smtpFromEmail: "from@a.example.test", smtpUser: "u@a.example.test" }, { platformVenue: false })).toBe("");
   });
-  it("lets the env var override", () => {
-    process.env.DEPOSIT_PROMPT_EMAIL = "ops@a.nz";
-    expect(depositPromptRecipient({ notificationEmail: "events@a.nz" })).toBe("ops@a.nz");
+  it("never sends another venue's reminder to the env address", () => {
+    process.env.DEPOSIT_PROMPT_EMAIL = "owner@platform.example.test";
+    expect(depositPromptRecipient({ notificationEmail: "events@a.example.test" }, { platformVenue: false })).toBe("events@a.example.test");
+    expect(depositPromptRecipient({ smtpUser: "u@a.example.test" }, { platformVenue: false })).toBe("");
+  });
+  it("the platform owner's venue: the env var first, then its own addresses", () => {
+    process.env.DEPOSIT_PROMPT_EMAIL = "owner@platform.example.test";
+    expect(depositPromptRecipient({ notificationEmail: "events@p.example.test" }, { platformVenue: true })).toBe("owner@platform.example.test");
+    delete process.env.DEPOSIT_PROMPT_EMAIL;
+    expect(depositPromptRecipient({ notificationEmail: "events@p.example.test", smtpFromEmail: "from@p.example.test" }, { platformVenue: true })).toBe("events@p.example.test");
+    expect(depositPromptRecipient({ smtpFromEmail: "from@p.example.test", smtpUser: "u@p.example.test" }, { platformVenue: true })).toBe("from@p.example.test");
+    expect(depositPromptRecipient({ smtpUser: "u@p.example.test" }, { platformVenue: true })).toBe("u@p.example.test");
   });
   it("is empty when nothing is known, never a hard-coded address", () => {
     delete process.env.DEPOSIT_PROMPT_EMAIL;
-    expect(depositPromptRecipient({})).toBe("");
-    expect(depositPromptRecipient({ notificationEmail: "  ", smtpUser: null })).toBe("");
+    expect(depositPromptRecipient({}, { platformVenue: true })).toBe("");
+    expect(depositPromptRecipient({ notificationEmail: "  ", smtpUser: null }, { platformVenue: false })).toBe("");
   });
 });

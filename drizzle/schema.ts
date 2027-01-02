@@ -59,6 +59,7 @@ export const venueSettings = pgTable("venue_settings", {
   id: serial("id").primaryKey(),
   ownerId: integer("ownerId").notNull(),
   name: varchar("name", { length: 255 }).notNull().default("My Venue"),
+  // Unique per venue: checked on save, and a unique index where the data allowed it (migration 0116).
   slug: varchar("slug", { length: 100 }).notNull().default("my-venue"),
   tagline: text("tagline"),
   description: text("description"),

@@ -9,8 +9,9 @@
  * and emails it.
  *
  * Before this, the staff "Signing link" used the CONTRACT token as a portal
- * token (→ "Link not found"), and the portal sent the PORTAL token to
- * contracts.sign, which matched no rows and still reported success.
+ * token (→ "Link not found"), and the portal sent the PORTAL token to the old
+ * public contracts.sign (since removed), which matched no rows and still
+ * reported success.
  */
 import { TRPCError } from "@trpc/server";
 import { and, desc, eq, inArray } from "drizzle-orm";

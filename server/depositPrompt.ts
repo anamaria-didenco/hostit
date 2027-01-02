@@ -6,25 +6,31 @@
  * venue's events manager a reminder to send that client their deposit
  * request, with the event details and a deep link to the booking.
  *
- * Recipient: the DEPOSIT_PROMPT_EMAIL env var if set, otherwise the venue's own
- * address (its notification email, else its SMTP sender). Never another
- * venue's address — the email carries the client's name, phone and email.
- * Multiple addresses may be comma/semicolon separated.
+ * Recipient: the venue's notification email. Never another venue's address:
+ * the email carries the client's name, phone and email. Only the platform
+ * owner's venue (Bar Franco) uses the DEPOSIT_PROMPT_EMAIL env var (first),
+ * and falls back to its SMTP sender. Multiple addresses may be comma/semicolon
+ * separated.
  *
  * Never throws — any failure is logged so it can't break the confirm flow.
  */
 import { smtpTls } from "./smtpTls";
 import { SMTP_TIMEOUTS } from "@shared/emailDelivery";
 import { getDb } from "./db";
+import { isPlatformOwnerId } from "./platformOwner";
+import { mailPassword } from "./mailPasswords";
 import { bookings, venueSettings, leads, contacts } from "../drizzle/schema";
 import { eq, and } from "drizzle-orm";
 
-/** Who the deposit reminder goes to: the DEPOSIT_PROMPT_EMAIL env var, else the venue's own
- *  address (notification email, then SMTP sender). "" when none is known — never another venue's. */
+/** Who the deposit reminder goes to. Any venue: its notification email. The
+ *  platform owner's venue: the DEPOSIT_PROMPT_EMAIL env var, else its
+ *  notification email, else its SMTP sender. "" when none applies. */
 export function depositPromptRecipient(
   vs: { notificationEmail?: string | null; smtpFromEmail?: string | null; smtpUser?: string | null },
+  opts: { platformVenue: boolean },
 ): string {
-  return (process.env.DEPOSIT_PROMPT_EMAIL || vs.notificationEmail || vs.smtpFromEmail || vs.smtpUser || "").trim();
+  if (!opts.platformVenue) return (vs.notificationEmail ?? "").trim();
+  return ((process.env.DEPOSIT_PROMPT_EMAIL ?? "").trim() || (vs.notificationEmail ?? "").trim() || vs.smtpFromEmail || vs.smtpUser || "").trim();
 }
 
 function fmtCurrency(v: string | number | null | undefined): string | null {
@@ -61,14 +67,15 @@ export async function sendDepositPromptEmail(
     }
 
     const [vs] = await db.select().from(venueSettings).where(eq(venueSettings.ownerId, ownerId)).limit(1);
-    if (!vs?.smtpHost || !vs?.smtpUser || !vs?.smtpPass) {
+    const smtpPass = mailPassword(vs, "smtp");
+    if (!vs?.smtpHost || !vs?.smtpUser || !smtpPass) {
       console.log(`[DepositPrompt:${opts.source}] booking ${bookingId} — SMTP not configured, skip`);
       return { sent: false, reason: "smtp_not_configured" };
     }
 
-    const to = depositPromptRecipient(vs);
+    const to = depositPromptRecipient(vs, { platformVenue: await isPlatformOwnerId(ownerId) });
     if (!to) {
-      console.log(`[DepositPrompt:${opts.source}] booking ${bookingId} — no recipient configured, skip`);
+      console.log(`[DepositPrompt:${opts.source}] booking ${bookingId} — no notification email set, nothing sent`);
       return { sent: false, reason: "no_recipient" };
     }
 
@@ -153,7 +160,7 @@ export async function sendDepositPromptEmail(
       host: vs.smtpHost,
       port,
       secure,
-      auth: { user: vs.smtpUser, pass: vs.smtpPass },
+      auth: { user: vs.smtpUser, pass: smtpPass },
       tls: smtpTls(),
       // A mail server that doesn't answer fails in seconds, not minutes.
       ...SMTP_TIMEOUTS,
